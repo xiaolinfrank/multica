@@ -3,9 +3,11 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 
@@ -38,7 +40,14 @@ var issueBatchUpdateCmd = &cobra.Command{
 		"removes every label first, so --clear-labels --add-label X replaces the set.\n" +
 		"Custom properties: --property Name=Value sets a value (same forms as\n" +
 		"`issue create --property`); --unset-property Name clears it.\n\n" +
-		"--dry-run runs every check and prints the same rows without writing anything.",
+		"--dry-run runs every check and prints the same rows without writing anything.\n\n" +
+		"Filing: --project, --module and --work-item move every issue to the same owner.\n" +
+		"Name a module by id, id prefix or title within --project's scope; name a work item\n" +
+		"by id, id prefix or its third-level plan code. Passing an empty value (for example\n" +
+		"--module \"\") clears that level. The server checks the whole batch first: an issue\n" +
+		"that would leave a sub-issue in a different module or work item than its parent\n" +
+		"aborts the chunk with HTTP 400 child_module_mismatch / child_work_item_mismatch\n" +
+		"and writes nothing, so fix the parent and re-run the chunk.",
 	RunE: runIssueBatchUpdate,
 }
 
@@ -57,9 +66,13 @@ func addIssueBatchUpdateFlags(cmd *cobra.Command) {
 	f.String("assignee-id", "", "New assignee UUID — member, agent, or squad (mutually exclusive with --assignee)")
 	f.Bool("unassign", false, "Remove the assignee")
 	f.String("project", "", "Project ID (use --project \"\" to clear)")
+	f.String("module", "", "Module ID, prefix, or title (use --module \"\" to clear)")
+	f.String("work-item", "", "Work item ID, prefix, or third-level plan code (use --work-item \"\" to clear)")
 	f.String("start-date", "", "Start date (YYYY-MM-DD; pass empty string to clear)")
 	f.String("due-date", "", "Due date (YYYY-MM-DD; pass empty string to clear)")
 	f.String("parent", "", "Parent issue ID (use --parent \"\" to clear)")
+	f.StringArray("blocked-by", nil, "Add an issue to wait for (repeatable; UUID or identifier)")
+	f.StringArray("remove-blocked-by", nil, "Remove a manual blocker (repeatable; stage waits follow stage/parent)")
 	f.Int("stage", 0, "Stage ordinal (>=1) for sub-issues; see `issue create --stage`")
 	f.StringArray("add-label", nil, "Label name or UUID to add (repeatable)")
 	f.StringArray("remove-label", nil, "Label name or UUID to remove (repeatable)")
@@ -125,6 +138,7 @@ func collectIssueBatchArgs(cmd *cobra.Command, args []string, stdin io.Reader) (
 func buildIssueBatchUpdateBody(ctx context.Context, client *cli.APIClient, cmd *cobra.Command) (map[string]any, error) {
 	flags := cmd.Flags()
 	updates := map[string]any{}
+	projectScope := ""
 	if flags.Changed("status") {
 		v, _ := flags.GetString("status")
 		if err := validateIssueStatus(v); err != nil {
@@ -165,7 +179,38 @@ func buildIssueBatchUpdateBody(ctx context.Context, client *cli.APIClient, cmd *
 			if err != nil {
 				return nil, fmt.Errorf("resolve project: %w", err)
 			}
+			projectScope = project.ID
 			updates["project_id"] = project.ID
+		}
+	}
+	// Changed() (not "") so an explicit --module "" reaches the server as a
+	// null, which files every issue directly under its project. A named module
+	// resolves within --project's scope when the same command moves the batch.
+	if flags.Changed("module") {
+		v, _ := flags.GetString("module")
+		if v == "" {
+			updates["module_id"] = nil
+		} else {
+			module, err := resolveModuleID(ctx, client, projectScope, v)
+			if err != nil {
+				return nil, err
+			}
+			updates["module_id"] = module.ID
+		}
+	}
+	// A work item supplies its own module and project; naming a conflicting
+	// one in the same batch moves the whole chunk and is rejected by the
+	// server before any issue is written.
+	if flags.Changed("work-item") {
+		v, _ := flags.GetString("work-item")
+		if v == "" {
+			updates["work_item_id"] = nil
+		} else {
+			workItem, err := resolveWorkItemID(ctx, client, v)
+			if err != nil {
+				return nil, err
+			}
+			updates["work_item_id"] = workItem.ID
 		}
 	}
 	for _, name := range []string{"start-date", "due-date"} {
@@ -192,6 +237,11 @@ func buildIssueBatchUpdateBody(ctx context.Context, client *cli.APIClient, cmd *
 			return nil, errors.New("--stage must be >= 1")
 		}
 		updates["stage"] = stage
+	}
+	// Blockers ride in the same updates object, so the server's whole-batch
+	// pre-flight sees them alongside any filing change.
+	if err := applyIssueBlockerFlags(ctx, client, cmd, updates); err != nil {
+		return nil, err
 	}
 
 	body := map[string]any{}
@@ -310,6 +360,7 @@ func runIssueBatchUpdate(cmd *cobra.Command, args []string) error {
 	}
 	ids := make([]string, 0, len(refs))
 	seen := make(map[string]struct{}, len(refs))
+	labels := make(map[string]string, len(refs))
 	for _, ref := range refs {
 		resolved, err := resolveIssueRef(prepCtx, client, ref)
 		if err != nil {
@@ -319,6 +370,7 @@ func runIssueBatchUpdate(cmd *cobra.Command, args []string) error {
 			continue
 		}
 		seen[resolved.ID] = struct{}{}
+		labels[resolved.ID] = resolved.Display
 		ids = append(ids, resolved.ID)
 	}
 
@@ -331,6 +383,7 @@ func runIssueBatchUpdate(cmd *cobra.Command, args []string) error {
 		err := client.PostJSON(ctx, "/api/issues/batch-update", body, &resp)
 		cancel()
 		if err != nil {
+			err = formatIssueBatchUpdateError(err, labels)
 			if start > 0 {
 				printIssueBatchResults(cmd, combined)
 				return fmt.Errorf("batch update stopped after %d of %d issues: %w", start, len(ids), err)
@@ -345,6 +398,46 @@ func runIssueBatchUpdate(cmd *cobra.Command, args []string) error {
 		combined.Results = append(combined.Results, resp.Results...)
 	}
 	return finishIssueBatch(cmd, combined)
+}
+
+// formatIssueBatchUpdateError makes a refused chunk readable. The server's
+// pre-flight guard answers HTTP 400 with a `code` and one `conflicts` entry per
+// issue that would be left behind its parent; the generic error formatting
+// keeps only the sentence, so name each issue here.
+func formatIssueBatchUpdateError(err error, labels map[string]string) error {
+	var httpErr *cli.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusBadRequest {
+		return err
+	}
+	var body struct {
+		Error     string `json:"error"`
+		Code      string `json:"code"`
+		Conflicts []struct {
+			IssueID       string `json:"issue_id"`
+			ParentIssueID string `json:"parent_issue_id"`
+			Code          string `json:"code"`
+		} `json:"conflicts"`
+	}
+	if json.Unmarshal([]byte(httpErr.Body), &body) != nil || len(body.Conflicts) == 0 {
+		return err
+	}
+	label := func(id string) string {
+		if key := labels[id]; key != "" {
+			return key
+		}
+		return id
+	}
+	message := body.Error
+	if message == "" {
+		message = "the batch would leave a sub-issue behind its parent's filing"
+	}
+	var b strings.Builder
+	b.WriteString(message)
+	b.WriteString("; nothing was written. Move the parents too, or drop these issues from the chunk:")
+	for _, c := range body.Conflicts {
+		fmt.Fprintf(&b, "\n  %s (parent %s): %s", label(c.IssueID), label(c.ParentIssueID), c.Code)
+	}
+	return cli.WithUserMessage(b.String(), err)
 }
 
 // finishIssueBatch prints the rows and turns any skipped issue into a

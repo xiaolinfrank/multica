@@ -130,7 +130,7 @@ func runCockpitMeetingRelation(cmd *cobra.Command, args []string, kind, action s
 }
 
 func newCockpitNextNodeCodeCommand() *cobra.Command {
-	cmd := &cobra.Command{Use: "next-code <parent-id>", Args: exactArgs(1), Short: "Preview the next execution-task code; does not reserve it",
+	cmd := &cobra.Command{Use: "next-code <parent-id>", Args: exactArgs(1), Short: "Preview the next work item code; does not reserve it",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			parent, err := cockpitWorkflowUUID(args[0], "parent-id")
 			if err != nil {

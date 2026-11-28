@@ -19,9 +19,15 @@ func newIssueBatchUpdateTestCmd() *cobra.Command {
 }
 
 type issueBatchTestServer struct {
-	supported bool
-	posts     []map[string]any
-	response  map[string]any
+	supported         bool
+	blockersSupported bool
+	posts             []map[string]any
+	response          map[string]any
+	modules           []map[string]any
+	moduleQueries     []string
+	board             map[string]any
+	failureStatus     int
+	failureBody       map[string]any
 }
 
 func (s *issueBatchTestServer) start(t *testing.T, labels, properties []map[string]any) {
@@ -33,15 +39,32 @@ func (s *issueBatchTestServer) start(t *testing.T, labels, properties []map[stri
 			if s.supported {
 				cfg["issue_batch_ops_supported"] = true
 			}
+			if s.blockersSupported {
+				cfg["issue_blockers_supported"] = true
+			}
 			json.NewEncoder(w).Encode(cfg)
 		case "/api/labels":
 			json.NewEncoder(w).Encode(map[string]any{"labels": labels})
 		case "/api/properties":
 			json.NewEncoder(w).Encode(map[string]any{"properties": properties})
+		case "/api/modules":
+			s.moduleQueries = append(s.moduleQueries, r.URL.Query().Get("project_id"))
+			json.NewEncoder(w).Encode(map[string]any{"modules": s.modules})
+		case "/api/cockpit":
+			board := s.board
+			if board == nil {
+				board = map[string]any{}
+			}
+			json.NewEncoder(w).Encode(board)
 		case "/api/issues/batch-update", "/api/issues/batch-delete":
 			var body map[string]any
 			json.NewDecoder(r.Body).Decode(&body)
 			s.posts = append(s.posts, body)
+			if s.failureStatus != 0 {
+				w.WriteHeader(s.failureStatus)
+				json.NewEncoder(w).Encode(s.failureBody)
+				return
+			}
 			json.NewEncoder(w).Encode(s.response)
 		default:
 			if id, ok := strings.CutPrefix(r.URL.Path, "/api/issues/"); ok && r.Method == http.MethodGet {
@@ -187,5 +210,184 @@ func TestIssueDeleteDryRunSendsDryRunWithoutPrompt(t *testing.T) {
 	}
 	if len(s.posts) != 1 || s.posts[0]["dry_run"] != true {
 		t.Fatalf("posts = %#v, want one batch-delete with dry_run", s.posts)
+	}
+}
+
+func TestIssueBatchUpdateFilesModuleAndWorkItem(t *testing.T) {
+	projectID, moduleID, workItemID, issueID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	s := &issueBatchTestServer{
+		supported: true,
+		response: map[string]any{
+			"updated": 1,
+			"results": []map[string]any{{"issue_id": issueID, "outcome": "updated"}},
+		},
+		// The module is named by title, so the CLI resolves it within
+		// --project's scope; the work item is named by its third-level code.
+		modules: []map[string]any{
+			{"id": moduleID, "title": "Data workstream", "project_id": projectID},
+			{"id": uuid.NewString(), "title": "Other workstream", "project_id": uuid.NewString()},
+		},
+		board: map[string]any{"nodes": []map[string]any{
+			{"id": "11111111-1111-1111-1111-111111111111", "code": "01"},
+			{"id": "22222222-2222-2222-2222-222222222222", "code": "01.01", "parent_id": "11111111-1111-1111-1111-111111111111"},
+			{"id": workItemID, "code": "01.01.03", "parent_id": "22222222-2222-2222-2222-222222222222"},
+		}},
+	}
+	s.start(t, nil, nil)
+
+	cmd := newIssueBatchUpdateTestCmd()
+	for flag, value := range map[string]string{
+		"project":   projectID,
+		"module":    "Data workstream",
+		"work-item": "01.01.03",
+		"output":    "json",
+	} {
+		if err := cmd.Flags().Set(flag, value); err != nil {
+			t.Fatalf("set --%s: %v", flag, err)
+		}
+	}
+	if err := runIssueBatchUpdate(cmd, []string{issueID}); err != nil {
+		t.Fatalf("runIssueBatchUpdate: %v", err)
+	}
+	if len(s.moduleQueries) != 1 || s.moduleQueries[0] != projectID {
+		t.Fatalf("module lookups = %v, want one scoped to %s", s.moduleQueries, projectID)
+	}
+	want := map[string]any{"project_id": projectID, "module_id": moduleID, "work_item_id": workItemID}
+	if got := s.posts[0]["updates"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("updates = %#v, want %#v", got, want)
+	}
+}
+
+func TestIssueBatchUpdateClearsModuleAndWorkItem(t *testing.T) {
+	issueID := uuid.NewString()
+	s := &issueBatchTestServer{
+		supported: true,
+		response: map[string]any{
+			"updated": 1,
+			"results": []map[string]any{{"issue_id": issueID, "outcome": "updated"}},
+		},
+	}
+	s.start(t, nil, nil)
+
+	cmd := newIssueBatchUpdateTestCmd()
+	for _, flag := range []string{"module", "work-item"} {
+		if err := cmd.Flags().Set(flag, ""); err != nil {
+			t.Fatalf("set --%s: %v", flag, err)
+		}
+	}
+	if err := runIssueBatchUpdate(cmd, []string{issueID}); err != nil {
+		t.Fatalf("runIssueBatchUpdate: %v", err)
+	}
+	want := map[string]any{"module_id": nil, "work_item_id": nil}
+	if got := s.posts[0]["updates"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("updates = %#v, want explicit nulls %#v", got, want)
+	}
+}
+
+func TestIssueBatchUpdateResolvesBlockers(t *testing.T) {
+	issueID, blockerID, otherID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	s := &issueBatchTestServer{
+		supported:         true,
+		blockersSupported: true,
+		response: map[string]any{
+			"updated": 1,
+			"results": []map[string]any{{"issue_id": issueID, "outcome": "updated"}},
+		},
+	}
+	s.start(t, nil, nil)
+
+	cmd := newIssueBatchUpdateTestCmd()
+	if err := cmd.Flags().Set("blocked-by", blockerID); err != nil {
+		t.Fatalf("set --blocked-by: %v", err)
+	}
+	if err := cmd.Flags().Set("remove-blocked-by", otherID); err != nil {
+		t.Fatalf("set --remove-blocked-by: %v", err)
+	}
+	if err := runIssueBatchUpdate(cmd, []string{issueID}); err != nil {
+		t.Fatalf("runIssueBatchUpdate: %v", err)
+	}
+	want := map[string]any{
+		"blocked_by":        []any{blockerID},
+		"remove_blocked_by": []any{otherID},
+	}
+	if got := s.posts[0]["updates"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("updates = %#v, want %#v", got, want)
+	}
+}
+
+func TestIssueBatchUpdateFailsClosedWithoutBlockerSupport(t *testing.T) {
+	s := &issueBatchTestServer{supported: true}
+	s.start(t, nil, nil)
+
+	cmd := newIssueBatchUpdateTestCmd()
+	if err := cmd.Flags().Set("blocked-by", uuid.NewString()); err != nil {
+		t.Fatalf("set --blocked-by: %v", err)
+	}
+	err := runIssueBatchUpdate(cmd, []string{uuid.NewString()})
+	if err == nil || !strings.Contains(err.Error(), "does not support issue blockers") {
+		t.Fatalf("error = %v, want a blocker capability failure", err)
+	}
+	if len(s.posts) != 0 {
+		t.Fatalf("sent %d batch POST(s) without blocker support", len(s.posts))
+	}
+}
+
+func TestIssueBatchUpdateReportsParentChildConflicts(t *testing.T) {
+	issueID, parentID := uuid.NewString(), uuid.NewString()
+	s := &issueBatchTestServer{
+		supported:     true,
+		failureStatus: http.StatusBadRequest,
+		failureBody: map[string]any{
+			"error": "a sub-issue must stay in its parent's module",
+			"code":  "child_module_mismatch",
+			"conflicts": []map[string]any{{
+				"issue_id": issueID, "parent_issue_id": parentID, "code": "child_module_mismatch",
+			}},
+		},
+	}
+	s.start(t, nil, nil)
+
+	cmd := newIssueBatchUpdateTestCmd()
+	if err := cmd.Flags().Set("module", uuid.NewString()); err != nil {
+		t.Fatalf("set --module: %v", err)
+	}
+	err := runIssueBatchUpdate(cmd, []string{issueID})
+	if err == nil {
+		t.Fatal("runIssueBatchUpdate succeeded; the server aborted the chunk")
+	}
+	for _, want := range []string{
+		"a sub-issue must stay in its parent's module",
+		"nothing was written",
+		issueID,
+		parentID,
+		"child_module_mismatch",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err.Error(), want)
+		}
+	}
+}
+
+func TestIssueBatchUpdateAcceptsWorkItemUUID(t *testing.T) {
+	issueID, workItemID := uuid.NewString(), uuid.NewString()
+	s := &issueBatchTestServer{
+		supported: true,
+		response: map[string]any{
+			"updated": 1,
+			"results": []map[string]any{{"issue_id": issueID, "outcome": "updated"}},
+		},
+	}
+	s.start(t, nil, nil)
+
+	cmd := newIssueBatchUpdateTestCmd()
+	if err := cmd.Flags().Set("work-item", workItemID); err != nil {
+		t.Fatalf("set --work-item: %v", err)
+	}
+	if err := runIssueBatchUpdate(cmd, []string{issueID}); err != nil {
+		t.Fatalf("runIssueBatchUpdate: %v", err)
+	}
+	want := map[string]any{"work_item_id": workItemID}
+	if got := s.posts[0]["updates"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("updates = %#v, want %#v", got, want)
 	}
 }

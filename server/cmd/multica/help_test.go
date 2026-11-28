@@ -28,3 +28,40 @@ func TestHelpRendersLongOnEveryCommand(t *testing.T) {
 	}
 	walk(rootCmd)
 }
+
+// Every command listed in `multica --help` must belong to a registered group,
+// otherwise the root template drops it: commandsInGroup only prints a group's
+// members, so an ungrouped command is invisible no matter how available it is.
+func TestRootHelpListsEveryAvailableCommand(t *testing.T) {
+	groups := map[string]bool{}
+	for _, g := range rootCmd.Groups() {
+		groups[g.ID] = true
+	}
+	if len(groups) == 0 {
+		t.Fatal("root command registers no groups")
+	}
+
+	help := renderHelp(t, rootCmd)
+	seen := map[string]bool{}
+	for _, c := range rootCmd.Commands() {
+		if !c.IsAvailableCommand() {
+			continue
+		}
+		// Cobra's own help and completion commands are generated, not ours.
+		if c.Name() == "help" || c.Name() == "completion" {
+			continue
+		}
+		if c.GroupID == "" || !groups[c.GroupID] {
+			t.Errorf("%s is available but has GroupID %q, which no registered group lists; it cannot appear in `multica --help`", c.CommandPath(), c.GroupID)
+		}
+		if !strings.Contains(help, c.Name()) {
+			t.Errorf("%s is missing from `multica --help`", c.Name())
+		}
+		seen[c.Name()] = true
+	}
+	for _, name := range []string{"cockpit", "doc", "environment"} {
+		if !seen[name] {
+			t.Fatalf("root command no longer registers %q; update this test", name)
+		}
+	}
+}

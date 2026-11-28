@@ -506,6 +506,14 @@ func (h *Handler) ingestCockpitChange(
 		return db.CockpitPendingChange{}, "", "", err
 	}
 
+	// A project or module row has no name of its own: it projects its
+	// project/module title on read. A rename belongs on that project or
+	// module, so a `name` proposal on an L1/L2 row would queue a value the
+	// board never shows. Only a work item can be renamed here.
+	if field == "name" && (node.ProjectID.Valid || node.ModuleID.Valid) {
+		return db.CockpitPendingChange{}, "rejected", "immutable_field", nil
+	}
+
 	// A proposal that states the present is noise for a reviewer, and an
 	// ingest that re-sends the same observation (agents re-running a report)
 	// must be a no-op, not a queue refill. The no_change judgement comes
@@ -685,6 +693,8 @@ func (h *Handler) CreateCockpitChange(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "agent proposals require a reason: what is inconsistent, and why the update is necessary")
 		case "invalid_reason":
 			writeError(w, http.StatusBadRequest, "reason exceeds the 2000 character limit")
+		case "immutable_field":
+			writeError(w, http.StatusBadRequest, "name is only proposable on a work item; rename the project or module instead")
 		default:
 			writeError(w, http.StatusBadRequest, "unknown or non-proposable field "+req.Field)
 		}
