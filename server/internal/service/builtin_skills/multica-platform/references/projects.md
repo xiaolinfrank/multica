@@ -58,7 +58,7 @@ Common resource types:
 
 ## Modules
 
-A module subdivides one project: Project → Module → Issue. Modules carry a title, description, order and a stable relative delivery folder (`directory_name`). They have no independent resources or absolute collaboration root. An issue belongs to at most one module, always a module of
+A module subdivides one project: Project → Module → Work item → Issue. Modules carry a title, description, order and a stable relative delivery folder (`directory_name`). They have no independent resources or absolute collaboration root. An issue belongs to at most one module, always a module of
 its own project.
 
 ```json
@@ -130,7 +130,9 @@ Meeting work is the exception to filing: an issue linked to a meeting as `task`,
 `preparation`, `support`, `minutes` or `review` delivers into that meeting's
 bound directory (`nas_dir`), unless its meetings are bound to different ones.
 Re-filing an issue moves no files. Opening an issue's folder creates a missing
-filing folder but never a meeting directory.
+filing folder but never a meeting directory. Use
+`multica issue directory <id> [--ensure]` to inspect or create that resolved
+delivery folder without opening it.
 
 Use `multica module update <id> --directory-name "<relative-folder>"` to bind
 or explicitly rename a folder reference. This changes metadata only; review and
@@ -337,6 +339,9 @@ non-null `archived_at` (plus `archived_by_type` / `archived_by_id`).
   hand; restore the project only when the user asks.
 
 Archive and restore need the same permission as editing the project.
+
+The project cockpit's plan tree hides paused, completed, and cancelled projects
+by default; `multica cockpit plan --include-closed` shows them.
 
 ## Referring to a project in a comment
 

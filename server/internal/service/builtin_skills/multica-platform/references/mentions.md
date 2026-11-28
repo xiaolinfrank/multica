@@ -6,7 +6,7 @@ that and do not re-derive it here.
 
 - [A mention link is built from a real UUID](#a-mention-link-is-built-from-a-real-uuid)
 - [Step 1 — look up the UUID](#step-1--look-up-the-uuid)
-- [Step 2 — the four types and what each enqueues](#step-2--the-four-types-and-what-each-enqueues)
+- [Step 2 — the types and what each enqueues](#step-2--the-types-and-what-each-enqueues)
 - [Preview and per-comment suppression](#preview-and-per-comment-suppression)
 - [@all is the broadcast type](#all-is-the-broadcast-type)
 - [What does NOT happen](#what-does-not-happen)
@@ -20,15 +20,17 @@ The backend recognizes a mention only through this Markdown shape:
 
     [@Label](mention://<type>/<id>)
 
-The parser accepts exactly four `<type>` values plus the `all` sentinel, and the
+The parser accepts exactly five `<type>` values plus the `all` sentinel, and the
 `<id>` group accepts only hex characters and dashes, OR the literal string
 `all`:
 
-    (member|agent|squad|issue|all)/([0-9a-fA-F-]+|all)
+    (member|agent|squad|issue|all|file)/([0-9a-fA-F-]+|all)
 
-So the link target is a real entity UUID (or `all`), never a display name. The
-label between the brackets must contain visible text. Put the human-readable
-name there. The `@` prefix is optional; issue references commonly omit it:
+`file` references an uploaded attachment: it is a valid mention that enqueues
+no agent run. So the link target is a real entity UUID (or `all`), never a
+display name. The label between the brackets must contain visible text. Put the
+human-readable name there. The `@` prefix is optional; issue references
+commonly omit it:
 
     [MUL-123](mention://issue/<uuid>)
 
@@ -56,7 +58,7 @@ The second is `[Doc Title](mention://doc/<doc-id>)`:
 `doc` is not in the type group either, so a doc link is render-only and
 enqueues nothing. Read the doc it points at with `multica doc get <doc-id>`.
 
-Everything else in this document is about the four types (plus `all`) the
+Everything else in this document is about the five types (plus `all`) the
 parser does recognize.
 
 ## Step 1 — look up the UUID
@@ -72,7 +74,7 @@ backend's own roster formatter uses `user_id` for member mentions. Match by
 display name. If the name is ambiguous or absent, do not guess — say so in your
 comment instead of emitting a broken link.
 
-## Step 2 — the four types and what each enqueues
+## Step 2 — the types and what each enqueues
 
 Format: `[@Name](mention://<type>/<uuid>)`. The `<type>` and the id source must
 match, or the link resolves to the wrong entity (or to nothing).
@@ -83,15 +85,17 @@ match, or the link resolves to the wrong entity (or to nothing).
 | hand work to a squad | `squad`  | squad.id        | resolves the squad's `leader_id` and enqueues a run for the LEADER agent |
 | link a person        | `member` | member.user_id  | renders a link; enqueues NOTHING — no agent run          |
 | reference an issue   | `issue`  | issue.id        | renders a link; enqueues NOTHING — always safe           |
+| attach a file        | `file`   | attachment id   | renders a link to an uploaded attachment; enqueues no run |
 
 The backend computes the trigger set from two types only: the `squad` branch
 resolves the squad and adds its leader to the set; everything that is not
 `agent` after that is skipped, then the `agent` branch adds that agent. A
 `member` or `issue` mention reaches neither branch, so it enqueues no task.
 
-A `member` mention therefore does NOT make a person "run", and no notification
-is delivered through the comment path. What IS guaranteed is the contract above:
-only `agent` and `squad` mentions enqueue work.
+A `member` mention therefore does NOT make a person "run": it enqueues NO agent
+run and no task. Any human inbox notification is a separate server path, not
+part of agent-execution enqueueing. What IS guaranteed is the contract above:
+only `agent` and `squad` mentions enqueue work, and `file` enqueues nothing.
 
 ## Preview and per-comment suppression
 

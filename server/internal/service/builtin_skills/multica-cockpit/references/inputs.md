@@ -1,6 +1,7 @@
 # Fixed input materials
 
-`multica cockpit input` uses fixed input records for Issue material manifests and Agent Runs; meetings use their persistent collaboration directory and linked Issues. Availability depends on the deployed server capabilities; a missing endpoint is not permission to upload through another resource or invent a source URL.
+Top-level cockpit navigation has no Inputs tab: these surfaces live on the
+Issue and its input inspector. `multica cockpit input` uses fixed input records for Issue material manifests and Agent Runs; meetings use their persistent collaboration directory and linked Issues. Availability depends on the deployed server capabilities; a missing endpoint is not permission to upload through another resource or invent a source URL.
 
 ## Read the exact scope
 

@@ -2,8 +2,11 @@
 
 A meeting has one persistent collaboration directory with fixed subdirectories.
 The standard single-owner deployment uses the Mac's internal disk; shared storage
-is an explicit alternative, not a prerequisite. Creating a meeting provisions
-that directory; prepare materials and keep minutes there. Use the meeting's
+is an explicit alternative, not a prerequisite. Creating a meeting persists its
+`nas_dir` and does not create directories on disk; the folder is created
+separately by meeting directory preparation (or `provision` when a
+`prepare_subpaths` scope is configured). Prepare materials and keep minutes
+there. Use the meeting's
 directory link instead of separate materials and work-package folders.
 Inaccessible storage is an error to report, not evidence of readiness.
 

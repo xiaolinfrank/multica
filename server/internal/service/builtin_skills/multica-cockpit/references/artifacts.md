@@ -2,8 +2,10 @@
 
 Artifacts connect an owning L3, an immutable original Issue, the current production
 Issue, fixed versions, human reviews and explicit references. They do not replace
-Issues or create another Agent scheduler. Availability depends on the server's
-artifact capability; the existing cockpit remains usable while it is disabled.
+Issues or create another Agent scheduler. Top-level cockpit navigation no longer
+shows an Artifacts tab: those surfaces live on the Issue and work-item pages.
+Availability depends on the server's artifact capability; the existing cockpit
+remains usable while it is disabled.
 
 ## Bounded reads
 
@@ -160,6 +162,8 @@ multica cockpit acceptance reviewer-history <l3-uuid>
 | `acceptance review <l3> <request>` | `expected_revision,decision,feedback` |
 | `acceptance reassign-reviewer <l3> <request>` | `expected_revision,handoff_key,reviewer_id,reason` |
 
+`acceptance submit` requires a human actor, unlike `artifact submit`, which the
+producer Issue's task credential may perform for its current production Issue.
 Criteria use their definition revision (0 only for an absent initial definition).
 Each request freezes their IDs/text/order and the exact approved evidence versions.
 Limits: 50 criteria, 20 versions per criterion, 200 distinct versions per request.

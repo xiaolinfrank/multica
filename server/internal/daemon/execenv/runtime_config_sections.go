@@ -949,11 +949,17 @@ func writeSubIssueCreation(b *strings.Builder, ctx TaskContextForEnv) {
 // import; the brief's rendered-output tests pin the two together.
 const platformSkillName = "multica-platform"
 
+// cockpitSkillName is the built-in skill that holds the project cockpit's
+// execution-plan and meeting contracts. Like platformSkillName it mirrors a
+// service-package name the daemon must not import; its recall hint names it
+// only when the agent's skill set actually carries it.
+const cockpitSkillName = "multica-cockpit"
+
 // platformSkillDomains is the domain list from the platform skill's
 // description, repeated in the brief's recall hint for agents that never read
 // the skill listing. TestPlatformSkillDomainsMatchDescription keeps it equal to
 // the description, so a new reference cannot ship without reaching the brief.
-const platformSkillDomains = "issue and PR contracts, sub-issues, batch changes, saved views, comment charts and files, mentions, inbox, docs, agents, squads, autopilots, projects, runtimes, local environments, skill import, themes"
+const platformSkillDomains = "issue and PR contracts, sub-issues, batch changes, saved views, comment charts/files, mentions, inbox, docs, agents, squads, autopilots, projects, modules/work items, runtimes, local environments, skill import, themes"
 
 // subIssueContractsSkill returns how the brief should refer to the skill
 // carrying the sub-issue contracts, and whether any such skill is installed.
@@ -1002,13 +1008,17 @@ func writeSkills(b *strings.Builder, provider string, ctx TaskContextForEnv) {
 	platformSlug, _ := builtinSlug(skills, platformSkillName)
 	// One recall hint for the platform skill, because it is the only listed
 	// skill whose trigger is "the platform itself" rather than a task the
-	// agent already knows it is doing. Its single description now covers eight
+	// agent already knows it is doing. Its single description now covers many
 	// domains that used to advertise one apiece, so an agent reaching for a
-	// Multica contract has one name to guess instead of eight — this line is
+	// Multica contract has one name to guess instead of many — this line is
 	// what keeps that consolidation from costing recall, and it must therefore
 	// name the skill that actually holds those contracts.
 	if platformSlug != "" {
 		b.WriteString("For a Multica platform action this brief does not fully cover — " + platformSkillDomains + " — load the `" + platformSlug + "` skill and open the reference(s) its routing table names for the domains your task touches.\n\n")
+	}
+	cockpitSlug, _ := builtinSlug(skills, cockpitSkillName)
+	if cockpitSlug != "" {
+		b.WriteString("For project cockpit work — execution plan (projects, modules, work items), dates, owners, progress, payments, milestones, meetings, minutes, and governance change proposals — load the `" + cockpitSlug + "` skill and open the matching reference(s).\n\n")
 	}
 }
 
@@ -1035,6 +1045,10 @@ func writeTraecliSkills(b *strings.Builder, skills []SkillContextForEnv) {
 	b.WriteString("\n")
 	if platformSlug != "" {
 		b.WriteString("For a Multica platform action this brief does not fully cover — " + platformSkillDomains + " — read `" + skillPath(platformSlug) + "` and open the reference(s) its routing table names for the domains your task touches.\n\n")
+	}
+	cockpitSlug, _ := builtinSlug(skills, cockpitSkillName)
+	if cockpitSlug != "" {
+		b.WriteString("For project cockpit work — execution plan (projects, modules, work items), dates, owners, progress, payments, milestones, meetings, minutes, and governance change proposals — read `" + skillPath(cockpitSlug) + "` and open the matching reference(s).\n\n")
 	}
 }
 

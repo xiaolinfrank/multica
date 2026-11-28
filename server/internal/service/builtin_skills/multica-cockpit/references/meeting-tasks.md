@@ -83,7 +83,7 @@ edit. Applying/rejecting review proposals remains a human action in Governance.
 `withdraw` is limited to the proposer's authority as enforced by the server.
 Budget/payment amounts stay in the board unit (e.g. 万元), preserving fen precision.
 Structural nodes show aggregate progress and historical payments; create new
-payment records on execution tasks, not structural rows.
+payment records on work items, not structural rows.
 
 ## Maintenance
 

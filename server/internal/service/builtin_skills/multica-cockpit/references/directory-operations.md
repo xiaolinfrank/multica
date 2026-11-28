@@ -2,7 +2,9 @@
 
 Meeting directory preparation has its own persistent plan, per-step grants,
 and attempt receipts. Fixed minutes NAS export is a separate operation; see
-[nas-export.md](nas-export.md). For the bounded directory commands and exact-key
+[nas-export.md](nas-export.md). The workspace contact book is not a directory
+operation — its reads, writes and compact receipts are in
+[board-mechanics.md](board-mechanics.md). For the bounded directory commands and exact-key
 recovery, read [meeting-directory.md](meeting-directory.md).
 
 `GET /api/cockpit/meetings/destination` previews a configured destination.
@@ -54,32 +56,3 @@ recorded without reviving the plan. Human claim creates an explicit new grant.
 
 These boundaries do not replace filesystem or storage-account permissions, or isolate two workspaces
 whose administrators deliberately configure the same physical directory.
-
-## Workspace contact book
-
-Contacts are shared by the workspace, independently of the project/module in
-view. `GET /api/cockpit/directory/page` is a read-only, bounded contact search:
-`q`, `party` or repeated `parties` (OR, at most 20), `cursor`, `page_size` (25,
-maximum 100). `party=` selects contacts without a unit. Omitting both unit
-filters searches all contacts. Project/module query fields are rejected.
-The response echoes workspace/scope/search/normalized unit filters and returns
-`items`, the full filtered `total`, and `next_cursor`; reads never create a board.
-Continue with the same filters and page size; a cursor from another scope fails.
-
-`PUT /api/cockpit/directory?response=compact` accepts `entries` identified by
-`party` + `name`. It returns only final deduplicated saved rows, never the book.
-An empty/missing `position` preserves existing text; `clear_position:true`
-explicitly clears it and cannot be combined with a nonempty position.
-Automatic filing may set `only_unknown_names:true`: an existing name under any
-unit in this workspace is skipped, without guessing a second affiliation.
-The receipt distinguishes actual `entries` from `skipped` natural keys.
-Manual contact editing leaves this option false.
-
-`DELETE /api/cockpit/directory?response=compact` accepts one natural key and
-acknowledges it in `deleted`. Seeded roster/unknown-source contacts cannot be
-deleted. All compact receipts include `workspace_id`, `scope:'workspace'`, and
-`action`; do not treat a legacy full-book response as a confirmed compact write.
-Existing requests without `response=compact` retain their full-book response.
-Compact writes emit one `scope:'directory', action:'changed'` notification:
-old clients refresh, newer clients invalidate the paged directory cache. A saved
-subset is never presented as the entire contact book.

@@ -1,4 +1,4 @@
-# Work overview and attention queues
+# Overview and attention queues
 
 Use bounded overview reads to find current work before opening a specific issue,
 meeting, or L3 node. The existing full board command remains for plan editing.
@@ -72,8 +72,8 @@ not an approval endpoint. Read current object state and revision before a write;
 an overview may become stale. `version_number` gives provenance, not authority to
 approve a newer version. Unresolved history is not truncated by the meeting window.
 
-The cockpit root opens this work overview by default. The top navigation lists
-Chat, Work overview, Execution plan and Meetings; Governance (待确认 / 变更审阅)
+The cockpit root opens this Overview (总览) by default. The top navigation lists
+Chat, Overview, Execution plan and Meetings; Governance (待确认 / 变更审阅)
 lives under the More menu at its end, and its pending count shows there. Direct
 `?tab=governance` and the legacy `?tab=changes` links still open it.
 `?tab=chat` explicitly opens Mika-only chat: new conversations target the built-in

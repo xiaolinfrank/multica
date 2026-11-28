@@ -106,6 +106,14 @@ and keeps the previous work item as a related link; clearing the filing leaves
 module and project in place. Both are human decisions, and the response revision
 is the issue's revision.
 
+Ownership moves obey the parent-child rule: a sub-issue must stay in its parent's
+module and work item (`400 child_module_mismatch` / `child_work_item_mismatch`),
+so moving a child elsewhere needs an explicit detach in the same write
+(`--parent ""`). Clearing or moving a parent's ownership cascades over its whole
+subtree. A bulk ownership edit pre-flights the parent-child relationship and
+aborts with 400 plus `conflicts` and zero writes on any mismatch; when parent and
+children move together, parents apply first.
+
 ## HTTP contract
 
 All routes use the current `X-Workspace-ID` and `/api/cockpit` prefix.
@@ -116,7 +124,7 @@ All routes use the current `X-Workspace-ID` and `/api/cockpit` prefix.
 | POST `/nodes/{id}/tasks` | `creation_key,title,description,priority,assignee_type,assignee_id,due_date`; lightweight issue receipt |
 | GET `/issues/{id}/primary-node` | current work item, filing revision and scope |
 | GET `/issues/{id}/actions` | `cursor,page_size`; read-only accepted sources with meeting/version identities, title, total and next cursor |
-| PUT `/issues/{id}/primary-node` | `node_id` (work item UUID or null), `expected_revision`; human only; **same project only** — refused (400 `ErrCockpitCrossProjectPrimary`) when the issue's project would change, including an unfiled issue gaining one; file it through `PATCH /api/issues/{id}` with `work_item_id` instead, which runs the workflow checks |
+| PUT `/issues/{id}/primary-node` | `node_id` (work item UUID or null), `expected_revision`; human only; **same project only** — refused (400 `ErrCockpitCrossProjectPrimary`) when the issue's project would change, including an unfiled issue gaining one. Cross-project filing uses `multica issue update <id> --work-item <code-or-id>` instead, which runs the workflow checks and rewrites project/module; bulk ownership uses `multica issue batch update <id>... --module ... --work-item ...`, and `multica issue directory <id> [--ensure]` inspects or ensures the filing folders |
 | GET `/meetings/{id}/workflow/actions` | `version_id,status,q,cursor,page_size`; scoped action page |
 | GET `/meetings/{id}/workflow/actions/{actionId}` | current single action, including capabilities and issue facts |
 | POST `/meetings/{id}/workflow/versions/{versionId}/actions` | `proposal_key,title,description,source_quote`; single action |
