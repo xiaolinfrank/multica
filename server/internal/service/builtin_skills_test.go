@@ -370,6 +370,7 @@ func TestPlatformSkillDescriptionNamesEveryDomain(t *testing.T) {
 		"references/themes.md":        "theme",
 		"references/inbox.md":         "inbox",
 		"references/docs.md":          "docs",
+		"references/todos.md":         "todo",
 	}
 
 	skill, ok := findSkill(t, PlatformSkillName)

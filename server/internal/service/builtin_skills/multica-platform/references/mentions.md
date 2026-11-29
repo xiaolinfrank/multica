@@ -7,6 +7,7 @@ that and do not re-derive it here.
 - [A mention link is built from a real UUID](#a-mention-link-is-built-from-a-real-uuid)
 - [Step 1 — look up the UUID](#step-1--look-up-the-uuid)
 - [Step 2 — the types and what each enqueues](#step-2--the-types-and-what-each-enqueues)
+- [Member mentions and team todos](#member-mentions-and-team-todos)
 - [Preview and per-comment suppression](#preview-and-per-comment-suppression)
 - [@all is the broadcast type](#all-is-the-broadcast-type)
 - [What does NOT happen](#what-does-not-happen)
@@ -96,6 +97,35 @@ A `member` mention therefore does NOT make a person "run": it enqueues NO agent
 run and no task. Any human inbox notification is a separate server path, not
 part of agent-execution enqueueing. What IS guaranteed is the contract above:
 only `agent` and `squad` mentions enqueue work, and `file` enqueues nothing.
+
+## Member mentions and team todos
+
+A `member` mention also creates a team todo for that person, so the request
+stays visible until they mark it done. The rule depends on who writes the
+comment:
+
+- **A human author** creates one todo per non-self `@member` mention by
+  default. `@all` never creates todos, and the author never gets one for
+  mentioning themselves.
+- **An agent author** creates none by default — a status report that names the
+  requester must not become a chore. Pass `--create-todo` to create one for
+  every non-self `@member` mention, or name people explicitly where the client
+  supports it.
+
+The todo records the issue, the source comment and the assignee, so the
+comment thread shows it and the issue page can list it. Editing a comment adds
+todos only for newly mentioned people; it never duplicates or deletes an
+existing one.
+
+Skip or narrow creation from the CLI:
+
+    multica issue comment add <issue-id> --content "..." --no-todo
+    multica issue comment add <issue-id> --content "..." --create-todo
+    multica issue comment add <issue-id> --content "..." --suppress-todo-member <user-id>
+
+`--no-todo` suppresses every todo for the comment. `--suppress-todo-member`
+takes the same member user id as the mention and may be repeated. See
+`references/todos.md` for the todo commands themselves.
 
 ## Preview and per-comment suppression
 

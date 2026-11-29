@@ -565,6 +565,9 @@ func newIssueCommentAddTestCmd() *cobra.Command {
 	cmd.Flags().StringSlice("steer", nil, "")
 	cmd.Flags().Bool("steer-active", false, "")
 	cmd.Flags().String("idempotency-key", "", "")
+	cmd.Flags().Bool("create-todo", false, "")
+	cmd.Flags().Bool("no-todo", false, "")
+	cmd.Flags().StringSlice("suppress-todo-member", nil, "")
 	cmd.Flags().String("output", "json", "")
 	return cmd
 }

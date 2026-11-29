@@ -1,0 +1,108 @@
+# Team todos
+
+A todo is a lightweight hand-off: one named person must do or decide
+something, and the item stays visible until they mark it done. Use it when the
+loop is human — a reviewer needs material, a colleague must confirm a number,
+or you need a decision from the person who owns the account.
+
+Do not use a todo for work an agent should execute. That belongs in an issue
+(assignment or an explicit `@agent` mention). When a todo turns out to be real
+work, promote it.
+
+- [Assignees and visibility](#assignees-and-visibility)
+- [Reading](#reading)
+- [Creating](#creating)
+- [Updating](#updating)
+- [Completing and reopening](#completing-and-reopening)
+- [Promoting to an issue](#promoting-to-an-issue)
+- [Agents: what you may and may not do](#agents-what-you-may-and-may-not-do)
+
+## Assignees and visibility
+
+The assignee is always a human member of the workspace. Guests cannot use
+todos at all, and a todo cannot be assigned to an agent, a squad or a guest.
+
+By default a todo is visible to every non-guest member, narrowed by private
+projects: a todo attached to an issue in a private project is visible only to
+that project's members, whatever the viewer's workspace role. Use `--private`
+for a personal reminder visible only to you; a private todo can only be
+assigned to yourself, and it never reaches the workspace event stream.
+
+## Reading
+
+    multica todo list --view my --output json
+    multica todo list --view assigned_by_me --status open --output json
+    multica todo list --view from_agents --output json
+    multica todo list --view all --assignee <user-id> --q "quote" --output json
+    multica todo get <todo-id> --output json
+
+`--view` values: `my` (assigned to you), `assigned_by_me` (you created for
+someone else), `from_agents` (an agent assigned it to you), `all`. Filters
+also include `--status open|done|cancelled|all`, `--creator me|<id>`,
+`--creator-type member|agent`, `--priority`, `--visibility`, `--project`,
+`--issue <uuid-or-identifier>` and `--limit` (1–200). `--assignee` and
+`--creator` accept the literal `me`.
+
+The list response carries `todos`, `total`, `has_more` and `counts`; use the
+counts for badge numbers rather than listing every row.
+
+## Creating
+
+    multica todo create --title "Confirm the CRO quote ceiling" --assignee <user-id>
+    multica todo create --title "Review the deck" --assignee me --due 2026-12-01 --priority high
+    multica todo create --title "Link the analysis" --issue BIO-1157 --assignee <user-id>
+
+Flags: `--title` (required), `--assignee`, `--notes`, `--due YYYY-MM-DD`,
+`--priority none|low|medium|high|urgent`, `--issue`, `--comment`,
+`--project`, `--source-type`, and `--private`. A human who omits `--assignee`
+gets the todo themselves. `--idempotency-key` makes a retry return the todo
+already created instead of a duplicate; use it whenever a create may be
+retried.
+
+Creating a todo for someone else sends them one `todo_assigned` inbox
+notification. Creating one for yourself sends none.
+
+## Updating
+
+    multica todo update <todo-id> --title "New title"
+    multica todo update <todo-id> --assignee <user-id> --due 2026-12-05
+    multica todo update <todo-id> --clear-due
+    multica todo update <todo-id> --visibility private
+
+Partial updates: `--title`, `--notes`, `--priority`, `--assignee`, `--due`,
+`--clear-due`, `--visibility`, `--project`, `--clear-project`, `--issue` and
+`--expected-revision`. Reassigning sends the new assignee a `todo_assigned`
+notice. `--expected-revision` turns a concurrent edit into a conflict instead
+of overwriting it.
+
+## Completing and reopening
+
+    multica todo complete <todo-id>
+    multica todo reopen <todo-id>
+
+The assignee, the human creator, and workspace owners/admins may complete or
+reopen. Completing notifies the human creator once (and does not notify an
+agent creator). Both commands are idempotent.
+
+## Promoting to an issue
+
+    multica todo promote <todo-id> --project <project-id> --assignee <user-id>
+    multica todo promote <todo-id> --mark-done
+
+Promotion creates a real issue with the todo's title and notes, links it back
+on the todo, and returns both records. It is idempotent: promoting again
+returns the issue already created. Add `--module`, `--work-item`, `--status`,
+`--priority`, `--assignee` or `--assignee-agent` to shape the issue. Only
+humans may promote, because the issue create is attributed to a person.
+
+## Agents: what you may and may not do
+
+You may create a todo for a human, read the todos you can see, and update a
+todo you created while it is still open. `todo create` requires `--assignee`;
+private todos are human-only.
+
+You may NOT complete or reopen a human's todo, and you may not promote one to
+an issue. Those answer 403 by design: the person who was asked decides when
+the ask is done. When a todo assigned to you is finished by its assignee, do
+not wake yourself up — check the todo or the linked issue the next time you are
+working.

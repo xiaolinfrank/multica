@@ -831,6 +831,9 @@ func init() {
 	issueCommentAddCmd.Flags().StringSlice("steer", nil, "Run ID (full UUID or short prefix) whose in-progress turn should receive this comment instead of a follow-up run (repeatable)")
 	issueCommentAddCmd.Flags().Bool("steer-active", false, "Add this comment to the running turn of every agent on this issue you may steer, and of any other recipient that is running")
 	issueCommentAddCmd.Flags().String("idempotency-key", "", "Key that makes resending this comment safe: a retry with the same key returns the comment already posted instead of posting it again. Inside an agent run the CLI derives one from the run, issue, parent, content and attachments")
+	issueCommentAddCmd.Flags().Bool("create-todo", false, "For an agent: create a todo for every non-self @member this comment mentions. Humans create them by default; this flag is their explicit opt-in")
+	issueCommentAddCmd.Flags().Bool("no-todo", false, "Do not create todos for @member mentions in this comment")
+	issueCommentAddCmd.Flags().StringSlice("suppress-todo-member", nil, "Member user id whose @mention must not create a todo (repeatable)")
 	issueCommentAddCmd.Flags().String("output", "json", "Output format: table or json")
 
 	// issue comment update
@@ -3167,6 +3170,15 @@ func runIssueCommentAdd(cmd *cobra.Command, args []string) error {
 	content = applyAttachmentLinks(os.Stderr, content, "comment body", pending, uploaded)
 
 	body := map[string]any{"content": content}
+	if createTodo, _ := cmd.Flags().GetBool("create-todo"); createTodo {
+		body["create_todos"] = true
+	}
+	if noTodo, _ := cmd.Flags().GetBool("no-todo"); noTodo {
+		body["no_todo"] = true
+	}
+	if suppress, _ := cmd.Flags().GetStringSlice("suppress-todo-member"); len(suppress) > 0 {
+		body["suppress_todo_member_ids"] = suppress
+	}
 	if len(steerTargets) > 0 {
 		steerTaskIDs := make([]string, len(steerTargets))
 		for i, target := range steerTargets {
