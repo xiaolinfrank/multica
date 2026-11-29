@@ -22,7 +22,6 @@ import { toast } from "sonner";
 import { useAuthStore } from "@multica/core/auth";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
-import { projectListOptions } from "@multica/core/projects/queries";
 import {
   todoDetailOptions,
   todoListOptions,
@@ -35,6 +34,7 @@ import {
 import type {
   ListTodosParams,
   MemberWithUser,
+  Module,
   Project,
   TodoCreatorType,
   TodoGrouping,
@@ -48,9 +48,12 @@ import type { TFunction } from "i18next";
 import {
   ArrowUpRight,
   AtSign,
+  Blocks,
   Check,
   ChevronRight,
+  Layers,
   ListChecks,
+  ListTree,
   Plus,
   X,
 } from "@multica/ui/icons";
@@ -80,11 +83,19 @@ import { useNavigation } from "../navigation";
 import { useT } from "../i18n";
 import { PromoteTodoDialog } from "./promote-todo-dialog";
 import {
+  formatCockpitNodeLabel,
+  type FlatCockpitNodeOption,
+  type LinkedCockpitNodeRef,
+} from "./todo-cockpit-tree";
+import {
   TodoAssigneePicker,
+  TodoCockpitNodePicker,
   TodoDatePicker,
   TodoPriorityPicker,
   TodoProjectPicker,
+  TodoScopePicker,
   addDateOnlyDays,
+  type TodoScopeSelection,
 } from "./todo-pickers";
 import { TodoRow, type TodoRowProps } from "./todo-row";
 import {
@@ -99,10 +110,11 @@ import {
   TodoVisibilityToggle,
   todayDateOnly,
   useTodoContext,
+  useTodoReferenceData,
 } from "./todo-shared";
 
-const EMPTY_PROJECTS: Project[] = [];
 const PAGE_SIZE = 50;
+const EMPTY_SCOPE: TodoScopeSelection = { projectId: null, moduleId: null, workItemId: null };
 
 const PRESETS: readonly TodoViewPreset[] = ["my", "assigned_by_me", "from_agents", "all"];
 const STATUSES: readonly (TodoStatus | "all")[] = ["open", "done", "cancelled", "all"];
@@ -201,6 +213,8 @@ function CompletedTodosDrawer({
   baseParams,
   members,
   projects,
+  modules,
+  cockpitNodes,
   currentUserId,
   memberName,
   agentName,
@@ -214,6 +228,8 @@ function CompletedTodosDrawer({
   baseParams: ListTodosParams;
   members: MemberWithUser[];
   projects: Project[];
+  modules: Module[];
+  cockpitNodes: FlatCockpitNodeOption[];
   currentUserId: string | null;
   memberName: (userId: string) => string;
   agentName: (agentId: string) => string;
@@ -261,6 +277,8 @@ function CompletedTodosDrawer({
             wsId={wsId}
             members={members}
             projects={projects}
+            modules={modules}
+            cockpitNodes={cockpitNodes}
             currentUserId={currentUserId}
             memberName={memberName}
             agentName={agentName}
@@ -290,12 +308,6 @@ function CompletedTodosDrawer({
 
 /**
  * 待办清单 — the workspace's shared "until it is ticked off" ledger.
- * Benchmarked against modern todo apps (Things 3, TickTick, Todoist, Linear):
- * - Header holds search (`/`), compact filter popover, and grouping display popover.
- * - Four quick-view tabs + 1-click teammate avatar filter strip in team tabs.
- * - Inline quick-add card with `@` mentions (members incl. self + issues) and native popovers.
- * - Direct click-to-expand inline editing right on each row (no modal dialog).
- * - Drag-and-drop manual reordering, Undo toast on completion, and collapsible Completed drawer.
  */
 export function TodosPage() {
   const { t } = useT("todos");
@@ -304,7 +316,7 @@ export function TodosPage() {
   const preferences = useTodoViewPreferences(wsId);
   const setPreferences = useTodoViewStore((s) => s.setPreferences);
   const { assignableMembers, agents, isGuest, memberName, agentName, canComplete } = useTodoContext(wsId);
-  const { data: projects = EMPTY_PROJECTS } = useQuery(projectListOptions(wsId));
+  const { projects, modules, cockpitNodes } = useTodoReferenceData(wsId, !isGuest);
   const { data: summary } = useQuery({
     ...todoSummaryOptions(wsId),
     enabled: !!wsId && !isGuest,
@@ -315,7 +327,6 @@ export function TodosPage() {
   const { searchParams, replace } = useNavigation();
   const openTodoId = searchParams.get("todo");
 
-  // Search lives in CollectionPageHeader; local state keeps queries ephemeral.
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   useEffect(() => {
@@ -343,7 +354,6 @@ export function TodosPage() {
   );
   const total = list.data?.pages[0]?.total ?? 0;
 
-  // Optimistic local ordering while a drag-reorder mutation is in flight.
   const [optimisticOrder, setOptimisticOrder] = useState<string[] | null>(null);
   useEffect(() => {
     setOptimisticOrder(null);
@@ -364,15 +374,16 @@ export function TodosPage() {
     return ordered;
   }, [optimisticOrder, serverTodos]);
 
-  // Quick create: defaults to the viewer; `@` can link an issue and/or add one
-  // or more human assignees (including the viewer).
+  // Quick create: defaults to the viewer; `@` can add assignees (incl. self)
+  // and link issues, project modules, work items, or any-level cockpit nodes.
   const [title, setTitle] = useState("");
   const [caret, setCaret] = useState(0);
   const [assignees, setAssignees] = useState<string[]>([]);
   const [linkedIssue, setLinkedIssue] = useState<LinkedIssueRef | null>(null);
+  const [scope, setScope] = useState<TodoScopeSelection>(EMPTY_SCOPE);
+  const [linkedCockpitNode, setLinkedCockpitNode] = useState<LinkedCockpitNodeRef | null>(null);
   const [dueDate, setDueDate] = useState("");
   const [priority, setPriority] = useState<TodoPriority>("none");
-  const [projectId, setProjectId] = useState<string | null>(null);
   const [visibility, setVisibility] = useState<TodoVisibility>("workspace");
   const [promptTitle, setPromptTitle] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -384,7 +395,6 @@ export function TodosPage() {
     titleRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   };
 
-  // Global `n` / `c` shortcut focuses quick-add, matching Linear & Todoist.
   useEffect(() => {
     if (isGuest) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -416,6 +426,9 @@ export function TodosPage() {
     text: title,
     caret,
     members: assignableMembers,
+    projects,
+    modules,
+    cockpitNodes,
     currentUserId: userId,
     enabled: !isGuest,
   });
@@ -434,8 +447,32 @@ export function TodosPage() {
       setAssignees((current) =>
         current.includes(option.member.user_id) ? current : [...current, option.member.user_id],
       );
-    } else {
+    } else if (option.kind === "issue") {
       setLinkedIssue(option.issue);
+    } else if (option.kind === "module") {
+      setScope({
+        projectId: option.module.projectId,
+        moduleId: option.module.id,
+        workItemId: null,
+        moduleTitle: option.module.title,
+      });
+    } else if (option.kind === "cockpit_node") {
+      if (option.node.isWorkItem) {
+        setScope((current) => ({
+          projectId: option.node.resolvedProjectId ?? current.projectId,
+          moduleId: option.node.resolvedModuleId ?? current.moduleId,
+          workItemId: option.node.id,
+          workItemCode: option.node.code,
+          workItemName: option.node.name,
+        }));
+      } else {
+        setLinkedCockpitNode({
+          id: option.node.id,
+          code: option.node.code,
+          name: option.node.name,
+          level: option.node.level,
+        });
+      }
     }
   };
 
@@ -457,16 +494,12 @@ export function TodosPage() {
     });
   };
 
-  // Inline row expansion + optional Promote dialog + collapsible completed drawer.
   const [expandedTodoId, setExpandedTodoId] = useState<string | null>(null);
   const [dismissedDeepLinkId, setDismissedDeepLinkId] = useState<string | null>(null);
   const [promoteTodo, setPromoteTodo] = useState<TodoItem | null>(null);
   const [showCompleted, setShowCompleted] = useState(false);
   const [displayOpen, setDisplayOpen] = useState(false);
 
-  // `?todo=` is the page's address for one todo (Inbox notifications link to
-  // it). Expand in place when the todo is in the current list; otherwise fetch
-  // and render an inline-expanded spotlight card at the top of the list.
   const matchedInList = openTodoId ? todos.find((todo) => todo.id === openTodoId) ?? null : null;
   const activeDeepLinkId = openTodoId && dismissedDeepLinkId !== openTodoId ? openTodoId : null;
   const { data: deepLinkedTodo } = useQuery({
@@ -507,6 +540,18 @@ export function TodosPage() {
       ? deepLinkedTodo
       : null;
 
+  const resetComposerAfterCreate = () => {
+    setTitle("");
+    setCaret(0);
+    setDueDate("");
+    setPriority("none");
+    setLinkedIssue(null);
+    setScope(EMPTY_SCOPE);
+    setLinkedCockpitNode(null);
+    setAssignees([]);
+    titleRef.current?.focus();
+  };
+
   const submit = async () => {
     const trimmed = title.trim();
     if (isGuest || submitting || create.isPending) return;
@@ -522,7 +567,10 @@ export function TodosPage() {
       visibility: assignedToSelf ? visibility : ("workspace" as const),
       ...(priority !== "none" ? { priority } : {}),
       ...(dueDate ? { due_date: dueDate } : {}),
-      ...(projectId ? { project_id: projectId } : {}),
+      ...(scope.projectId ? { project_id: scope.projectId } : {}),
+      ...(scope.moduleId ? { module_id: scope.moduleId } : {}),
+      ...(scope.workItemId ? { linked_work_item_id: scope.workItemId } : {}),
+      ...(linkedCockpitNode ? { linked_cockpit_node_id: linkedCockpitNode.id } : {}),
       ...(linkedIssue ? { linked_issue_id: linkedIssue.id } : {}),
     };
 
@@ -533,15 +581,7 @@ export function TodosPage() {
           assignee_user_id: targets[0],
         },
         {
-          onSuccess: () => {
-            setTitle("");
-            setCaret(0);
-            setDueDate("");
-            setPriority("none");
-            setLinkedIssue(null);
-            setAssignees([]);
-            titleRef.current?.focus();
-          },
+          onSuccess: resetComposerAfterCreate,
           onError: (error) => {
             toast.error(error instanceof Error && error.message ? error.message : t(($) => $.quick.failed));
           },
@@ -564,14 +604,8 @@ export function TodosPage() {
       const succeeded = results.filter((result) => result.status === "fulfilled").length;
       const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
       if (succeeded > 0) {
-        setTitle("");
-        setCaret(0);
-        setDueDate("");
-        setPriority("none");
-        setLinkedIssue(null);
-        setAssignees([]);
+        resetComposerAfterCreate();
         toast.success(t(($) => $.quick.added_multiple, { count: succeeded }));
-        titleRef.current?.focus();
       }
       if (failed) {
         const err = failed.reason;
@@ -635,7 +669,6 @@ export function TodosPage() {
     });
   };
 
-  // Teammate avatar filter strip sits next to tabs in team views for 1-click colleague switching.
   const showTeammateStrip =
     (preferences.preset === "all" || preferences.preset === "assigned_by_me") &&
     assignableMembers.length > 1;
@@ -688,6 +721,19 @@ export function TodosPage() {
   const activeProjectTitle = preferences.project
     ? projects.find((project) => project.id === preferences.project)?.title ?? null
     : null;
+
+  const quickModuleTitle = scope.moduleId
+    ? scope.moduleTitle ?? modules.find((m) => m.id === scope.moduleId)?.title ?? ""
+    : "";
+  const quickWorkItemLabel = scope.workItemId
+    ? formatCockpitNodeLabel(scope.workItemCode, scope.workItemName)
+    : "";
+  const hasQuickContextChips =
+    assignees.length > 0 ||
+    !!linkedIssue ||
+    !!scope.moduleId ||
+    !!scope.workItemId ||
+    !!linkedCockpitNode;
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -945,7 +991,7 @@ export function TodosPage() {
             ) : null}
           </div>
 
-          {/* Active filter summary pills (shown only when non-default filters are on) */}
+          {/* Active filter summary pills */}
           {hasActiveFilters ? (
             <div className="flex flex-wrap items-center gap-1.5">
               {preferences.status !== "open" ? (
@@ -1074,18 +1120,23 @@ export function TodosPage() {
                   open={mention.open}
                   memberOptions={mention.memberOptions}
                   issueOptions={mention.issueOptions}
+                  moduleOptions={mention.moduleOptions}
+                  cockpitOptions={mention.cockpitOptions}
                   options={mention.options}
                   activeIndex={mention.activeIndex}
                   onHoverIndex={mention.setActiveIndex}
                   selectedAssigneeIds={resolvedAssignees}
                   selectedIssueId={linkedIssue?.id ?? null}
+                  selectedModuleId={scope.moduleId}
+                  selectedWorkItemId={scope.workItemId}
+                  selectedCockpitNodeId={linkedCockpitNode?.id ?? null}
                   currentUserId={userId}
                   issuesLoading={mention.issuesLoading}
                   onSelect={(option) => applyMentionOption(option, mention.token)}
                 />
               </div>
 
-              {linkedIssue || assignees.length > 0 ? (
+              {hasQuickContextChips ? (
                 <div
                   data-testid="todo-quick-context"
                   className="flex flex-wrap items-center gap-1.5 px-3 pb-2"
@@ -1098,7 +1149,7 @@ export function TodosPage() {
                         data-assignee-chip={memberId}
                         className="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/40 px-1.5 py-0.5 text-caption text-foreground"
                       >
-                        <ActorAvatar actorType="member" actorId={memberId} name={name || undefined} size="xs" />
+                        <ActorAvatar actorType="member" actorId={memberId} name={name || undefined} size="xs" profileLink={false} />
                         <span className="truncate">{name}</span>
                         <button
                           type="button"
@@ -1123,6 +1174,70 @@ export function TodosPage() {
                         type="button"
                         aria-label={t(($) => $.quick.remove_issue)}
                         onClick={() => setLinkedIssue(null)}
+                        className="ml-0.5 rounded-sm text-brand/70 hover:text-brand"
+                      >
+                        <X aria-hidden className="size-3" />
+                      </button>
+                    </span>
+                  ) : null}
+                  {scope.moduleId && !scope.workItemId && quickModuleTitle ? (
+                    <span
+                      data-linked-module-chip={scope.moduleId}
+                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/40 px-1.5 py-0.5 text-caption text-foreground"
+                    >
+                      <Blocks aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+                      <span className="truncate">{quickModuleTitle}</span>
+                      <button
+                        type="button"
+                        aria-label={t(($) => $.quick.remove_module)}
+                        onClick={() => setScope((cur) => ({ ...cur, moduleId: null, moduleTitle: null }))}
+                        className="ml-0.5 rounded-sm text-muted-foreground hover:text-foreground"
+                      >
+                        <X aria-hidden className="size-3" />
+                      </button>
+                    </span>
+                  ) : null}
+                  {scope.workItemId && quickWorkItemLabel ? (
+                    <span
+                      data-linked-work-item-chip={scope.workItemId}
+                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/40 px-1.5 py-0.5 text-caption text-foreground"
+                    >
+                      <ListTree aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+                      <span className="truncate">{quickWorkItemLabel}</span>
+                      <button
+                        type="button"
+                        aria-label={t(($) => $.quick.remove_work_item)}
+                        onClick={() =>
+                          setScope((cur) => ({
+                            ...cur,
+                            workItemId: null,
+                            workItemCode: null,
+                            workItemName: null,
+                          }))}
+                        className="ml-0.5 rounded-sm text-muted-foreground hover:text-foreground"
+                      >
+                        <X aria-hidden className="size-3" />
+                      </button>
+                    </span>
+                  ) : null}
+                  {linkedCockpitNode ? (
+                    <span
+                      data-linked-cockpit-node-chip={linkedCockpitNode.id}
+                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-brand/30 bg-brand/10 px-1.5 py-0.5 text-caption text-brand"
+                    >
+                      <Layers aria-hidden className="size-3 shrink-0" />
+                      {linkedCockpitNode.level ? (
+                        <span className="shrink-0 font-mono text-micro">
+                          {t(($) => $.cockpit.level_tag, { level: linkedCockpitNode.level })}
+                        </span>
+                      ) : null}
+                      <span className="truncate">
+                        {formatCockpitNodeLabel(linkedCockpitNode.code, linkedCockpitNode.name)}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={t(($) => $.quick.remove_cockpit_node)}
+                        onClick={() => setLinkedCockpitNode(null)}
                         className="ml-0.5 rounded-sm text-brand/70 hover:text-brand"
                       >
                         <X aria-hidden className="size-3" />
@@ -1159,11 +1274,19 @@ export function TodosPage() {
                     onChange={setPriority}
                     ariaLabel={t(($) => $.quick.priority)}
                   />
-                  <TodoProjectPicker
+                  <TodoScopePicker
                     projects={projects}
-                    value={projectId}
-                    onChange={setProjectId}
-                    ariaLabel={t(($) => $.quick.project)}
+                    modules={modules}
+                    cockpitNodes={cockpitNodes}
+                    value={scope}
+                    onChange={setScope}
+                    ariaLabel={t(($) => $.scope.trigger_empty)}
+                  />
+                  <TodoCockpitNodePicker
+                    cockpitNodes={cockpitNodes}
+                    value={linkedCockpitNode}
+                    onChange={setLinkedCockpitNode}
+                    ariaLabel={t(($) => $.cockpit.trigger_empty)}
                   />
                   <TodoVisibilityToggle
                     visibility={visibility}
@@ -1179,7 +1302,7 @@ export function TodosPage() {
             </div>
           ) : null}
 
-          {/* Deep-link spotlight card when `?todo=<id>` is outside the current tab/status */}
+          {/* Deep-link spotlight card */}
           {pinnedSpotlightTodo ? (
             <section
               data-testid="todo-pinned-spotlight"
@@ -1201,6 +1324,8 @@ export function TodosPage() {
                   wsId={wsId}
                   members={assignableMembers}
                   projects={projects}
+                  modules={modules}
+                  cockpitNodes={cockpitNodes}
                   currentUserId={userId}
                   memberName={memberName}
                   agentName={agentName}
@@ -1264,6 +1389,8 @@ export function TodosPage() {
                           wsId={wsId}
                           members={assignableMembers}
                           projects={projects}
+                          modules={modules}
+                          cockpitNodes={cockpitNodes}
                           currentUserId={userId}
                           memberName={memberName}
                           agentName={agentName}
@@ -1294,6 +1421,8 @@ export function TodosPage() {
                           wsId={wsId}
                           members={assignableMembers}
                           projects={projects}
+                          modules={modules}
+                          cockpitNodes={cockpitNodes}
                           currentUserId={userId}
                           memberName={memberName}
                           agentName={agentName}
@@ -1325,7 +1454,7 @@ export function TodosPage() {
             </div>
           )}
 
-          {/* Collapsible Completed section at the bottom of open views */}
+          {/* Collapsible Completed section */}
           {preferences.status === "open" && !isGuest ? (
             <section className="pt-1">
               <button
@@ -1350,6 +1479,8 @@ export function TodosPage() {
                   baseParams={params}
                   members={assignableMembers}
                   projects={projects}
+                  modules={modules}
+                  cockpitNodes={cockpitNodes}
                   currentUserId={userId}
                   memberName={memberName}
                   agentName={agentName}

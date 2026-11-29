@@ -9,7 +9,7 @@
     "all": "团队全部"
   },
   "quick": {
-    "placeholder": "添加待办... 输入 @ 引用任务或分配给成员",
+    "placeholder": "添加待办... 输入 @ 引用成员、任务、项目模块或驾驶舱分类",
     "assignee": "负责人",
     "due": "截止日期",
     "priority": "优先级",
@@ -30,7 +30,12 @@
     "remove_assignee": "移除 {{name}}",
     "remove_issue": "移除关联任务",
     "add_assignee": "添加负责人",
-    "added_multiple": "已为 {{count}} 位成员创建待办"
+    "added_multiple": "已为 {{count}} 位成员创建待办",
+    "mention_modules": "项目模块",
+    "mention_cockpit": "驾驶舱分类 / 工作项",
+    "remove_module": "移除关联模块",
+    "remove_work_item": "移除关联工作项",
+    "remove_cockpit_node": "移除驾驶舱分类"
   },
   "filters": {
     "search": "搜索待办",
@@ -82,7 +87,10 @@
     "more_actions": "更多操作",
     "completed_section": "已完成",
     "pinned_notice": "来自链接定位",
-    "dismiss_pinned": "关闭"
+    "dismiss_pinned": "关闭",
+    "open_module": "打开模块 {{name}}",
+    "open_work_item": "打开工作项 {{name}}",
+    "open_cockpit_node": "打开驾驶舱分类 {{name}}"
   },
   "delete": {
     "title": "删除这条待办？",
@@ -175,5 +183,21 @@
     "overdue_days": "逾期 {{count}} 天",
     "clear": "清除截止日期",
     "set_due": "截止日期"
+  },
+  "scope": {
+    "trigger_empty": "项目 / 模块",
+    "search_placeholder": "搜索项目、模块或工作项...",
+    "clear": "清除归属",
+    "projects": "项目",
+    "modules": "项目模块",
+    "work_items": "工作项",
+    "empty": "没有匹配的项目、模块或工作项"
+  },
+  "cockpit": {
+    "trigger_empty": "驾驶舱分类",
+    "search_placeholder": "搜索驾驶舱任意一级分类（编号或名称）...",
+    "clear": "清除驾驶舱关联",
+    "empty": "暂无驾驶舱分类节点",
+    "level_tag": "L{{level}}"
   }
 }

@@ -16,6 +16,7 @@ import {
  * defaults so an older backend's omission degrades instead of throwing.
  */
 const nullableString = z.union([z.string(), z.null()]).default(null);
+const nullableNumber = z.union([z.number(), z.null()]).default(null);
 
 export const TodoItemSchema = z
   .object({
@@ -37,6 +38,8 @@ export const TodoItemSchema = z
     completed_at: nullableString,
     source_type: z.string().default("manual"),
     project_id: nullableString,
+    module_id: nullableString,
+    module_title: nullableString,
     effective_project_id: nullableString,
     linked_issue_id: nullableString,
     linked_issue_identifier: nullableString,
@@ -44,6 +47,12 @@ export const TodoItemSchema = z
     source_comment_id: nullableString,
     linked_meeting_id: nullableString,
     linked_work_item_id: nullableString,
+    linked_work_item_code: nullableString,
+    linked_work_item_name: nullableString,
+    linked_cockpit_node_id: nullableString,
+    linked_cockpit_node_code: nullableString,
+    linked_cockpit_node_name: nullableString,
+    linked_cockpit_node_level: nullableNumber,
     promoted_issue_id: nullableString,
     promoted_issue_identifier: nullableString,
     promoted_issue_title: nullableString,

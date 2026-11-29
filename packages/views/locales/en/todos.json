@@ -9,7 +9,7 @@
     "all": "All todos"
   },
   "quick": {
-    "placeholder": "Add a todo... Type @ to reference an issue or assign people",
+    "placeholder": "Add a todo... Type @ to mention people, issues, modules, or cockpit categories",
     "assignee": "Assignee",
     "due": "Due date",
     "priority": "Priority",
@@ -30,7 +30,12 @@
     "remove_assignee": "Remove {{name}}",
     "remove_issue": "Remove linked issue",
     "add_assignee": "Add assignee",
-    "added_multiple": "Added {{count}} todos"
+    "added_multiple": "Added {{count}} todos",
+    "mention_modules": "Project modules",
+    "mention_cockpit": "Cockpit categories & work items",
+    "remove_module": "Remove linked module",
+    "remove_work_item": "Remove linked work item",
+    "remove_cockpit_node": "Remove cockpit category"
   },
   "filters": {
     "search": "Search todos",
@@ -82,7 +87,10 @@
     "more_actions": "More actions",
     "completed_section": "Completed",
     "pinned_notice": "Opened from link",
-    "dismiss_pinned": "Close"
+    "dismiss_pinned": "Close",
+    "open_module": "Open module {{name}}",
+    "open_work_item": "Open work item {{name}}",
+    "open_cockpit_node": "Open cockpit category {{name}}"
   },
   "delete": {
     "title": "Delete this todo?",
@@ -175,5 +183,21 @@
     "overdue_days": "{{count}}d overdue",
     "clear": "No due date",
     "set_due": "Due date"
+  },
+  "scope": {
+    "trigger_empty": "Project / Module",
+    "search_placeholder": "Search projects, modules, or work items...",
+    "clear": "Clear scope",
+    "projects": "Projects",
+    "modules": "Modules",
+    "work_items": "Work items",
+    "empty": "No matching projects, modules, or work items"
+  },
+  "cockpit": {
+    "trigger_empty": "Cockpit category",
+    "search_placeholder": "Search any cockpit level by code or name...",
+    "clear": "Clear cockpit category",
+    "empty": "No cockpit categories yet",
+    "level_tag": "L{{level}}"
   }
 }

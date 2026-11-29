@@ -9,7 +9,7 @@
     "all": "チーム全体"
   },
   "quick": {
-    "placeholder": "ToDo を追加... @ でタスク参照またはメンバー割り当て",
+    "placeholder": "Todoを追加... @でメンバー、課題、モジュール、コックピット分類を引用",
     "assignee": "担当者",
     "due": "期限",
     "priority": "優先度",
@@ -30,7 +30,12 @@
     "remove_assignee": "{{name}} を外す",
     "remove_issue": "関連タスクを解除",
     "add_assignee": "担当者を追加",
-    "added_multiple": "{{count}} 件の ToDo を追加しました"
+    "added_multiple": "{{count}} 件の ToDo を追加しました",
+    "mention_modules": "プロジェクトモジュール",
+    "mention_cockpit": "コックピット分類・作業項目",
+    "remove_module": "モジュール連携を解除",
+    "remove_work_item": "作業項目連携を解除",
+    "remove_cockpit_node": "コックピット分類を解除"
   },
   "filters": {
     "search": "ToDo を検索",
@@ -82,7 +87,10 @@
     "more_actions": "その他の操作",
     "completed_section": "完了済み",
     "pinned_notice": "リンクから開きました",
-    "dismiss_pinned": "閉じる"
+    "dismiss_pinned": "閉じる",
+    "open_module": "モジュール {{name}} を開く",
+    "open_work_item": "作業項目 {{name}} を開く",
+    "open_cockpit_node": "コックピット分類 {{name}} を開く"
   },
   "delete": {
     "title": "この ToDo を削除しますか？",
@@ -175,5 +183,21 @@
     "overdue_days": "{{count}}日超過",
     "clear": "期限をクリア",
     "set_due": "期限"
+  },
+  "scope": {
+    "trigger_empty": "プロジェクト / モジュール",
+    "search_placeholder": "プロジェクト・モジュール・作業項目を検索...",
+    "clear": "所属をクリア",
+    "projects": "プロジェクト",
+    "modules": "モジュール",
+    "work_items": "作業項目",
+    "empty": "一致するプロジェクト・モジュール・作業項目がありません"
+  },
+  "cockpit": {
+    "trigger_empty": "コックピット分類",
+    "search_placeholder": "コックピットの任意階層の分類を検索...",
+    "clear": "コックピット分類を解除",
+    "empty": "コックピット分類がありません",
+    "level_tag": "L{{level}}"
   }
 }

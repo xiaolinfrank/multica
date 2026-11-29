@@ -5,8 +5,9 @@
 INSERT INTO todo_item (
     id, workspace_id, title, notes, status, priority, due_date, position,
     visibility, assignee_user_id, creator_type, creator_id, source_task_id,
-    source_type, project_id, linked_issue_id, source_comment_id,
-    linked_meeting_id, linked_work_item_id, idempotency_key
+    source_type, project_id, module_id, linked_issue_id, source_comment_id,
+    linked_meeting_id, linked_work_item_id, linked_cockpit_node_id,
+    promoted_issue_id, idempotency_key
 ) VALUES (
     COALESCE(sqlc.narg('id')::uuid, gen_random_uuid()),
     sqlc.arg('workspace_id'),
@@ -23,30 +24,105 @@ INSERT INTO todo_item (
     sqlc.narg('source_task_id'),
     COALESCE(sqlc.narg('source_type')::text, 'manual'),
     sqlc.narg('project_id'),
+    sqlc.narg('module_id'),
     sqlc.narg('linked_issue_id'),
     sqlc.narg('source_comment_id'),
     sqlc.narg('linked_meeting_id'),
     sqlc.narg('linked_work_item_id'),
+    sqlc.narg('linked_cockpit_node_id'),
+    sqlc.narg('promoted_issue_id'),
     sqlc.narg('idempotency_key')
 )
 RETURNING *;
 
+-- name: ResolveCockpitNodeForTodoByID :one
+-- Resolves any cockpit_node (L1, L2, L3, L4+) with its inherited project/module
+-- binding and 1-based tree level for validation and access checks.
+WITH RECURSIVE cockpit_tree AS (
+    SELECT n.id, n.parent_id, n.code, n.name, n.project_id, n.module_id, 1 AS level, ARRAY[n.id] AS path
+    FROM cockpit_node n
+    WHERE n.workspace_id = sqlc.arg('workspace_id') AND n.parent_id IS NULL
+    UNION ALL
+    SELECT n.id, n.parent_id, n.code, n.name,
+           COALESCE(n.project_id, ct.project_id) AS project_id,
+           COALESCE(n.module_id, ct.module_id) AS module_id,
+           ct.level + 1 AS level,
+           ct.path || n.id
+    FROM cockpit_node n
+    JOIN cockpit_tree ct ON n.parent_id = ct.id
+    WHERE n.workspace_id = sqlc.arg('workspace_id') AND NOT (n.id = ANY(ct.path))
+)
+SELECT n.id, n.code, n.name,
+       COALESCE(ct.project_id, n.project_id)::uuid AS resolved_project_id,
+       COALESCE(ct.module_id, n.module_id)::uuid AS resolved_module_id,
+       COALESCE(ct.level, 1)::int4 AS level
+FROM cockpit_node n
+LEFT JOIN cockpit_tree ct ON ct.id = n.id
+WHERE n.workspace_id = sqlc.arg('workspace_id')
+  AND n.id = sqlc.arg('id');
+
+-- name: ResolveCockpitNodeForTodoByCode :one
+WITH RECURSIVE cockpit_tree AS (
+    SELECT n.id, n.parent_id, n.code, n.name, n.project_id, n.module_id, 1 AS level, ARRAY[n.id] AS path
+    FROM cockpit_node n
+    WHERE n.workspace_id = sqlc.arg('workspace_id') AND n.parent_id IS NULL
+    UNION ALL
+    SELECT n.id, n.parent_id, n.code, n.name,
+           COALESCE(n.project_id, ct.project_id) AS project_id,
+           COALESCE(n.module_id, ct.module_id) AS module_id,
+           ct.level + 1 AS level,
+           ct.path || n.id
+    FROM cockpit_node n
+    JOIN cockpit_tree ct ON n.parent_id = ct.id
+    WHERE n.workspace_id = sqlc.arg('workspace_id') AND NOT (n.id = ANY(ct.path))
+)
+SELECT n.id, n.code, n.name,
+       COALESCE(ct.project_id, n.project_id)::uuid AS resolved_project_id,
+       COALESCE(ct.module_id, n.module_id)::uuid AS resolved_module_id,
+       COALESCE(ct.level, 1)::int4 AS level
+FROM cockpit_node n
+LEFT JOIN cockpit_tree ct ON ct.id = n.id
+WHERE n.workspace_id = sqlc.arg('workspace_id')
+  AND lower(n.code) = lower(sqlc.arg('code'))
+LIMIT 1;
+
 -- name: GetTodoItemByID :one
+WITH RECURSIVE cockpit_tree AS (
+    SELECT n.id, n.parent_id, n.project_id, 1 AS level, ARRAY[n.id] AS path
+    FROM cockpit_node n
+    WHERE n.workspace_id = sqlc.arg('workspace_id') AND n.parent_id IS NULL
+    UNION ALL
+    SELECT n.id, n.parent_id, COALESCE(n.project_id, ct.project_id) AS project_id, ct.level + 1 AS level, ct.path || n.id
+    FROM cockpit_node n
+    JOIN cockpit_tree ct ON n.parent_id = ct.id
+    WHERE n.workspace_id = sqlc.arg('workspace_id') AND NOT (n.id = ANY(ct.path))
+)
 SELECT t.id, t.workspace_id, t.title, t.notes, t.status, t.priority,
        t.due_date, t.position, t.visibility, t.assignee_user_id,
        t.creator_type, t.creator_id, t.source_task_id,
        t.completed_by_type, t.completed_by_id, t.completed_at,
-       t.source_type, t.project_id, t.linked_issue_id, t.source_comment_id,
-       t.linked_meeting_id, t.linked_work_item_id, t.promoted_issue_id,
+       t.source_type, t.project_id, t.module_id, t.linked_issue_id, t.source_comment_id,
+       t.linked_meeting_id, t.linked_work_item_id, t.linked_cockpit_node_id, t.promoted_issue_id,
        t.idempotency_key, t.revision, t.created_at, t.updated_at, t.deleted_at,
+       m.title AS module_title,
        li.number AS linked_issue_number,
        li.title AS linked_issue_title,
-       COALESCE(li.project_id, t.project_id) AS effective_project_id,
+       COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id)::uuid AS effective_project_id,
+       wi.code AS linked_work_item_code,
+       wi.name AS linked_work_item_name,
+       cn.code AS linked_cockpit_node_code,
+       cn.name AS linked_cockpit_node_name,
+       COALESCE(ct_cn.level, 0)::int4 AS linked_cockpit_node_level,
        pi.number AS promoted_issue_number,
        pi.title AS promoted_issue_title
 FROM todo_item t
+LEFT JOIN module m ON m.id = t.module_id AND m.workspace_id = t.workspace_id
 LEFT JOIN issue li ON li.id = t.linked_issue_id
 LEFT JOIN issue pi ON pi.id = t.promoted_issue_id
+LEFT JOIN cockpit_node wi ON wi.id = t.linked_work_item_id AND wi.workspace_id = t.workspace_id
+LEFT JOIN cockpit_tree ct_wi ON ct_wi.id = wi.id
+LEFT JOIN cockpit_node cn ON cn.id = t.linked_cockpit_node_id AND cn.workspace_id = t.workspace_id
+LEFT JOIN cockpit_tree ct_cn ON ct_cn.id = cn.id
 WHERE t.id = sqlc.arg('id')
   AND t.workspace_id = sqlc.arg('workspace_id')
   AND t.deleted_at IS NULL;
@@ -65,21 +141,42 @@ WHERE workspace_id = sqlc.arg('workspace_id')
   AND deleted_at IS NULL;
 
 -- name: ListTodoItems :many
+WITH RECURSIVE cockpit_tree AS (
+    SELECT n.id, n.parent_id, n.project_id, 1 AS level, ARRAY[n.id] AS path
+    FROM cockpit_node n
+    WHERE n.workspace_id = sqlc.arg('workspace_id') AND n.parent_id IS NULL
+    UNION ALL
+    SELECT n.id, n.parent_id, COALESCE(n.project_id, ct.project_id) AS project_id, ct.level + 1 AS level, ct.path || n.id
+    FROM cockpit_node n
+    JOIN cockpit_tree ct ON n.parent_id = ct.id
+    WHERE n.workspace_id = sqlc.arg('workspace_id') AND NOT (n.id = ANY(ct.path))
+)
 SELECT t.id, t.workspace_id, t.title, t.notes, t.status, t.priority,
        t.due_date, t.position, t.visibility, t.assignee_user_id,
        t.creator_type, t.creator_id, t.source_task_id,
        t.completed_by_type, t.completed_by_id, t.completed_at,
-       t.source_type, t.project_id, t.linked_issue_id, t.source_comment_id,
-       t.linked_meeting_id, t.linked_work_item_id, t.promoted_issue_id,
+       t.source_type, t.project_id, t.module_id, t.linked_issue_id, t.source_comment_id,
+       t.linked_meeting_id, t.linked_work_item_id, t.linked_cockpit_node_id, t.promoted_issue_id,
        t.idempotency_key, t.revision, t.created_at, t.updated_at, t.deleted_at,
+       m.title AS module_title,
        li.number AS linked_issue_number,
        li.title AS linked_issue_title,
-       COALESCE(li.project_id, t.project_id) AS effective_project_id,
+       COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id)::uuid AS effective_project_id,
+       wi.code AS linked_work_item_code,
+       wi.name AS linked_work_item_name,
+       cn.code AS linked_cockpit_node_code,
+       cn.name AS linked_cockpit_node_name,
+       COALESCE(ct_cn.level, 0)::int4 AS linked_cockpit_node_level,
        pi.number AS promoted_issue_number,
        pi.title AS promoted_issue_title
 FROM todo_item t
+LEFT JOIN module m ON m.id = t.module_id AND m.workspace_id = t.workspace_id
 LEFT JOIN issue li ON li.id = t.linked_issue_id
 LEFT JOIN issue pi ON pi.id = t.promoted_issue_id
+LEFT JOIN cockpit_node wi ON wi.id = t.linked_work_item_id AND wi.workspace_id = t.workspace_id
+LEFT JOIN cockpit_tree ct_wi ON ct_wi.id = wi.id
+LEFT JOIN cockpit_node cn ON cn.id = t.linked_cockpit_node_id AND cn.workspace_id = t.workspace_id
+LEFT JOIN cockpit_tree ct_cn ON ct_cn.id = cn.id
 WHERE t.workspace_id = sqlc.arg('workspace_id')
   AND t.deleted_at IS NULL
   AND (sqlc.narg('status')::text IS NULL OR t.status = sqlc.narg('status'))
@@ -87,8 +184,11 @@ WHERE t.workspace_id = sqlc.arg('workspace_id')
   AND (sqlc.narg('exclude_assignee_user_id')::uuid IS NULL OR t.assignee_user_id <> sqlc.narg('exclude_assignee_user_id'))
   AND (sqlc.narg('creator_type')::text IS NULL OR t.creator_type = sqlc.narg('creator_type'))
   AND (sqlc.narg('creator_id')::uuid IS NULL OR t.creator_id = sqlc.narg('creator_id'))
-  AND (sqlc.narg('project_id')::uuid IS NULL OR COALESCE(li.project_id, t.project_id) = sqlc.narg('project_id'))
+  AND (sqlc.narg('project_id')::uuid IS NULL OR COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id) = sqlc.narg('project_id'))
+  AND (sqlc.narg('module_id')::uuid IS NULL OR t.module_id = sqlc.narg('module_id'))
   AND (sqlc.narg('linked_issue_id')::uuid IS NULL OR t.linked_issue_id = sqlc.narg('linked_issue_id'))
+  AND (sqlc.narg('linked_work_item_id')::uuid IS NULL OR t.linked_work_item_id = sqlc.narg('linked_work_item_id'))
+  AND (sqlc.narg('linked_cockpit_node_id')::uuid IS NULL OR t.linked_cockpit_node_id = sqlc.narg('linked_cockpit_node_id'))
   AND (sqlc.narg('source_comment_id')::uuid IS NULL OR t.source_comment_id = sqlc.narg('source_comment_id'))
   AND (sqlc.narg('source_type')::text IS NULL OR t.source_type = sqlc.narg('source_type'))
   AND (sqlc.narg('priority')::text IS NULL OR t.priority = sqlc.narg('priority'))
@@ -97,14 +197,27 @@ WHERE t.workspace_id = sqlc.arg('workspace_id')
   -- Private todos are visible only to their human creator.
   AND (t.visibility = 'workspace' OR (t.creator_type = 'member' AND t.creator_id = sqlc.arg('viewer_user_id')))
   -- Private projects the viewer cannot see (MUL-8472).
-  AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR NOT (COALESCE(li.project_id, t.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.narg('hidden_project_ids')::uuid[])))
+  AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR NOT (COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.narg('hidden_project_ids')::uuid[])))
 ORDER BY CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date ASC, t.position ASC, t.created_at DESC
 LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
 
 -- name: CountTodoItems :one
+WITH RECURSIVE cockpit_tree AS (
+    SELECT n.id, n.parent_id, n.project_id, ARRAY[n.id] AS path
+    FROM cockpit_node n
+    WHERE n.workspace_id = sqlc.arg('workspace_id') AND n.parent_id IS NULL
+    UNION ALL
+    SELECT n.id, n.parent_id, COALESCE(n.project_id, ct.project_id) AS project_id, ct.path || n.id
+    FROM cockpit_node n
+    JOIN cockpit_tree ct ON n.parent_id = ct.id
+    WHERE n.workspace_id = sqlc.arg('workspace_id') AND NOT (n.id = ANY(ct.path))
+)
 SELECT count(*)
 FROM todo_item t
+LEFT JOIN module m ON m.id = t.module_id AND m.workspace_id = t.workspace_id
 LEFT JOIN issue li ON li.id = t.linked_issue_id
+LEFT JOIN cockpit_tree ct_wi ON ct_wi.id = t.linked_work_item_id
+LEFT JOIN cockpit_tree ct_cn ON ct_cn.id = t.linked_cockpit_node_id
 WHERE t.workspace_id = sqlc.arg('workspace_id')
   AND t.deleted_at IS NULL
   AND (sqlc.narg('status')::text IS NULL OR t.status = sqlc.narg('status'))
@@ -112,17 +225,30 @@ WHERE t.workspace_id = sqlc.arg('workspace_id')
   AND (sqlc.narg('exclude_assignee_user_id')::uuid IS NULL OR t.assignee_user_id <> sqlc.narg('exclude_assignee_user_id'))
   AND (sqlc.narg('creator_type')::text IS NULL OR t.creator_type = sqlc.narg('creator_type'))
   AND (sqlc.narg('creator_id')::uuid IS NULL OR t.creator_id = sqlc.narg('creator_id'))
-  AND (sqlc.narg('project_id')::uuid IS NULL OR COALESCE(li.project_id, t.project_id) = sqlc.narg('project_id'))
+  AND (sqlc.narg('project_id')::uuid IS NULL OR COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id) = sqlc.narg('project_id'))
+  AND (sqlc.narg('module_id')::uuid IS NULL OR t.module_id = sqlc.narg('module_id'))
   AND (sqlc.narg('linked_issue_id')::uuid IS NULL OR t.linked_issue_id = sqlc.narg('linked_issue_id'))
+  AND (sqlc.narg('linked_work_item_id')::uuid IS NULL OR t.linked_work_item_id = sqlc.narg('linked_work_item_id'))
+  AND (sqlc.narg('linked_cockpit_node_id')::uuid IS NULL OR t.linked_cockpit_node_id = sqlc.narg('linked_cockpit_node_id'))
   AND (sqlc.narg('source_comment_id')::uuid IS NULL OR t.source_comment_id = sqlc.narg('source_comment_id'))
   AND (sqlc.narg('source_type')::text IS NULL OR t.source_type = sqlc.narg('source_type'))
   AND (sqlc.narg('priority')::text IS NULL OR t.priority = sqlc.narg('priority'))
   AND (sqlc.narg('visibility')::text IS NULL OR t.visibility = sqlc.narg('visibility'))
   AND (sqlc.narg('q')::text IS NULL OR t.title ILIKE '%' || sqlc.narg('q')::text || '%' OR t.notes ILIKE '%' || sqlc.narg('q')::text || '%')
   AND (t.visibility = 'workspace' OR (t.creator_type = 'member' AND t.creator_id = sqlc.arg('viewer_user_id')))
-  AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR NOT (COALESCE(li.project_id, t.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.narg('hidden_project_ids')::uuid[])));
+  AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR NOT (COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.narg('hidden_project_ids')::uuid[])));
 
 -- name: GetTodoSummary :one
+WITH RECURSIVE cockpit_tree AS (
+    SELECT n.id, n.parent_id, n.project_id, ARRAY[n.id] AS path
+    FROM cockpit_node n
+    WHERE n.workspace_id = sqlc.arg('workspace_id') AND n.parent_id IS NULL
+    UNION ALL
+    SELECT n.id, n.parent_id, COALESCE(n.project_id, ct.project_id) AS project_id, ct.path || n.id
+    FROM cockpit_node n
+    JOIN cockpit_tree ct ON n.parent_id = ct.id
+    WHERE n.workspace_id = sqlc.arg('workspace_id') AND NOT (n.id = ANY(ct.path))
+)
 SELECT
     count(*) FILTER (WHERE t.status = 'open' AND t.assignee_user_id = sqlc.arg('viewer_user_id')::uuid) AS my_open,
     count(*) FILTER (WHERE t.status = 'open' AND t.assignee_user_id = sqlc.arg('viewer_user_id')::uuid AND t.due_date < CURRENT_DATE) AS my_overdue,
@@ -130,11 +256,14 @@ SELECT
     count(*) FILTER (WHERE t.status = 'open' AND t.creator_type = 'member' AND t.creator_id = sqlc.arg('viewer_user_id')::uuid AND t.assignee_user_id <> sqlc.arg('viewer_user_id')::uuid) AS assigned_by_me_open,
     count(*) FILTER (WHERE t.status = 'open') AS workspace_open
 FROM todo_item t
+LEFT JOIN module m ON m.id = t.module_id AND m.workspace_id = t.workspace_id
 LEFT JOIN issue li ON li.id = t.linked_issue_id
+LEFT JOIN cockpit_tree ct_wi ON ct_wi.id = t.linked_work_item_id
+LEFT JOIN cockpit_tree ct_cn ON ct_cn.id = t.linked_cockpit_node_id
 WHERE t.workspace_id = sqlc.arg('workspace_id')
   AND t.deleted_at IS NULL
   AND (t.visibility = 'workspace' OR (t.creator_type = 'member' AND t.creator_id = sqlc.arg('viewer_user_id')))
-  AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR NOT (COALESCE(li.project_id, t.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.narg('hidden_project_ids')::uuid[])));
+  AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR NOT (COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.narg('hidden_project_ids')::uuid[])));
 
 -- name: UpdateTodoItem :one
 UPDATE todo_item
@@ -145,7 +274,10 @@ SET title = COALESCE(sqlc.narg('title')::text, title),
     assignee_user_id = COALESCE(sqlc.narg('assignee_user_id')::uuid, assignee_user_id),
     visibility = COALESCE(sqlc.narg('visibility')::text, visibility),
     project_id = CASE WHEN sqlc.arg('clear_project_id')::bool THEN NULL ELSE COALESCE(sqlc.narg('project_id')::uuid, project_id) END,
+    module_id = CASE WHEN sqlc.arg('clear_module_id')::bool THEN NULL ELSE COALESCE(sqlc.narg('module_id')::uuid, module_id) END,
     linked_issue_id = CASE WHEN sqlc.arg('clear_linked_issue_id')::bool THEN NULL ELSE COALESCE(sqlc.narg('linked_issue_id')::uuid, linked_issue_id) END,
+    linked_work_item_id = CASE WHEN sqlc.arg('clear_linked_work_item_id')::bool THEN NULL ELSE COALESCE(sqlc.narg('linked_work_item_id')::uuid, linked_work_item_id) END,
+    linked_cockpit_node_id = CASE WHEN sqlc.arg('clear_linked_cockpit_node_id')::bool THEN NULL ELSE COALESCE(sqlc.narg('linked_cockpit_node_id')::uuid, linked_cockpit_node_id) END,
     position = COALESCE(sqlc.narg('position')::double precision, position),
     revision = revision + 1,
     updated_at = now()

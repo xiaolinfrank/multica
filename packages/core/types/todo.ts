@@ -52,9 +52,11 @@ export interface TodoItem {
   completed_at: string | null;
   source_type: TodoSourceType;
   project_id: string | null;
+  module_id: string | null;
+  module_title: string | null;
   /**
-   * The project whose access rules gate the todo: the linked issue's project
-   * when there is one, otherwise the todo's own project.
+   * The project whose access rules gate the todo: derived from the linked
+   * issue, module, work item, cockpit node, or the todo's own project.
    */
   effective_project_id: string | null;
   linked_issue_id: string | null;
@@ -63,6 +65,13 @@ export interface TodoItem {
   source_comment_id: string | null;
   linked_meeting_id: string | null;
   linked_work_item_id: string | null;
+  linked_work_item_code: string | null;
+  linked_work_item_name: string | null;
+  linked_cockpit_node_id: string | null;
+  linked_cockpit_node_code: string | null;
+  linked_cockpit_node_name: string | null;
+  /** 1-based depth in the project cockpit tree (1=L1, 2=L2, 3=L3, 4=L4...). */
+  linked_cockpit_node_level: number | null;
   promoted_issue_id: string | null;
   promoted_issue_identifier: string | null;
   promoted_issue_title: string | null;
@@ -98,8 +107,13 @@ export interface ListTodosParams {
   /** A user or agent id, or `me`. */
   creator_id?: string;
   project_id?: string;
+  module_id?: string;
   /** A UUID, or an issue identifier such as `BIO-1157`. */
   linked_issue_id?: string;
+  /** A UUID, or a cockpit node code such as `01.02.01`. */
+  linked_work_item_id?: string;
+  /** A UUID, or a cockpit node code at any level (`01`, `01.02`, `01.02.01`, ...). */
+  linked_cockpit_node_id?: string;
   source_comment_id?: string;
   source_type?: TodoSourceType;
   priority?: TodoPriority;
@@ -119,10 +133,12 @@ export interface CreateTodoRequest {
   due_date?: string;
   visibility?: TodoVisibility;
   project_id?: string;
+  module_id?: string;
   linked_issue_id?: string;
   source_comment_id?: string;
   linked_meeting_id?: string;
   linked_work_item_id?: string;
+  linked_cockpit_node_id?: string;
   source_type?: TodoSourceType;
   idempotency_key?: string;
 }
@@ -137,8 +153,14 @@ export interface UpdateTodoRequest {
   visibility?: TodoVisibility;
   project_id?: string;
   clear_project_id?: boolean;
+  module_id?: string;
+  clear_module_id?: boolean;
   linked_issue_id?: string;
   clear_linked_issue_id?: boolean;
+  linked_work_item_id?: string;
+  clear_linked_work_item_id?: boolean;
+  linked_cockpit_node_id?: string;
+  clear_linked_cockpit_node_id?: boolean;
   position?: number;
   expected_revision?: number;
 }
@@ -189,6 +211,8 @@ export const EMPTY_TODO: TodoItem = {
   completed_at: null,
   source_type: "manual",
   project_id: null,
+  module_id: null,
+  module_title: null,
   effective_project_id: null,
   linked_issue_id: null,
   linked_issue_identifier: null,
@@ -196,6 +220,12 @@ export const EMPTY_TODO: TodoItem = {
   source_comment_id: null,
   linked_meeting_id: null,
   linked_work_item_id: null,
+  linked_work_item_code: null,
+  linked_work_item_name: null,
+  linked_cockpit_node_id: null,
+  linked_cockpit_node_code: null,
+  linked_cockpit_node_name: null,
+  linked_cockpit_node_level: null,
   promoted_issue_id: null,
   promoted_issue_identifier: null,
   promoted_issue_title: null,

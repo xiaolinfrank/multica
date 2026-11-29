@@ -40,7 +40,8 @@ assigned to yourself, and it never reaches the workspace event stream.
 someone else), `from_agents` (an agent assigned it to you), `all`. Filters
 also include `--status open|done|cancelled|all`, `--creator me|<id>`,
 `--creator-type member|agent`, `--priority`, `--visibility`, `--project`,
-`--issue <uuid-or-identifier>` and `--limit` (1–200). `--assignee` and
+`--module`, `--issue <uuid-or-identifier>`, `--work-item <uuid-or-code>`,
+`--cockpit-node <uuid-or-code>` and `--limit` (1–200). `--assignee` and
 `--creator` accept the literal `me`.
 
 The list response carries `todos`, `total`, `has_more` and `counts`; use the
@@ -51,10 +52,14 @@ counts for badge numbers rather than listing every row.
     multica todo create --title "Confirm the CRO quote ceiling" --assignee <user-id>
     multica todo create --title "Review the deck" --assignee me --due 2026-12-01 --priority high
     multica todo create --title "Link the analysis" --issue BIO-1157 --assignee <user-id>
+    multica todo create --title "Check phase 1 milestone" --cockpit-node 01.02 --assignee <user-id>
+    multica todo create --title "Review protocol work item" --module <module-id> --work-item 01.02.01 --assignee <user-id>
 
 Flags: `--title` (required), `--assignee`, `--notes`, `--due YYYY-MM-DD`,
 `--priority none|low|medium|high|urgent`, `--issue`, `--comment`,
-`--project`, `--source-type`, and `--private`. A human who omits `--assignee`
+`--project`, `--module`, `--work-item` (L3 work item UUID or cockpit code),
+`--cockpit-node` (any level L1/L2/L3/L4+ cockpit node UUID or code),
+`--source-type`, and `--private`. A human who omits `--assignee`
 gets the todo themselves. `--idempotency-key` makes a retry return the todo
 already created instead of a duplicate; use it whenever a create may be
 retried.
@@ -67,10 +72,13 @@ notification. Creating one for yourself sends none.
     multica todo update <todo-id> --title "New title"
     multica todo update <todo-id> --assignee <user-id> --due 2026-12-05
     multica todo update <todo-id> --clear-due
+    multica todo update <todo-id> --cockpit-node 01.02 --module <module-id>
     multica todo update <todo-id> --visibility private
 
 Partial updates: `--title`, `--notes`, `--priority`, `--assignee`, `--due`,
-`--clear-due`, `--visibility`, `--project`, `--clear-project`, `--issue` and
+`--clear-due`, `--visibility`, `--project`, `--clear-project`, `--module`,
+`--clear-module`, `--issue`, `--clear-issue`, `--work-item`,
+`--clear-work-item`, `--cockpit-node`, `--clear-cockpit-node` and
 `--expected-revision`. Reassigning sends the new assignee a `todo_assigned`
 notice. `--expected-revision` turns a concurrent edit into a conflict instead
 of overwriting it.

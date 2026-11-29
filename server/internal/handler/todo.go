@@ -62,37 +62,45 @@ var todoSourceTypes = map[string]bool{
 }
 
 type TodoItemResponse struct {
-	ID                 string  `json:"id"`
-	WorkspaceID        string  `json:"workspace_id"`
-	Title              string  `json:"title"`
-	Notes              string  `json:"notes"`
-	Status             string  `json:"status"`
-	Priority           string  `json:"priority"`
-	DueDate            *string `json:"due_date"`
-	Position           float64 `json:"position"`
-	Visibility         string  `json:"visibility"`
-	AssigneeUserID     string  `json:"assignee_user_id"`
-	CreatorType        string  `json:"creator_type"`
-	CreatorID          string  `json:"creator_id"`
-	SourceTaskID       *string `json:"source_task_id"`
-	CompletedByType    *string `json:"completed_by_type"`
-	CompletedByID      *string `json:"completed_by_id"`
-	CompletedAt        *string `json:"completed_at"`
-	SourceType         string  `json:"source_type"`
-	ProjectID          *string `json:"project_id"`
-	EffectiveProjectID *string `json:"effective_project_id"`
-	LinkedIssueID      *string `json:"linked_issue_id"`
-	LinkedIssueIdent   *string `json:"linked_issue_identifier"`
-	LinkedIssueTitle   *string `json:"linked_issue_title"`
-	SourceCommentID    *string `json:"source_comment_id"`
-	LinkedMeetingID    *string `json:"linked_meeting_id"`
-	LinkedWorkItemID   *string `json:"linked_work_item_id"`
-	PromotedIssueID    *string `json:"promoted_issue_id"`
-	PromotedIssueIdent *string `json:"promoted_issue_identifier"`
-	PromotedIssueTitle *string `json:"promoted_issue_title"`
-	Revision           int64   `json:"revision"`
-	CreatedAt          string  `json:"created_at"`
-	UpdatedAt          string  `json:"updated_at"`
+	ID                     string  `json:"id"`
+	WorkspaceID            string  `json:"workspace_id"`
+	Title                  string  `json:"title"`
+	Notes                  string  `json:"notes"`
+	Status                 string  `json:"status"`
+	Priority               string  `json:"priority"`
+	DueDate                *string `json:"due_date"`
+	Position               float64 `json:"position"`
+	Visibility             string  `json:"visibility"`
+	AssigneeUserID         string  `json:"assignee_user_id"`
+	CreatorType            string  `json:"creator_type"`
+	CreatorID              string  `json:"creator_id"`
+	SourceTaskID           *string `json:"source_task_id"`
+	CompletedByType        *string `json:"completed_by_type"`
+	CompletedByID          *string `json:"completed_by_id"`
+	CompletedAt            *string `json:"completed_at"`
+	SourceType             string  `json:"source_type"`
+	ProjectID              *string `json:"project_id"`
+	ModuleID               *string `json:"module_id"`
+	ModuleTitle            *string `json:"module_title"`
+	EffectiveProjectID     *string `json:"effective_project_id"`
+	LinkedIssueID          *string `json:"linked_issue_id"`
+	LinkedIssueIdent       *string `json:"linked_issue_identifier"`
+	LinkedIssueTitle       *string `json:"linked_issue_title"`
+	SourceCommentID        *string `json:"source_comment_id"`
+	LinkedMeetingID        *string `json:"linked_meeting_id"`
+	LinkedWorkItemID       *string `json:"linked_work_item_id"`
+	LinkedWorkItemCode     *string `json:"linked_work_item_code"`
+	LinkedWorkItemName     *string `json:"linked_work_item_name"`
+	LinkedCockpitNodeID    *string `json:"linked_cockpit_node_id"`
+	LinkedCockpitNodeCode  *string `json:"linked_cockpit_node_code"`
+	LinkedCockpitNodeName  *string `json:"linked_cockpit_node_name"`
+	LinkedCockpitNodeLevel *int    `json:"linked_cockpit_node_level"`
+	PromotedIssueID        *string `json:"promoted_issue_id"`
+	PromotedIssueIdent     *string `json:"promoted_issue_identifier"`
+	PromotedIssueTitle     *string `json:"promoted_issue_title"`
+	Revision               int64   `json:"revision"`
+	CreatedAt              string  `json:"created_at"`
+	UpdatedAt              string  `json:"updated_at"`
 }
 
 type TodoSummaryResponse struct {
@@ -113,37 +121,45 @@ type ListTodosResponse struct {
 // todoRecord is the field set shared by the joined get/list rows, so both
 // queries map through one response builder.
 type todoRecord struct {
-	ID                  pgtype.UUID
-	WorkspaceID         pgtype.UUID
-	Title               string
-	Notes               string
-	Status              string
-	Priority            string
-	DueDate             pgtype.Date
-	Position            float64
-	Visibility          string
-	AssigneeUserID      pgtype.UUID
-	CreatorType         string
-	CreatorID           pgtype.UUID
-	SourceTaskID        pgtype.UUID
-	CompletedByType     pgtype.Text
-	CompletedByID       pgtype.UUID
-	CompletedAt         pgtype.Timestamptz
-	SourceType          string
-	ProjectID           pgtype.UUID
-	LinkedIssueID       pgtype.UUID
-	SourceCommentID     pgtype.UUID
-	LinkedMeetingID     pgtype.UUID
-	LinkedWorkItemID    pgtype.UUID
-	PromotedIssueID     pgtype.UUID
-	Revision            int64
-	CreatedAt           pgtype.Timestamptz
-	UpdatedAt           pgtype.Timestamptz
-	LinkedIssueNumber   pgtype.Int4
-	LinkedIssueTitle    pgtype.Text
-	EffectiveProjectID  pgtype.UUID
-	PromotedIssueNumber pgtype.Int4
-	PromotedIssueTitle  pgtype.Text
+	ID                     pgtype.UUID
+	WorkspaceID            pgtype.UUID
+	Title                  string
+	Notes                  string
+	Status                 string
+	Priority               string
+	DueDate                pgtype.Date
+	Position               float64
+	Visibility             string
+	AssigneeUserID         pgtype.UUID
+	CreatorType            string
+	CreatorID              pgtype.UUID
+	SourceTaskID           pgtype.UUID
+	CompletedByType        pgtype.Text
+	CompletedByID          pgtype.UUID
+	CompletedAt            pgtype.Timestamptz
+	SourceType             string
+	ProjectID              pgtype.UUID
+	ModuleID               pgtype.UUID
+	ModuleTitle            pgtype.Text
+	LinkedIssueID          pgtype.UUID
+	SourceCommentID        pgtype.UUID
+	LinkedMeetingID        pgtype.UUID
+	LinkedWorkItemID       pgtype.UUID
+	LinkedWorkItemCode     pgtype.Text
+	LinkedWorkItemName     pgtype.Text
+	LinkedCockpitNodeID    pgtype.UUID
+	LinkedCockpitNodeCode  pgtype.Text
+	LinkedCockpitNodeName  pgtype.Text
+	LinkedCockpitNodeLevel int32
+	PromotedIssueID        pgtype.UUID
+	Revision               int64
+	CreatedAt              pgtype.Timestamptz
+	UpdatedAt              pgtype.Timestamptz
+	LinkedIssueNumber      pgtype.Int4
+	LinkedIssueTitle       pgtype.Text
+	EffectiveProjectID     pgtype.UUID
+	PromotedIssueNumber    pgtype.Int4
+	PromotedIssueTitle     pgtype.Text
 }
 
 func todoRecordFromGetRow(row db.GetTodoItemByIDRow) todoRecord {
@@ -153,8 +169,12 @@ func todoRecordFromGetRow(row db.GetTodoItemByIDRow) todoRecord {
 		Visibility: row.Visibility, AssigneeUserID: row.AssigneeUserID, CreatorType: row.CreatorType,
 		CreatorID: row.CreatorID, SourceTaskID: row.SourceTaskID, CompletedByType: row.CompletedByType,
 		CompletedByID: row.CompletedByID, CompletedAt: row.CompletedAt, SourceType: row.SourceType,
-		ProjectID: row.ProjectID, LinkedIssueID: row.LinkedIssueID, SourceCommentID: row.SourceCommentID,
+		ProjectID: row.ProjectID, ModuleID: row.ModuleID, ModuleTitle: row.ModuleTitle,
+		LinkedIssueID: row.LinkedIssueID, SourceCommentID: row.SourceCommentID,
 		LinkedMeetingID: row.LinkedMeetingID, LinkedWorkItemID: row.LinkedWorkItemID,
+		LinkedWorkItemCode: row.LinkedWorkItemCode, LinkedWorkItemName: row.LinkedWorkItemName,
+		LinkedCockpitNodeID: row.LinkedCockpitNodeID, LinkedCockpitNodeCode: row.LinkedCockpitNodeCode,
+		LinkedCockpitNodeName: row.LinkedCockpitNodeName, LinkedCockpitNodeLevel: row.LinkedCockpitNodeLevel,
 		PromotedIssueID: row.PromotedIssueID, Revision: row.Revision, CreatedAt: row.CreatedAt,
 		UpdatedAt: row.UpdatedAt, LinkedIssueNumber: row.LinkedIssueNumber,
 		LinkedIssueTitle: row.LinkedIssueTitle, EffectiveProjectID: row.EffectiveProjectID,
@@ -169,8 +189,12 @@ func todoRecordFromListRow(row db.ListTodoItemsRow) todoRecord {
 		Visibility: row.Visibility, AssigneeUserID: row.AssigneeUserID, CreatorType: row.CreatorType,
 		CreatorID: row.CreatorID, SourceTaskID: row.SourceTaskID, CompletedByType: row.CompletedByType,
 		CompletedByID: row.CompletedByID, CompletedAt: row.CompletedAt, SourceType: row.SourceType,
-		ProjectID: row.ProjectID, LinkedIssueID: row.LinkedIssueID, SourceCommentID: row.SourceCommentID,
+		ProjectID: row.ProjectID, ModuleID: row.ModuleID, ModuleTitle: row.ModuleTitle,
+		LinkedIssueID: row.LinkedIssueID, SourceCommentID: row.SourceCommentID,
 		LinkedMeetingID: row.LinkedMeetingID, LinkedWorkItemID: row.LinkedWorkItemID,
+		LinkedWorkItemCode: row.LinkedWorkItemCode, LinkedWorkItemName: row.LinkedWorkItemName,
+		LinkedCockpitNodeID: row.LinkedCockpitNodeID, LinkedCockpitNodeCode: row.LinkedCockpitNodeCode,
+		LinkedCockpitNodeName: row.LinkedCockpitNodeName, LinkedCockpitNodeLevel: row.LinkedCockpitNodeLevel,
 		PromotedIssueID: row.PromotedIssueID, Revision: row.Revision, CreatedAt: row.CreatedAt,
 		UpdatedAt: row.UpdatedAt, LinkedIssueNumber: row.LinkedIssueNumber,
 		LinkedIssueTitle: row.LinkedIssueTitle, EffectiveProjectID: row.EffectiveProjectID,
@@ -187,8 +211,9 @@ func todoRecordFromItem(item db.TodoItem) todoRecord {
 		Visibility: item.Visibility, AssigneeUserID: item.AssigneeUserID, CreatorType: item.CreatorType,
 		CreatorID: item.CreatorID, SourceTaskID: item.SourceTaskID, CompletedByType: item.CompletedByType,
 		CompletedByID: item.CompletedByID, CompletedAt: item.CompletedAt, SourceType: item.SourceType,
-		ProjectID: item.ProjectID, LinkedIssueID: item.LinkedIssueID, SourceCommentID: item.SourceCommentID,
-		LinkedMeetingID: item.LinkedMeetingID, LinkedWorkItemID: item.LinkedWorkItemID,
+		ProjectID: item.ProjectID, ModuleID: item.ModuleID, LinkedIssueID: item.LinkedIssueID,
+		SourceCommentID: item.SourceCommentID, LinkedMeetingID: item.LinkedMeetingID,
+		LinkedWorkItemID: item.LinkedWorkItemID, LinkedCockpitNodeID: item.LinkedCockpitNodeID,
 		PromotedIssueID: item.PromotedIssueID, Revision: item.Revision, CreatedAt: item.CreatedAt,
 		UpdatedAt: item.UpdatedAt, EffectiveProjectID: item.ProjectID,
 	}
@@ -196,33 +221,44 @@ func todoRecordFromItem(item db.TodoItem) todoRecord {
 
 func todoResponseFromRecord(rec todoRecord, issuePrefix string) TodoItemResponse {
 	resp := TodoItemResponse{
-		ID:                 uuidToString(rec.ID),
-		WorkspaceID:        uuidToString(rec.WorkspaceID),
-		Title:              rec.Title,
-		Notes:              rec.Notes,
-		Status:             rec.Status,
-		Priority:           rec.Priority,
-		DueDate:            dateToPtr(rec.DueDate),
-		Position:           rec.Position,
-		Visibility:         rec.Visibility,
-		AssigneeUserID:     uuidToString(rec.AssigneeUserID),
-		CreatorType:        rec.CreatorType,
-		CreatorID:          uuidToString(rec.CreatorID),
-		SourceTaskID:       uuidToPtr(rec.SourceTaskID),
-		CompletedByType:    textToPtr(rec.CompletedByType),
-		CompletedByID:      uuidToPtr(rec.CompletedByID),
-		CompletedAt:        timestampToPtr(rec.CompletedAt),
-		SourceType:         rec.SourceType,
-		ProjectID:          uuidToPtr(rec.ProjectID),
-		EffectiveProjectID: uuidToPtr(rec.EffectiveProjectID),
-		LinkedIssueID:      uuidToPtr(rec.LinkedIssueID),
-		SourceCommentID:    uuidToPtr(rec.SourceCommentID),
-		LinkedMeetingID:    uuidToPtr(rec.LinkedMeetingID),
-		LinkedWorkItemID:   uuidToPtr(rec.LinkedWorkItemID),
-		PromotedIssueID:    uuidToPtr(rec.PromotedIssueID),
-		Revision:           rec.Revision,
-		CreatedAt:          timestampToString(rec.CreatedAt),
-		UpdatedAt:          timestampToString(rec.UpdatedAt),
+		ID:                    uuidToString(rec.ID),
+		WorkspaceID:           uuidToString(rec.WorkspaceID),
+		Title:                 rec.Title,
+		Notes:                 rec.Notes,
+		Status:                rec.Status,
+		Priority:              rec.Priority,
+		DueDate:               dateToPtr(rec.DueDate),
+		Position:              rec.Position,
+		Visibility:            rec.Visibility,
+		AssigneeUserID:        uuidToString(rec.AssigneeUserID),
+		CreatorType:           rec.CreatorType,
+		CreatorID:             uuidToString(rec.CreatorID),
+		SourceTaskID:          uuidToPtr(rec.SourceTaskID),
+		CompletedByType:       textToPtr(rec.CompletedByType),
+		CompletedByID:         uuidToPtr(rec.CompletedByID),
+		CompletedAt:           timestampToPtr(rec.CompletedAt),
+		SourceType:            rec.SourceType,
+		ProjectID:             uuidToPtr(rec.ProjectID),
+		ModuleID:              uuidToPtr(rec.ModuleID),
+		ModuleTitle:           textToPtr(rec.ModuleTitle),
+		EffectiveProjectID:    uuidToPtr(rec.EffectiveProjectID),
+		LinkedIssueID:         uuidToPtr(rec.LinkedIssueID),
+		SourceCommentID:       uuidToPtr(rec.SourceCommentID),
+		LinkedMeetingID:       uuidToPtr(rec.LinkedMeetingID),
+		LinkedWorkItemID:      uuidToPtr(rec.LinkedWorkItemID),
+		LinkedWorkItemCode:    textToPtr(rec.LinkedWorkItemCode),
+		LinkedWorkItemName:    textToPtr(rec.LinkedWorkItemName),
+		LinkedCockpitNodeID:   uuidToPtr(rec.LinkedCockpitNodeID),
+		LinkedCockpitNodeCode: textToPtr(rec.LinkedCockpitNodeCode),
+		LinkedCockpitNodeName: textToPtr(rec.LinkedCockpitNodeName),
+		PromotedIssueID:       uuidToPtr(rec.PromotedIssueID),
+		Revision:              rec.Revision,
+		CreatedAt:             timestampToString(rec.CreatedAt),
+		UpdatedAt:             timestampToString(rec.UpdatedAt),
+	}
+	if rec.LinkedCockpitNodeID.Valid && rec.LinkedCockpitNodeLevel > 0 {
+		lvl := int(rec.LinkedCockpitNodeLevel)
+		resp.LinkedCockpitNodeLevel = &lvl
 	}
 	if rec.LinkedIssueNumber.Valid && issuePrefix != "" {
 		id := issuePrefix + "-" + strconv.Itoa(int(rec.LinkedIssueNumber.Int32))
@@ -470,11 +506,90 @@ func todoItemFromGetRow(row db.GetTodoItemByIDRow) db.TodoItem {
 		Visibility: row.Visibility, AssigneeUserID: row.AssigneeUserID, CreatorType: row.CreatorType,
 		CreatorID: row.CreatorID, SourceTaskID: row.SourceTaskID, CompletedByType: row.CompletedByType,
 		CompletedByID: row.CompletedByID, CompletedAt: row.CompletedAt, SourceType: row.SourceType,
-		ProjectID: row.ProjectID, LinkedIssueID: row.LinkedIssueID, SourceCommentID: row.SourceCommentID,
-		LinkedMeetingID: row.LinkedMeetingID, LinkedWorkItemID: row.LinkedWorkItemID,
+		ProjectID: row.ProjectID, ModuleID: row.ModuleID, LinkedIssueID: row.LinkedIssueID,
+		SourceCommentID: row.SourceCommentID, LinkedMeetingID: row.LinkedMeetingID,
+		LinkedWorkItemID: row.LinkedWorkItemID, LinkedCockpitNodeID: row.LinkedCockpitNodeID,
 		PromotedIssueID: row.PromotedIssueID, IdempotencyKey: row.IdempotencyKey, Revision: row.Revision,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, DeletedAt: row.DeletedAt,
 	}
+}
+
+func effectiveTodoProject(candidates ...pgtype.UUID) pgtype.UUID {
+	for _, id := range candidates {
+		if id.Valid {
+			return id
+		}
+	}
+	return pgtype.UUID{}
+}
+
+// resolveTodoModule loads a workspace module and verifies the caller can see its project.
+func (h *Handler) resolveTodoModule(w http.ResponseWriter, r *http.Request, ctx todoRequestContext, rawID string) (db.Module, bool) {
+	modUUID, ok := parseUUIDOrBadRequest(w, rawID, "module_id")
+	if !ok {
+		return db.Module{}, false
+	}
+	mod, err := h.Queries.GetModuleInWorkspace(r.Context(), db.GetModuleInWorkspaceParams{
+		ID: modUUID, WorkspaceID: ctx.wsUUID,
+	})
+	if err != nil {
+		if writeQueryCancellation(w, r, err) {
+			return db.Module{}, false
+		}
+		writeError(w, http.StatusNotFound, "module not found")
+		return db.Module{}, false
+	}
+	if !h.requireProjectVisible(w, r, ctx.workspaceID, mod.ProjectID, http.StatusNotFound, "module not found") {
+		return db.Module{}, false
+	}
+	return mod, true
+}
+
+// resolveTodoCockpitNode loads any level of cockpit_node (L1, L2, L3 work item,
+// L4+) by UUID or node code, and checks private-project visibility along its
+// ancestor chain.
+func (h *Handler) resolveTodoCockpitNode(w http.ResponseWriter, r *http.Request, ctx todoRequestContext, rawRef, fieldName string) (db.ResolveCockpitNodeForTodoByIDRow, bool) {
+	trimmed := strings.TrimSpace(rawRef)
+	if trimmed == "" {
+		writeError(w, http.StatusBadRequest, fieldName+" cannot be empty")
+		return db.ResolveCockpitNodeForTodoByIDRow{}, false
+	}
+	var resolved db.ResolveCockpitNodeForTodoByIDRow
+	if nodeUUID, err := util.ParseUUID(trimmed); err == nil {
+		row, getErr := h.Queries.ResolveCockpitNodeForTodoByID(r.Context(), db.ResolveCockpitNodeForTodoByIDParams{
+			WorkspaceID: ctx.wsUUID, ID: nodeUUID,
+		})
+		if getErr != nil {
+			if writeQueryCancellation(w, r, getErr) {
+				return db.ResolveCockpitNodeForTodoByIDRow{}, false
+			}
+			writeError(w, http.StatusNotFound, fieldName+" not found")
+			return db.ResolveCockpitNodeForTodoByIDRow{}, false
+		}
+		resolved = row
+	} else {
+		row, getErr := h.Queries.ResolveCockpitNodeForTodoByCode(r.Context(), db.ResolveCockpitNodeForTodoByCodeParams{
+			WorkspaceID: ctx.wsUUID, Code: trimmed,
+		})
+		if getErr != nil {
+			if writeQueryCancellation(w, r, getErr) {
+				return db.ResolveCockpitNodeForTodoByIDRow{}, false
+			}
+			writeError(w, http.StatusNotFound, fieldName+" not found")
+			return db.ResolveCockpitNodeForTodoByIDRow{}, false
+		}
+		resolved = db.ResolveCockpitNodeForTodoByIDRow{
+			ID: row.ID, Code: row.Code, Name: row.Name,
+			ResolvedProjectID: row.ResolvedProjectID, ResolvedModuleID: row.ResolvedModuleID,
+			Level: row.Level,
+		}
+	}
+	if resolved.ResolvedProjectID.Valid {
+		if !h.requireProjectVisible(w, r, ctx.workspaceID, resolved.ResolvedProjectID, http.StatusNotFound, fieldName+" not found") {
+			return db.ResolveCockpitNodeForTodoByIDRow{}, false
+		}
+	}
+	return resolved, true
 }
 
 // respondTodo reloads the joined row so the response carries the linked and
@@ -598,6 +713,13 @@ func (h *Handler) ListTodos(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var moduleParam pgtype.UUID
+	if v := q.Get("module_id"); v != "" {
+		moduleParam, ok = parseUUIDOrBadRequest(w, v, "module_id")
+		if !ok {
+			return
+		}
+	}
 	var issueParam pgtype.UUID
 	if v := q.Get("linked_issue_id"); v != "" {
 		issue, ok := h.loadIssueForUser(w, r, v)
@@ -605,6 +727,22 @@ func (h *Handler) ListTodos(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		issueParam = issue.ID
+	}
+	var workItemParam pgtype.UUID
+	if v := q.Get("linked_work_item_id"); v != "" {
+		node, ok := h.resolveTodoCockpitNode(w, r, ctx, v, "linked_work_item_id")
+		if !ok {
+			return
+		}
+		workItemParam = node.ID
+	}
+	var cockpitNodeParam pgtype.UUID
+	if v := q.Get("linked_cockpit_node_id"); v != "" {
+		node, ok := h.resolveTodoCockpitNode(w, r, ctx, v, "linked_cockpit_node_id")
+		if !ok {
+			return
+		}
+		cockpitNodeParam = node.ID
 	}
 	var commentParam pgtype.UUID
 	if v := q.Get("source_comment_id"); v != "" {
@@ -667,7 +805,8 @@ func (h *Handler) ListTodos(w http.ResponseWriter, r *http.Request) {
 		WorkspaceID: ctx.wsUUID, Status: statusParam, AssigneeUserID: assigneeParam,
 		ExcludeAssigneeUserID: excludeAssigneeParam,
 		CreatorType:           creatorTypeParam, CreatorID: creatorIDParam, ProjectID: projectParam,
-		LinkedIssueID: issueParam, SourceCommentID: commentParam, SourceType: sourceTypeParam,
+		ModuleID: moduleParam, LinkedIssueID: issueParam, LinkedWorkItemID: workItemParam,
+		LinkedCockpitNodeID: cockpitNodeParam, SourceCommentID: commentParam, SourceType: sourceTypeParam,
 		Priority: priorityParam, Visibility: visibilityParam, Q: qParam,
 		ViewerUserID: ctx.viewerUUID, HiddenProjectIds: hidden.Param(),
 		Limit: int32(limit), Offset: int32(offset),
@@ -680,7 +819,8 @@ func (h *Handler) ListTodos(w http.ResponseWriter, r *http.Request) {
 		WorkspaceID: ctx.wsUUID, Status: statusParam, AssigneeUserID: assigneeParam,
 		ExcludeAssigneeUserID: excludeAssigneeParam,
 		CreatorType:           creatorTypeParam, CreatorID: creatorIDParam, ProjectID: projectParam,
-		LinkedIssueID: issueParam, SourceCommentID: commentParam, SourceType: sourceTypeParam,
+		ModuleID: moduleParam, LinkedIssueID: issueParam, LinkedWorkItemID: workItemParam,
+		LinkedCockpitNodeID: cockpitNodeParam, SourceCommentID: commentParam, SourceType: sourceTypeParam,
 		Priority: priorityParam, Visibility: visibilityParam, Q: qParam,
 		ViewerUserID: ctx.viewerUUID, HiddenProjectIds: hidden.Param(),
 	})
@@ -708,19 +848,21 @@ func (h *Handler) ListTodos(w http.ResponseWriter, r *http.Request) {
 }
 
 type createTodoRequest struct {
-	Title            string  `json:"title"`
-	Notes            *string `json:"notes"`
-	AssigneeUserID   *string `json:"assignee_user_id"`
-	Priority         *string `json:"priority"`
-	DueDate          *string `json:"due_date"`
-	Visibility       *string `json:"visibility"`
-	ProjectID        *string `json:"project_id"`
-	LinkedIssueID    *string `json:"linked_issue_id"`
-	SourceCommentID  *string `json:"source_comment_id"`
-	LinkedMeetingID  *string `json:"linked_meeting_id"`
-	LinkedWorkItemID *string `json:"linked_work_item_id"`
-	SourceType       *string `json:"source_type"`
-	IdempotencyKey   *string `json:"idempotency_key"`
+	Title               string  `json:"title"`
+	Notes               *string `json:"notes"`
+	AssigneeUserID      *string `json:"assignee_user_id"`
+	Priority            *string `json:"priority"`
+	DueDate             *string `json:"due_date"`
+	Visibility          *string `json:"visibility"`
+	ProjectID           *string `json:"project_id"`
+	ModuleID            *string `json:"module_id"`
+	LinkedIssueID       *string `json:"linked_issue_id"`
+	SourceCommentID     *string `json:"source_comment_id"`
+	LinkedMeetingID     *string `json:"linked_meeting_id"`
+	LinkedWorkItemID    *string `json:"linked_work_item_id"`
+	LinkedCockpitNodeID *string `json:"linked_cockpit_node_id"`
+	SourceType          *string `json:"source_type"`
+	IdempotencyKey      *string `json:"idempotency_key"`
 }
 
 // todoAssignee validates the assignee is a non-guest member of the workspace.
@@ -832,12 +974,14 @@ func (h *Handler) CreateTodo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var linkedIssue *db.Issue
+	var linkedIssueProject pgtype.UUID
 	if req.LinkedIssueID != nil && *req.LinkedIssueID != "" {
 		issue, ok := h.loadIssueForUser(w, r, *req.LinkedIssueID)
 		if !ok {
 			return
 		}
 		linkedIssue = &issue
+		linkedIssueProject = issue.ProjectID
 	}
 	var projectUUID pgtype.UUID
 	if req.ProjectID != nil && *req.ProjectID != "" {
@@ -856,10 +1000,47 @@ func (h *Handler) CreateTodo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	effectiveProject := projectUUID
-	if linkedIssue != nil && linkedIssue.ProjectID.Valid {
-		effectiveProject = linkedIssue.ProjectID
+	var moduleUUID, moduleProject pgtype.UUID
+	if req.ModuleID != nil && *req.ModuleID != "" {
+		mod, ok := h.resolveTodoModule(w, r, ctx, *req.ModuleID)
+		if !ok {
+			return
+		}
+		if projectUUID.Valid && projectUUID != mod.ProjectID {
+			writeError(w, http.StatusBadRequest, "module does not belong to the specified project")
+			return
+		}
+		moduleUUID = mod.ID
+		moduleProject = mod.ProjectID
+		if !projectUUID.Valid {
+			projectUUID = mod.ProjectID
+		}
 	}
+	var workItemID, workItemProject pgtype.UUID
+	if req.LinkedWorkItemID != nil && *req.LinkedWorkItemID != "" {
+		node, ok := h.resolveTodoCockpitNode(w, r, ctx, *req.LinkedWorkItemID, "linked_work_item_id")
+		if !ok {
+			return
+		}
+		workItemID = node.ID
+		workItemProject = node.ResolvedProjectID
+		if node.ResolvedProjectID.Valid && !projectUUID.Valid {
+			projectUUID = node.ResolvedProjectID
+		}
+		if node.ResolvedModuleID.Valid && !moduleUUID.Valid && (!projectUUID.Valid || projectUUID == node.ResolvedProjectID) {
+			moduleUUID = node.ResolvedModuleID
+		}
+	}
+	var cockpitNodeID, cockpitNodeProject pgtype.UUID
+	if req.LinkedCockpitNodeID != nil && *req.LinkedCockpitNodeID != "" {
+		node, ok := h.resolveTodoCockpitNode(w, r, ctx, *req.LinkedCockpitNodeID, "linked_cockpit_node_id")
+		if !ok {
+			return
+		}
+		cockpitNodeID = node.ID
+		cockpitNodeProject = node.ResolvedProjectID
+	}
+	effectiveProject := effectiveTodoProject(linkedIssueProject, moduleProject, workItemProject, cockpitNodeProject, projectUUID)
 
 	// The assignee defaults to the acting human. Agents must name one.
 	assigneeID := ctx.viewerUUID
@@ -935,7 +1116,7 @@ func (h *Handler) CreateTodo(w http.ResponseWriter, r *http.Request) {
 	if req.Notes != nil {
 		notes = sanitizeNullBytes(*req.Notes)
 	}
-	var sourceCommentID, meetingID, workItemID pgtype.UUID
+	var sourceCommentID, meetingID pgtype.UUID
 	if req.SourceCommentID != nil && *req.SourceCommentID != "" {
 		sourceCommentID, ok = parseUUIDOrBadRequest(w, *req.SourceCommentID, "source_comment_id")
 		if !ok {
@@ -948,30 +1129,26 @@ func (h *Handler) CreateTodo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.LinkedWorkItemID != nil && *req.LinkedWorkItemID != "" {
-		workItemID, ok = parseUUIDOrBadRequest(w, *req.LinkedWorkItemID, "linked_work_item_id")
-		if !ok {
-			return
-		}
-	}
 
 	params := db.CreateTodoItemParams{
-		ID:               dbid.NewV7(),
-		WorkspaceID:      ctx.wsUUID,
-		Title:            title,
-		Notes:            notes,
-		Priority:         strToText(priority),
-		DueDate:          dueDate,
-		Position:         maxPos + 1000,
-		Visibility:       strToText(visibility),
-		AssigneeUserID:   assigneeID,
-		CreatorType:      ctx.actorType,
-		CreatorID:        parseUUID(ctx.actorID),
-		SourceType:       strToText(sourceType),
-		ProjectID:        projectUUID,
-		SourceCommentID:  sourceCommentID,
-		LinkedMeetingID:  meetingID,
-		LinkedWorkItemID: workItemID,
+		ID:                  dbid.NewV7(),
+		WorkspaceID:         ctx.wsUUID,
+		Title:               title,
+		Notes:               notes,
+		Priority:            strToText(priority),
+		DueDate:             dueDate,
+		Position:            maxPos + 1000,
+		Visibility:          strToText(visibility),
+		AssigneeUserID:      assigneeID,
+		CreatorType:         ctx.actorType,
+		CreatorID:           parseUUID(ctx.actorID),
+		SourceType:          strToText(sourceType),
+		ProjectID:           projectUUID,
+		ModuleID:            moduleUUID,
+		SourceCommentID:     sourceCommentID,
+		LinkedMeetingID:     meetingID,
+		LinkedWorkItemID:    workItemID,
+		LinkedCockpitNodeID: cockpitNodeID,
 	}
 	if linkedIssue != nil {
 		params.LinkedIssueID = linkedIssue.ID
@@ -1011,19 +1188,25 @@ func (h *Handler) CreateTodo(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateTodoRequest struct {
-	Title              *string  `json:"title"`
-	Notes              *string  `json:"notes"`
-	Priority           *string  `json:"priority"`
-	DueDate            *string  `json:"due_date"`
-	ClearDueDate       bool     `json:"clear_due_date"`
-	AssigneeUserID     *string  `json:"assignee_user_id"`
-	Visibility         *string  `json:"visibility"`
-	ProjectID          *string  `json:"project_id"`
-	ClearProjectID     bool     `json:"clear_project_id"`
-	LinkedIssueID      *string  `json:"linked_issue_id"`
-	ClearLinkedIssueID bool     `json:"clear_linked_issue_id"`
-	Position           *float64 `json:"position"`
-	ExpectedRevision   *int64   `json:"expected_revision"`
+	Title                    *string  `json:"title"`
+	Notes                    *string  `json:"notes"`
+	Priority                 *string  `json:"priority"`
+	DueDate                  *string  `json:"due_date"`
+	ClearDueDate             bool     `json:"clear_due_date"`
+	AssigneeUserID           *string  `json:"assignee_user_id"`
+	Visibility               *string  `json:"visibility"`
+	ProjectID                *string  `json:"project_id"`
+	ClearProjectID           bool     `json:"clear_project_id"`
+	ModuleID                 *string  `json:"module_id"`
+	ClearModuleID            bool     `json:"clear_module_id"`
+	LinkedIssueID            *string  `json:"linked_issue_id"`
+	ClearLinkedIssueID       bool     `json:"clear_linked_issue_id"`
+	LinkedWorkItemID         *string  `json:"linked_work_item_id"`
+	ClearLinkedWorkItemID    bool     `json:"clear_linked_work_item_id"`
+	LinkedCockpitNodeID      *string  `json:"linked_cockpit_node_id"`
+	ClearLinkedCockpitNodeID bool     `json:"clear_linked_cockpit_node_id"`
+	Position                 *float64 `json:"position"`
+	ExpectedRevision         *int64   `json:"expected_revision"`
 }
 
 func (h *Handler) GetTodo(w http.ResponseWriter, r *http.Request) {
@@ -1060,7 +1243,9 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 	params := db.UpdateTodoItemParams{
 		ID: item.ID, WorkspaceID: item.WorkspaceID,
 		ClearDueDate: req.ClearDueDate, ClearProjectID: req.ClearProjectID,
-		ClearLinkedIssueID: req.ClearLinkedIssueID,
+		ClearModuleID: req.ClearModuleID, ClearLinkedIssueID: req.ClearLinkedIssueID,
+		ClearLinkedWorkItemID:    req.ClearLinkedWorkItemID,
+		ClearLinkedCockpitNodeID: req.ClearLinkedCockpitNodeID,
 	}
 	if req.ExpectedRevision != nil {
 		params.ExpectedRevision = pgtype.Int8{Int64: *req.ExpectedRevision, Valid: true}
@@ -1149,6 +1334,45 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	nextModule := item.ModuleID
+	var moduleProject pgtype.UUID
+	if req.ClearModuleID {
+		nextModule = pgtype.UUID{}
+	} else if req.ModuleID != nil {
+		mod, ok := h.resolveTodoModule(w, r, ctx, *req.ModuleID)
+		if !ok {
+			return
+		}
+		if req.ProjectID != nil && !req.ClearProjectID && nextProject != mod.ProjectID {
+			writeError(w, http.StatusBadRequest, "module does not belong to the specified project")
+			return
+		}
+		nextModule = mod.ID
+		moduleProject = mod.ProjectID
+		nextProject = mod.ProjectID
+		params.ClearProjectID = false
+		params.ProjectID = mod.ProjectID
+	} else if req.ClearProjectID {
+		nextModule = pgtype.UUID{}
+		params.ClearModuleID = true
+	} else if req.ProjectID != nil && nextModule.Valid {
+		// Changing project clears an old module from a different project.
+		if existingMod, err := h.Queries.GetModuleInWorkspace(r.Context(), db.GetModuleInWorkspaceParams{
+			ID: nextModule, WorkspaceID: ctx.wsUUID,
+		}); err != nil || existingMod.ProjectID != nextProject {
+			nextModule = pgtype.UUID{}
+			params.ClearModuleID = true
+		} else {
+			moduleProject = existingMod.ProjectID
+		}
+	} else if nextModule.Valid {
+		if existingMod, err := h.Queries.GetModuleInWorkspace(r.Context(), db.GetModuleInWorkspaceParams{
+			ID: nextModule, WorkspaceID: ctx.wsUUID,
+		}); err == nil {
+			moduleProject = existingMod.ProjectID
+		}
+	}
+
 	nextIssue := item.LinkedIssueID
 	if req.ClearLinkedIssueID {
 		nextIssue = pgtype.UUID{}
@@ -1159,17 +1383,66 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 		}
 		nextIssue = issue.ID
 	}
-	effectiveProject := nextProject
+
+	nextWorkItem := item.LinkedWorkItemID
+	var workItemProject pgtype.UUID
+	if req.ClearLinkedWorkItemID {
+		nextWorkItem = pgtype.UUID{}
+	} else if req.LinkedWorkItemID != nil {
+		node, ok := h.resolveTodoCockpitNode(w, r, ctx, *req.LinkedWorkItemID, "linked_work_item_id")
+		if !ok {
+			return
+		}
+		nextWorkItem = node.ID
+		workItemProject = node.ResolvedProjectID
+		if node.ResolvedProjectID.Valid && req.ProjectID == nil && !req.ClearProjectID && !nextProject.Valid {
+			nextProject = node.ResolvedProjectID
+			params.ProjectID = node.ResolvedProjectID
+		}
+		if node.ResolvedModuleID.Valid && req.ModuleID == nil && !req.ClearModuleID && !nextModule.Valid && (!nextProject.Valid || nextProject == node.ResolvedProjectID) {
+			nextModule = node.ResolvedModuleID
+			params.ModuleID = node.ResolvedModuleID
+			params.ClearModuleID = false
+		}
+	} else if nextWorkItem.Valid {
+		if node, err := h.Queries.ResolveCockpitNodeForTodoByID(r.Context(), db.ResolveCockpitNodeForTodoByIDParams{
+			WorkspaceID: ctx.wsUUID, ID: nextWorkItem,
+		}); err == nil {
+			workItemProject = node.ResolvedProjectID
+		}
+	}
+
+	nextCockpitNode := item.LinkedCockpitNodeID
+	var cockpitNodeProject pgtype.UUID
+	if req.ClearLinkedCockpitNodeID {
+		nextCockpitNode = pgtype.UUID{}
+	} else if req.LinkedCockpitNodeID != nil {
+		node, ok := h.resolveTodoCockpitNode(w, r, ctx, *req.LinkedCockpitNodeID, "linked_cockpit_node_id")
+		if !ok {
+			return
+		}
+		nextCockpitNode = node.ID
+		cockpitNodeProject = node.ResolvedProjectID
+	} else if nextCockpitNode.Valid {
+		if node, err := h.Queries.ResolveCockpitNodeForTodoByID(r.Context(), db.ResolveCockpitNodeForTodoByIDParams{
+			WorkspaceID: ctx.wsUUID, ID: nextCockpitNode,
+		}); err == nil {
+			cockpitNodeProject = node.ResolvedProjectID
+		}
+	}
+
+	var issueProject pgtype.UUID
 	if nextIssue.Valid {
-		var issueProject pgtype.UUID
 		if issue, err := h.Queries.GetIssue(r.Context(), nextIssue); err == nil {
 			issueProject = issue.ProjectID
 		}
-		if issueProject.Valid {
-			effectiveProject = issueProject
-		}
 	}
-	if req.AssigneeUserID != nil || req.ProjectID != nil || req.ClearProjectID || req.LinkedIssueID != nil || req.ClearLinkedIssueID {
+	effectiveProject := effectiveTodoProject(issueProject, moduleProject, workItemProject, cockpitNodeProject, nextProject)
+	if req.AssigneeUserID != nil || req.ProjectID != nil || req.ClearProjectID ||
+		req.ModuleID != nil || req.ClearModuleID ||
+		req.LinkedIssueID != nil || req.ClearLinkedIssueID ||
+		req.LinkedWorkItemID != nil || req.ClearLinkedWorkItemID ||
+		req.LinkedCockpitNodeID != nil || req.ClearLinkedCockpitNodeID {
 		if _, found := h.todoAssignee(r.Context(), ctx.wsUUID, uuidToString(nextAssignee)); !found {
 			writeError(w, http.StatusBadRequest, "assignee_user_id does not refer to a non-guest member of this workspace")
 			return
@@ -1188,11 +1461,20 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 	if req.Visibility != nil {
 		params.Visibility = strToText(nextVisibility)
 	}
-	if req.ProjectID != nil {
+	if req.ProjectID != nil && !params.ClearProjectID {
 		params.ProjectID = nextProject
 	}
-	if req.LinkedIssueID != nil {
+	if req.ModuleID != nil && !params.ClearModuleID {
+		params.ModuleID = nextModule
+	}
+	if req.LinkedIssueID != nil && !params.ClearLinkedIssueID {
 		params.LinkedIssueID = nextIssue
+	}
+	if req.LinkedWorkItemID != nil && !params.ClearLinkedWorkItemID {
+		params.LinkedWorkItemID = nextWorkItem
+	}
+	if req.LinkedCockpitNodeID != nil && !params.ClearLinkedCockpitNodeID {
+		params.LinkedCockpitNodeID = nextCockpitNode
 	}
 
 	updated, err := h.Queries.UpdateTodoItem(r.Context(), params)
@@ -1412,6 +1694,7 @@ func (h *Handler) PromoteTodo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var projectID, moduleID, workItemID, assigneeID pgtype.UUID
+	sameProject := req.ProjectID == nil
 	if req.ProjectID != nil && *req.ProjectID != "" {
 		projectID, ok = parseUUIDOrBadRequest(w, *req.ProjectID, "project_id")
 		if !ok {
@@ -1420,18 +1703,25 @@ func (h *Handler) PromoteTodo(w http.ResponseWriter, r *http.Request) {
 		if !h.requireProjectVisible(w, r, ctx.workspaceID, projectID, http.StatusNotFound, "project not found") {
 			return
 		}
+		sameProject = projectID == item.ProjectID
+	} else if req.ProjectID == nil && item.ProjectID.Valid {
+		projectID = item.ProjectID
 	}
 	if req.ModuleID != nil && *req.ModuleID != "" {
 		moduleID, ok = parseUUIDOrBadRequest(w, *req.ModuleID, "module_id")
 		if !ok {
 			return
 		}
+	} else if req.ModuleID == nil && sameProject && item.ModuleID.Valid {
+		moduleID = item.ModuleID
 	}
 	if req.WorkItemID != nil && *req.WorkItemID != "" {
 		workItemID, ok = parseUUIDOrBadRequest(w, *req.WorkItemID, "work_item_id")
 		if !ok {
 			return
 		}
+	} else if req.WorkItemID == nil && sameProject && item.LinkedWorkItemID.Valid {
+		workItemID = item.LinkedWorkItemID
 	}
 	var assigneeType pgtype.Text
 	if req.AssigneeType != nil {

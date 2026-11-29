@@ -30,6 +30,8 @@ const todo = (overrides: Partial<TodoItem> = {}): TodoItem => ({
   completed_at: null,
   source_type: "manual",
   project_id: null,
+  module_id: null,
+  module_title: null,
   effective_project_id: null,
   linked_issue_id: null,
   linked_issue_identifier: null,
@@ -37,6 +39,12 @@ const todo = (overrides: Partial<TodoItem> = {}): TodoItem => ({
   source_comment_id: null,
   linked_meeting_id: null,
   linked_work_item_id: null,
+  linked_work_item_code: null,
+  linked_work_item_name: null,
+  linked_cockpit_node_id: null,
+  linked_cockpit_node_code: null,
+  linked_cockpit_node_name: null,
+  linked_cockpit_node_level: null,
   promoted_issue_id: null,
   promoted_issue_identifier: null,
   promoted_issue_title: null,
@@ -67,6 +75,8 @@ const apiMock = vi.hoisted(() => ({
   promoteTodo: vi.fn(),
   deleteTodo: vi.fn(),
   listProjects: vi.fn(),
+  listModules: vi.fn(),
+  getCockpitPlan: vi.fn(),
   listMembers: vi.fn(),
   listAgents: vi.fn(),
   listIssues: vi.fn(),
@@ -144,7 +154,97 @@ beforeEach(() => {
   );
   apiMock.completeTodo.mockResolvedValue(todo({ status: "done" }));
   apiMock.reopenTodo.mockResolvedValue(todo());
-  apiMock.listProjects.mockResolvedValue({ projects: [] });
+  apiMock.listProjects.mockResolvedValue({
+    projects: [
+      {
+        id: "project-1",
+        workspace_id: "ws-1",
+        title: "Clinical Platform",
+        description: null,
+        icon: null,
+        status: "in_progress",
+        priority: "medium",
+        lead_id: null,
+        created_at: "2026-11-01T00:00:00Z",
+        updated_at: "2026-11-01T00:00:00Z",
+      },
+    ],
+  });
+  apiMock.listModules.mockResolvedValue({
+    modules: [
+      {
+        id: "module-1",
+        workspace_id: "ws-1",
+        project_id: "project-1",
+        title: "Phase 1 Protocol",
+        description: null,
+        position: 0,
+        created_at: "2026-11-01T00:00:00Z",
+        updated_at: "2026-11-01T00:00:00Z",
+      },
+    ],
+  });
+  apiMock.getCockpitPlan.mockResolvedValue({
+    workspace_id: "ws-1",
+    complete: true,
+    cockpit: { id: "cockpit-1", workspace_id: "ws-1", title: "Bio Plan" },
+    scope: { project_id: null, module_id: null, project_title: "", module_title: "" },
+    actor: { user_id: ME, role: "member", is_human: true },
+    has_meeting_workflows: false,
+    has_stable_bindings: true,
+    nodes: [
+      {
+        id: "node-l1",
+        workspace_id: "ws-1",
+        cockpit_id: "cockpit-1",
+        parent_id: null,
+        code: "01",
+        name: "R&D Program",
+        position: 0,
+        project_id: "project-1",
+        module_id: null,
+      },
+      {
+        id: "node-l2",
+        workspace_id: "ws-1",
+        cockpit_id: "cockpit-1",
+        parent_id: "node-l1",
+        code: "01.02",
+        name: "Clinical Operations",
+        position: 0,
+        project_id: "project-1",
+        module_id: "module-1",
+      },
+      {
+        id: "node-l3",
+        workspace_id: "ws-1",
+        cockpit_id: "cockpit-1",
+        parent_id: "node-l2",
+        code: "01.02.01",
+        name: "Protocol Drafting",
+        position: 0,
+        project_id: null,
+        module_id: null,
+      },
+      {
+        id: "node-l4",
+        workspace_id: "ws-1",
+        cockpit_id: "cockpit-1",
+        parent_id: "node-l3",
+        code: "01.02.01.01",
+        name: "Ethics Checklist",
+        position: 0,
+        project_id: null,
+        module_id: null,
+      },
+    ],
+    payments: [],
+    milestones: [],
+    context_node_ids: [],
+    node_index: [],
+    task_counts: [],
+    counts: { nodes: 4, payments: 0, milestones: 0, index_nodes: 0 },
+  });
   apiMock.listMembers.mockResolvedValue([
     {
       id: "member-1",
@@ -223,7 +323,7 @@ describe("TodosPage", () => {
     renderPage();
     const bar = screen.getByTestId("todo-quick-create");
     const addButton = within(bar).getByRole("button", { name: "Add todo" });
-    const titleInput = within(bar).getByLabelText("Add a todo... Type @ to reference an issue or assign people");
+    const titleInput = within(bar).getByLabelText("Add a todo... Type @ to mention people, issues, modules, or cockpit categories");
     expect(addButton.hasAttribute("disabled")).toBe(false);
 
     fireEvent.click(addButton);
@@ -234,7 +334,7 @@ describe("TodosPage", () => {
   it("creates a todo from the quick-create bar on Enter", async () => {
     renderPage();
     const bar = screen.getByTestId("todo-quick-create");
-    const title = within(bar).getByLabelText("Add a todo... Type @ to reference an issue or assign people");
+    const title = within(bar).getByLabelText("Add a todo... Type @ to mention people, issues, modules, or cockpit categories");
     fireEvent.change(title, { target: { value: "Follow up with CRO" } });
     fireEvent.keyDown(title, { key: "Enter" });
 
@@ -248,7 +348,7 @@ describe("TodosPage", () => {
   it("supports @ referencing an issue and assigning multiple human members including self", async () => {
     renderPage();
     const bar = screen.getByTestId("todo-quick-create");
-    const title = within(bar).getByLabelText("Add a todo... Type @ to reference an issue or assign people") as HTMLInputElement;
+    const title = within(bar).getByLabelText("Add a todo... Type @ to mention people, issues, modules, or cockpit categories") as HTMLInputElement;
     await waitFor(() => expect(apiMock.listMembers).toHaveBeenCalled());
 
     // 1. Type `@` and pick self (Me)
@@ -438,5 +538,84 @@ describe("TodosPage", () => {
     await waitFor(() =>
       expect(apiMock.listTodos).toHaveBeenCalledWith(expect.objectContaining({ status: "done" })),
     );
+  });
+
+  it("supports referencing a project module, L3 work item, and any-level cockpit category (L1/L4) via @ and pickers", async () => {
+    renderPage();
+    const bar = screen.getByTestId("todo-quick-create");
+    const title = within(bar).getByLabelText("Add a todo... Type @ to mention people, issues, modules, or cockpit categories") as HTMLInputElement;
+    await waitFor(() => expect(apiMock.getCockpitPlan).toHaveBeenCalled());
+
+    // 1. Pick project module via `@`
+    fireEvent.change(title, { target: { value: "@Phase", selectionStart: 6 } });
+    const popover1 = await screen.findByTestId("todo-mention-popover");
+    const modOption = popover1.querySelector('[data-mention-option="module:module-1"]');
+    expect(modOption).not.toBeNull();
+    fireEvent.mouseDown(modOption!);
+    expect(bar.querySelector('[data-linked-module-chip="module-1"]')).not.toBeNull();
+
+    // 2. Pick L3 work item via `@`
+    fireEvent.change(title, { target: { value: "@01.02.01", selectionStart: 9 } });
+    const popover2 = await screen.findByTestId("todo-mention-popover");
+    const wiOption = popover2.querySelector('[data-mention-option="cockpit_node:node-l3"]');
+    expect(wiOption).not.toBeNull();
+    fireEvent.mouseDown(wiOption!);
+    expect(bar.querySelector('[data-linked-work-item-chip="node-l3"]')).not.toBeNull();
+
+    // 3. Pick L4 cockpit category via the dedicated Cockpit category picker
+    fireEvent.click(within(bar).getByRole("button", { name: "Cockpit category" }));
+    const l4Option = await screen.findByText("Ethics Checklist");
+    fireEvent.click(l4Option);
+    expect(bar.querySelector('[data-linked-cockpit-node-chip="node-l4"]')).not.toBeNull();
+
+    // Submit and verify all three reference IDs are sent
+    fireEvent.change(title, { target: { value: "Verify ethics sign-off", selectionStart: 21 } });
+    fireEvent.keyDown(title, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(apiMock.createTodo).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Verify ethics sign-off",
+          project_id: "project-1",
+          module_id: "module-1",
+          linked_work_item_id: "node-l3",
+          linked_cockpit_node_id: "node-l4",
+        }),
+      ),
+    );
+  });
+
+  it("renders clickable links for module, work item, and cockpit category on todo rows", async () => {
+    apiMock.listTodos.mockResolvedValue({
+      todos: [
+        todo({
+          id: "todo-linked-all",
+          title: "Track regulatory filing",
+          project_id: "project-1",
+          module_id: "module-1",
+          module_title: "Phase 1 Protocol",
+          linked_work_item_id: "node-l3",
+          linked_work_item_code: "01.02.01",
+          linked_work_item_name: "Protocol Drafting",
+          linked_cockpit_node_id: "node-l4",
+          linked_cockpit_node_code: "01.02.01.01",
+          linked_cockpit_node_name: "Ethics Checklist",
+          linked_cockpit_node_level: 4,
+        }),
+      ],
+      total: 1,
+      has_more: false,
+      counts: SUMMARY,
+    });
+
+    renderPage();
+    await screen.findByText("Track regulatory filing");
+
+    const modLink = screen.getByRole("link", { name: "Open module Phase 1 Protocol" });
+    expect(modLink.getAttribute("href")).toBe("/acme/projects/project-1?module=module-1");
+    const wiLink = screen.getByRole("link", { name: "Open work item 01.02.01 Protocol Drafting" });
+    expect(wiLink.getAttribute("href")).toBe("/acme/cockpit?node=node-l3");
+    const cockpitLink = screen.getByRole("link", { name: "Open cockpit category 01.02.01.01 Ethics Checklist" });
+    expect(cockpitLink.getAttribute("href")).toBe("/acme/cockpit?node=node-l4");
   });
 });

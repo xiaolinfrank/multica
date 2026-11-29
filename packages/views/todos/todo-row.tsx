@@ -2,15 +2,19 @@
 
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type Ref } from "react";
 import { toast } from "sonner";
+import { cockpitObjectPath } from "@multica/core/cockpit";
 import { issueRouteRef, useWorkspacePaths } from "@multica/core/paths";
 import { useDeleteTodo, useUpdateTodo } from "@multica/core/todos";
-import type { MemberWithUser, Project, TodoItem, UpdateTodoRequest } from "@multica/core/types";
+import type { MemberWithUser, Module, Project, TodoItem, UpdateTodoRequest } from "@multica/core/types";
 import { isImeComposing } from "@multica/core/utils";
 import {
   ArrowUpRight,
+  Blocks,
   Calendar,
   FolderKanban,
   GripVertical,
+  Layers,
+  ListTree,
   Lock,
   MoreHorizontal,
   Pencil,
@@ -42,11 +46,18 @@ import { PriorityIcon } from "../issues/components/priority-icon";
 import { AppLink } from "../navigation";
 import { useT } from "../i18n";
 import {
+  formatCockpitNodeLabel,
+  type FlatCockpitNodeOption,
+  type LinkedCockpitNodeRef,
+} from "./todo-cockpit-tree";
+import {
   TodoAssigneePicker,
+  TodoCockpitNodePicker,
   TodoDatePicker,
   TodoIssuePicker,
   TodoPriorityPicker,
-  TodoProjectPicker,
+  TodoScopePicker,
+  type TodoScopeSelection,
 } from "./todo-pickers";
 import {
   TodoCheckbox,
@@ -59,11 +70,16 @@ import {
   useTodoToggleWithUndo,
 } from "./todo-shared";
 
+const EMPTY_MODULES: Module[] = [];
+const EMPTY_COCKPIT_NODES: FlatCockpitNodeOption[] = [];
+
 export interface TodoRowProps {
   todo: TodoItem;
   wsId: string;
   members: MemberWithUser[];
   projects: Project[];
+  modules?: Module[];
+  cockpitNodes?: FlatCockpitNodeOption[];
   currentUserId: string | null;
   /** Resolved display names, keyed by user id and by agent id. */
   memberName: (userId: string) => string;
@@ -90,14 +106,16 @@ export interface TodoRowProps {
 /**
  * One todo row. Clicking the row expands it smoothly in place for direct
  * inline editing (title, notes, and instant-save popover pickers for assignee,
- * due date, priority, project, linked issue, and privacy) — no separate modal
- * dialog required.
+ * due date, priority, project/module/work-item scope, cockpit category at any
+ * level, linked issue, and privacy) — no separate modal dialog required.
  */
 export function TodoRow({
   todo,
   wsId,
   members,
   projects,
+  modules = EMPTY_MODULES,
+  cockpitNodes = EMPTY_COCKPIT_NODES,
   currentUserId,
   memberName,
   agentName,
@@ -124,8 +142,6 @@ export function TodoRow({
   const [draftNotes, setDraftNotes] = useState(todo.notes);
   const titleInputRef = useRef<HTMLInputElement>(null);
 
-  // Refs track the live draft & collapse reason so switching to another row
-  // commits edits once without racing, while Escape cleanly reverts them.
   const wasExpandedRef = useRef(false);
   const cancelledRef = useRef(false);
   const committedRef = useRef(false);
@@ -137,9 +153,26 @@ export function TodoRow({
   const fromAgent = todo.creator_type === "agent";
   const creatorName = fromAgent ? agentName(todo.creator_id) : memberName(todo.creator_id);
   const assigneeName = memberName(todo.assignee_user_id);
+
   const projectTitle = todo.project_id
     ? projects.find((project) => project.id === todo.project_id)?.title ?? null
     : null;
+  const matchedModule = todo.module_id
+    ? modules.find((mod) => mod.id === todo.module_id) ?? null
+    : null;
+  const moduleTitle = todo.module_title ?? matchedModule?.title ?? null;
+  const moduleProjectId = todo.project_id ?? matchedModule?.project_id ?? null;
+
+  const workItemLabel = todo.linked_work_item_id
+    ? formatCockpitNodeLabel(todo.linked_work_item_code, todo.linked_work_item_name)
+    : "";
+  const cockpitNodeLabel = todo.linked_cockpit_node_id
+    ? formatCockpitNodeLabel(todo.linked_cockpit_node_code, todo.linked_cockpit_node_name)
+    : "";
+  const showSeparateCockpitBadge =
+    !!todo.linked_cockpit_node_id &&
+    todo.linked_cockpit_node_id !== todo.linked_work_item_id &&
+    !!cockpitNodeLabel;
 
   // Backend enforces that only a self-created, self-assigned human todo may be private.
   const canBePrivate =
@@ -187,8 +220,6 @@ export function TodoRow({
     );
   };
 
-  // Sync draft when entering edit mode; auto-commit unsaved text when another
-  // row takes focus and collapses this one (unless Escape reverted it).
   useEffect(() => {
     if (expanded && !wasExpandedRef.current) {
       cancelledRef.current = false;
@@ -209,7 +240,6 @@ export function TodoRow({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally keyed to expansion edge transitions
   }, [expanded]);
 
-  // Keep collapsed state aligned with external updates (e.g. WebSocket sync).
   useEffect(() => {
     if (!expanded) {
       setDraftTitle(todo.title);
@@ -230,6 +260,16 @@ export function TodoRow({
     onExpandChange(false);
   };
 
+  const projectHref = todo.project_id ? p.projectDetail(todo.project_id) : null;
+  const moduleHref = todo.module_id && moduleProjectId
+    ? `${p.projectDetail(moduleProjectId)}?module=${encodeURIComponent(todo.module_id)}`
+    : null;
+  const workItemHref = todo.linked_work_item_id
+    ? cockpitObjectPath(p.cockpit(), { kind: "node", id: todo.linked_work_item_id })
+    : null;
+  const cockpitNodeHref = todo.linked_cockpit_node_id
+    ? cockpitObjectPath(p.cockpit(), { kind: "node", id: todo.linked_cockpit_node_id })
+    : null;
   const linkedHref = todo.linked_issue_id
     ? `${p.issueDetail(issueRouteRef({
       id: todo.linked_issue_id,
@@ -244,11 +284,32 @@ export function TodoRow({
     showAssignee ||
     todo.priority !== "none" ||
     !!todo.due_date ||
+    !!moduleTitle ||
     !!projectTitle ||
+    !!workItemLabel ||
+    showSeparateCockpitBadge ||
     todo.visibility === "private" ||
     (!creatorIsAssignee && !!creatorName) ||
     !!linkedHref ||
     !!promotedHref;
+
+  const scopeValue: TodoScopeSelection = {
+    projectId: todo.project_id,
+    moduleId: todo.module_id,
+    workItemId: todo.linked_work_item_id,
+    moduleTitle: todo.module_title,
+    workItemCode: todo.linked_work_item_code,
+    workItemName: todo.linked_work_item_name,
+  };
+
+  const cockpitNodeValue: LinkedCockpitNodeRef | null = todo.linked_cockpit_node_id
+    ? {
+      id: todo.linked_cockpit_node_id,
+      code: todo.linked_cockpit_node_code ?? "",
+      name: todo.linked_cockpit_node_name ?? "",
+      level: todo.linked_cockpit_node_level,
+    }
+    : null;
 
   const linkedIssueValue = todo.linked_issue_id
     ? {
@@ -257,6 +318,80 @@ export function TodoRow({
       title: todo.linked_issue_title ?? "",
     }
     : null;
+
+  const handleScopeChange = (next: TodoScopeSelection) => {
+    const patch: Omit<UpdateTodoRequest, "expected_revision"> = {};
+    if (next.projectId !== todo.project_id) {
+      if (next.projectId) patch.project_id = next.projectId;
+      else patch.clear_project_id = true;
+    }
+    if (next.moduleId !== todo.module_id) {
+      if (next.moduleId) patch.module_id = next.moduleId;
+      else patch.clear_module_id = true;
+    }
+    if (next.workItemId !== todo.linked_work_item_id) {
+      if (next.workItemId) patch.linked_work_item_id = next.workItemId;
+      else patch.clear_linked_work_item_id = true;
+    }
+    if (Object.keys(patch).length > 0) {
+      commitPatch(patch);
+    }
+  };
+
+  const renderReferenceChips = () => (
+    <>
+      {moduleTitle && moduleHref ? (
+        <AppLink
+          href={moduleHref}
+          onClick={(event) => event.stopPropagation()}
+          title={projectTitle ? `${projectTitle} / ${moduleTitle}` : moduleTitle}
+          aria-label={t(($) => $.row.open_module, { name: moduleTitle })}
+          className="inline-flex max-w-44 items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground hover:text-foreground"
+        >
+          <Blocks aria-hidden className="size-3 shrink-0" />
+          <span className="truncate">{moduleTitle}</span>
+        </AppLink>
+      ) : projectTitle && projectHref ? (
+        <AppLink
+          href={projectHref}
+          onClick={(event) => event.stopPropagation()}
+          className="inline-flex max-w-40 items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground hover:text-foreground"
+        >
+          <FolderKanban aria-hidden className="size-3 shrink-0" />
+          <span className="truncate">{projectTitle}</span>
+        </AppLink>
+      ) : null}
+
+      {workItemLabel && workItemHref ? (
+        <AppLink
+          href={workItemHref}
+          onClick={(event) => event.stopPropagation()}
+          aria-label={t(($) => $.row.open_work_item, { name: workItemLabel })}
+          className="inline-flex max-w-48 items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground hover:text-foreground"
+        >
+          <ListTree aria-hidden className="size-3 shrink-0" />
+          <span className="truncate">{workItemLabel}</span>
+        </AppLink>
+      ) : null}
+
+      {showSeparateCockpitBadge && cockpitNodeHref ? (
+        <AppLink
+          href={cockpitNodeHref}
+          onClick={(event) => event.stopPropagation()}
+          aria-label={t(($) => $.row.open_cockpit_node, { name: cockpitNodeLabel })}
+          className="inline-flex max-w-52 items-center gap-1 rounded-md bg-brand/8 px-1.5 py-0.5 text-micro text-brand hover:bg-brand/15"
+        >
+          <Layers aria-hidden className="size-3 shrink-0" />
+          {todo.linked_cockpit_node_level ? (
+            <span className="shrink-0 font-mono">
+              {t(($) => $.cockpit.level_tag, { level: todo.linked_cockpit_node_level })}
+            </span>
+          ) : null}
+          <span className="truncate">{cockpitNodeLabel}</span>
+        </AppLink>
+      ) : null}
+    </>
+  );
 
   return (
     <li
@@ -403,12 +538,7 @@ export function TodoRow({
                   {showAssignee ? <TodoMemberChip userId={todo.assignee_user_id} name={assigneeName} /> : null}
                   <TodoPriorityChip priority={todo.priority} />
                   <TodoDueChip todo={todo} today={todayDateOnly()} />
-                  {projectTitle ? (
-                    <span className="inline-flex max-w-40 items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground">
-                      <FolderKanban aria-hidden className="size-3 shrink-0" />
-                      <span className="truncate">{projectTitle}</span>
-                    </span>
-                  ) : null}
+                  {renderReferenceChips()}
                   {todo.visibility === "private" ? (
                     <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground">
                       <Lock aria-hidden className="size-3" />
@@ -501,13 +631,25 @@ export function TodoRow({
                         commitPatch({ priority: next });
                       }}
                     />
-                    <TodoProjectPicker
+                    <TodoScopePicker
                       projects={projects}
-                      value={todo.project_id}
-                      ariaLabel={t(($) => $.edit.project)}
+                      modules={modules}
+                      cockpitNodes={cockpitNodes}
+                      value={scopeValue}
+                      ariaLabel={t(($) => $.scope.trigger_empty)}
+                      onChange={handleScopeChange}
+                    />
+                    <TodoCockpitNodePicker
+                      cockpitNodes={cockpitNodes}
+                      value={cockpitNodeValue}
+                      ariaLabel={t(($) => $.cockpit.trigger_empty)}
                       onChange={(next) => {
-                        if (next === todo.project_id) return;
-                        commitPatch(next ? { project_id: next } : { clear_project_id: true });
+                        if ((next?.id ?? null) === todo.linked_cockpit_node_id) return;
+                        commitPatch(
+                          next
+                            ? { linked_cockpit_node_id: next.id }
+                            : { clear_linked_cockpit_node_id: true },
+                        );
                       }}
                     />
                     <TodoIssuePicker
@@ -593,12 +735,7 @@ export function TodoRow({
                     <TodoMemberChip userId={todo.assignee_user_id} name={assigneeName} />
                     <TodoPriorityChip priority={todo.priority} />
                     <TodoDueChip todo={todo} today={todayDateOnly()} />
-                    {projectTitle ? (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground">
-                        <FolderKanban aria-hidden className="size-3" />
-                        {projectTitle}
-                      </span>
-                    ) : null}
+                    {renderReferenceChips()}
                     {!creatorIsAssignee && creatorName ? (
                       <TodoCreatorChip name={creatorName} fromAgent={fromAgent} />
                     ) : null}

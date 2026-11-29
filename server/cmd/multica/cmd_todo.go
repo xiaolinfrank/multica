@@ -133,6 +133,9 @@ func newTodoListCommand() *cobra.Command {
 			if v, _ := cmd.Flags().GetString("project"); v != "" {
 				query.Set("project_id", v)
 			}
+			if v, _ := cmd.Flags().GetString("module"); v != "" {
+				query.Set("module_id", v)
+			}
 			if v, _ := cmd.Flags().GetString("assignee"); v != "" {
 				query.Set("assignee_user_id", v)
 			}
@@ -141,6 +144,12 @@ func newTodoListCommand() *cobra.Command {
 			}
 			if v, _ := cmd.Flags().GetString("issue"); v != "" {
 				query.Set("linked_issue_id", v)
+			}
+			if v, _ := cmd.Flags().GetString("work-item"); v != "" {
+				query.Set("linked_work_item_id", v)
+			}
+			if v, _ := cmd.Flags().GetString("cockpit-node"); v != "" {
+				query.Set("linked_cockpit_node_id", v)
 			}
 			if v, _ := cmd.Flags().GetInt("limit"); v > 0 {
 				query.Set("limit", strconv.Itoa(v))
@@ -163,6 +172,9 @@ func newTodoListCommand() *cobra.Command {
 	f.String("creator", "", "me or a member/agent id")
 	f.String("issue", "", "linked issue UUID or identifier (e.g. BIO-1157)")
 	f.String("project", "", "project id")
+	f.String("module", "", "project module id")
+	f.String("work-item", "", "linked L3 work item UUID or cockpit code (e.g. 01.02.01)")
+	f.String("cockpit-node", "", "linked cockpit category node UUID or code at any level (e.g. 01, 01.02, 01.02.01)")
 	f.String("creator-type", "", "member | agent")
 	f.String("source-type", "", "manual | comment_mention | issue_action | meeting | chat | agent_cli")
 	f.String("priority", "", "none | low | medium | high | urgent")
@@ -209,8 +221,9 @@ func newTodoCreateCommand() *cobra.Command {
 			body := map[string]any{"title": title}
 			for flag, key := range map[string]string{
 				"assignee": "assignee_user_id", "notes": "notes", "due": "due_date",
-				"priority": "priority", "project": "project_id", "comment": "source_comment_id",
-				"source-type": "source_type",
+				"priority": "priority", "project": "project_id", "module": "module_id",
+				"comment": "source_comment_id", "source-type": "source_type",
+				"work-item": "linked_work_item_id", "cockpit-node": "linked_cockpit_node_id",
 			} {
 				if v, _ := cmd.Flags().GetString(flag); v != "" {
 					body[key] = v
@@ -246,6 +259,9 @@ func newTodoCreateCommand() *cobra.Command {
 	f.String("issue", "", "Linked issue UUID or identifier")
 	f.String("comment", "", "Source comment id")
 	f.String("project", "", "Project id")
+	f.String("module", "", "Project module id")
+	f.String("work-item", "", "Linked work item UUID or cockpit code (e.g. 01.02.01)")
+	f.String("cockpit-node", "", "Linked cockpit node UUID or code at any level (L1/L2/L3/L4+)")
 	f.Bool("private", false, "Only the creator can see this todo (must be assigned to self)")
 	f.String("source-type", "", "manual | agent_cli | issue_action | meeting | chat")
 	f.String("idempotency-key", "", "Make a retry return the todo already created instead of a duplicate")
@@ -263,7 +279,9 @@ func newTodoUpdateCommand() *cobra.Command {
 			for flag, key := range map[string]string{
 				"title": "title", "notes": "notes", "priority": "priority",
 				"assignee": "assignee_user_id", "visibility": "visibility",
-				"project": "project_id", "issue": "linked_issue_id",
+				"project": "project_id", "module": "module_id",
+				"issue": "linked_issue_id", "work-item": "linked_work_item_id",
+				"cockpit-node": "linked_cockpit_node_id",
 			} {
 				if cmd.Flags().Changed(flag) {
 					v, _ := cmd.Flags().GetString(flag)
@@ -278,6 +296,18 @@ func newTodoUpdateCommand() *cobra.Command {
 			}
 			if v, _ := cmd.Flags().GetBool("clear-project"); v {
 				body["clear_project_id"] = true
+			}
+			if v, _ := cmd.Flags().GetBool("clear-module"); v {
+				body["clear_module_id"] = true
+			}
+			if v, _ := cmd.Flags().GetBool("clear-issue"); v {
+				body["clear_linked_issue_id"] = true
+			}
+			if v, _ := cmd.Flags().GetBool("clear-work-item"); v {
+				body["clear_linked_work_item_id"] = true
+			}
+			if v, _ := cmd.Flags().GetBool("clear-cockpit-node"); v {
+				body["clear_linked_cockpit_node_id"] = true
 			}
 			if v, _ := cmd.Flags().GetInt64("expected-revision"); v > 0 {
 				body["expected_revision"] = v
@@ -307,7 +337,14 @@ func newTodoUpdateCommand() *cobra.Command {
 	f.String("visibility", "", "workspace | private")
 	f.String("project", "", "Project id")
 	f.Bool("clear-project", false, "Remove the project")
+	f.String("module", "", "Project module id")
+	f.Bool("clear-module", false, "Remove the project module")
 	f.String("issue", "", "Linked issue UUID or identifier")
+	f.Bool("clear-issue", false, "Remove the linked issue")
+	f.String("work-item", "", "Linked work item UUID or cockpit code")
+	f.Bool("clear-work-item", false, "Remove the linked work item")
+	f.String("cockpit-node", "", "Linked cockpit node UUID or code at any level")
+	f.Bool("clear-cockpit-node", false, "Remove the linked cockpit node")
 	f.Int64("expected-revision", 0, "Reject the update when the todo changed since this revision")
 	f.String("output", "json", "Output format: json or table")
 	return cmd

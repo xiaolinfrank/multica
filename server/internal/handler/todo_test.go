@@ -592,3 +592,151 @@ func TestTodoAssigneeMeAndPromoteInheritsPriority(t *testing.T) {
 		t.Fatalf("promoted issue priority = %q, want high", out.Issue.Priority)
 	}
 }
+
+func TestTodoModuleWorkItemAndCockpitNodeLinks(t *testing.T) {
+	resetTodos(t)
+	ctx := context.Background()
+
+	// Create a public project + module and a 4-level cockpit tree (L1 -> L2 -> L3 work item -> L4).
+	projectID := dbfx.Project(t, "Clinical Platform", testutil.Cols{"workspace_id": testWorkspaceID})
+	moduleID := dbfx.Module(t, projectID, "Phase 1 Protocol", testutil.Cols{"workspace_id": testWorkspaceID})
+
+	cockpitID := dbfx.Insert(t, "cockpit", testutil.Cols{
+		"workspace_id": testWorkspaceID,
+		"title":        "Test Todo Cockpit",
+	})
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(ctx, `DELETE FROM cockpit_node WHERE cockpit_id = $1`, cockpitID)
+		_, _ = testPool.Exec(ctx, `DELETE FROM cockpit WHERE id = $1`, cockpitID)
+	})
+
+	l1ID := dbfx.Insert(t, "cockpit_node", testutil.Cols{
+		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID,
+		"code": "TD-01", "name": "R&D Program", "project_id": projectID,
+	})
+	l2ID := dbfx.Insert(t, "cockpit_node", testutil.Cols{
+		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID, "parent_id": l1ID,
+		"code": "TD-01.01", "name": "Clinical Track", "project_id": projectID, "module_id": moduleID,
+	})
+	l3ID := dbfx.Insert(t, "cockpit_node", testutil.Cols{
+		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID, "parent_id": l2ID,
+		"code": "TD-01.01.01", "name": "Protocol Drafting",
+	})
+	l4ID := dbfx.Insert(t, "cockpit_node", testutil.Cols{
+		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID, "parent_id": l3ID,
+		"code": "TD-01.01.01.01", "name": "Ethics Sub-review",
+	})
+
+	// 1. Create todo linked to L4 cockpit node by code + module by UUID.
+	_, created := doCreateTodo(t, map[string]any{
+		"title":                  "Confirm ethics checklist",
+		"module_id":              moduleID,
+		"linked_work_item_id":    "TD-01.01.01",
+		"linked_cockpit_node_id": "TD-01.01.01.01",
+	}, nil)
+	if created.ProjectID == nil || *created.ProjectID != projectID {
+		t.Fatalf("auto-derived project_id = %v, want %s", created.ProjectID, projectID)
+	}
+	if created.ModuleID == nil || *created.ModuleID != moduleID || created.ModuleTitle == nil || *created.ModuleTitle != "Phase 1 Protocol" {
+		t.Fatalf("module fields = %+v", created)
+	}
+	if created.LinkedWorkItemID == nil || *created.LinkedWorkItemID != l3ID ||
+		created.LinkedWorkItemCode == nil || *created.LinkedWorkItemCode != "TD-01.01.01" ||
+		created.LinkedWorkItemName == nil || *created.LinkedWorkItemName != "Protocol Drafting" {
+		t.Fatalf("work item fields = %+v", created)
+	}
+	if created.LinkedCockpitNodeID == nil || *created.LinkedCockpitNodeID != l4ID ||
+		created.LinkedCockpitNodeCode == nil || *created.LinkedCockpitNodeCode != "TD-01.01.01.01" ||
+		created.LinkedCockpitNodeName == nil || *created.LinkedCockpitNodeName != "Ethics Sub-review" ||
+		created.LinkedCockpitNodeLevel == nil || *created.LinkedCockpitNodeLevel != 4 {
+		t.Fatalf("cockpit node fields = %+v", created)
+	}
+
+	// 2. List filters by module_id, linked_work_item_id (code), and linked_cockpit_node_id (code).
+	for _, query := range []string{
+		"module_id=" + moduleID,
+		"linked_work_item_id=TD-01.01.01",
+		"linked_cockpit_node_id=TD-01.01.01.01",
+	} {
+		req := newRequest(http.MethodGet, "/api/todos?"+query, nil)
+		rec := httptest.NewRecorder()
+		testHandler.ListTodos(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list %s: %d %s", query, rec.Code, rec.Body.String())
+		}
+		got := decodeBody[ListTodosResponse](t, rec)
+		if len(got.Todos) != 1 || got.Todos[0].ID != created.ID {
+			t.Fatalf("list %s = %+v", query, got.Todos)
+		}
+	}
+
+	// 3. Update cockpit node to L1 and clear work item; verify level=1 and work item cleared.
+	updReq := withURLParam(newRequest(http.MethodPatch, "/api/todos/"+created.ID, map[string]any{
+		"linked_cockpit_node_id":  l1ID,
+		"clear_linked_work_item_id": true,
+	}), "id", created.ID)
+	updRec := httptest.NewRecorder()
+	testHandler.UpdateTodo(updRec, updReq)
+	if updRec.Code != http.StatusOK {
+		t.Fatalf("update todo: %d %s", updRec.Code, updRec.Body.String())
+	}
+	updated := decodeBody[TodoItemResponse](t, updRec)
+	if updated.LinkedCockpitNodeID == nil || *updated.LinkedCockpitNodeID != l1ID ||
+		updated.LinkedCockpitNodeLevel == nil || *updated.LinkedCockpitNodeLevel != 1 {
+		t.Fatalf("updated L1 node = %+v", updated)
+	}
+	if updated.LinkedWorkItemID != nil {
+		t.Fatalf("expected linked_work_item_id cleared, got %v", *updated.LinkedWorkItemID)
+	}
+
+	// 4. Private-project isolation through an ancestor cockpit node: an outsider
+	//    cannot see or be assigned a todo linked to a node under a private project.
+	outsiderID := newTodoMember(t, "member")
+	privProject := dbfx.Project(t, "Secret Pipeline", testutil.Cols{
+		"workspace_id": testWorkspaceID,
+		"visibility":   "private",
+	})
+	dbfx.Exec(t, `INSERT INTO project_member (workspace_id, project_id, user_id, added_by) VALUES ($1, $2, $3, $4)`,
+		testWorkspaceID, privProject, testUserID, testUserID)
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(ctx, `DELETE FROM project_member WHERE project_id = $1`, privProject)
+	})
+	privL1 := dbfx.Insert(t, "cockpit_node", testutil.Cols{
+		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID,
+		"code": "TD-PRIV-01", "name": "Secret L1", "project_id": privProject,
+	})
+	privL2 := dbfx.Insert(t, "cockpit_node", testutil.Cols{
+		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID, "parent_id": privL1,
+		"code": "TD-PRIV-01.01", "name": "Secret L2",
+	})
+	// Direct assignment to outsider under a private cockpit branch must fail with 400.
+	badReq := newRequest(http.MethodPost, "/api/todos", map[string]any{
+		"title":                  "Should not assign to outsider",
+		"assignee_user_id":       outsiderID,
+		"linked_cockpit_node_id": privL2,
+	})
+	badRec := httptest.NewRecorder()
+	testHandler.CreateTodo(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("assign private cockpit node to outsider: got %d want 400 body=%s", badRec.Code, badRec.Body.String())
+	}
+
+	// Creating for owner succeeds, and outsider listing todos must NOT see it.
+	_, privTodo := doCreateTodo(t, map[string]any{
+		"title":                  "Owner-only secret branch todo",
+		"linked_cockpit_node_id": privL2,
+	}, nil)
+	outsiderListReq := newRequest(http.MethodGet, "/api/todos?view=all", nil)
+	outsiderListReq.Header.Set("X-User-ID", outsiderID)
+	outsiderListRec := httptest.NewRecorder()
+	testHandler.ListTodos(outsiderListRec, outsiderListReq)
+	if outsiderListRec.Code != http.StatusOK {
+		t.Fatalf("outsider list: %d %s", outsiderListRec.Code, outsiderListRec.Body.String())
+	}
+	outsiderList := decodeBody[ListTodosResponse](t, outsiderListRec)
+	for _, row := range outsiderList.Todos {
+		if row.ID == privTodo.ID {
+			t.Fatalf("outsider saw private-project cockpit-node todo %s", privTodo.ID)
+		}
+	}
+}

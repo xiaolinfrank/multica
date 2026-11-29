@@ -9,7 +9,7 @@
     "all": "Todo el equipo"
   },
   "quick": {
-    "placeholder": "Añade un pendiente... Escribe @ para citar una tarea o asignar personas",
+    "placeholder": "Agregar pendiente... Escribe @ para citar personas, tareas, modulos o categorias del cockpit",
     "assignee": "Responsable",
     "due": "Fecha límite",
     "priority": "Prioridad",
@@ -30,7 +30,12 @@
     "remove_assignee": "Quitar a {{name}}",
     "remove_issue": "Quitar tarea vinculada",
     "add_assignee": "Añadir responsable",
-    "added_multiple": "Se añadieron {{count}} pendientes"
+    "added_multiple": "Se añadieron {{count}} pendientes",
+    "mention_modules": "Modulos de proyecto",
+    "mention_cockpit": "Categorias del cockpit y elementos de trabajo",
+    "remove_module": "Quitar modulo vinculado",
+    "remove_work_item": "Quitar elemento de trabajo",
+    "remove_cockpit_node": "Quitar categoria del cockpit"
   },
   "filters": {
     "search": "Buscar pendientes",
@@ -82,7 +87,10 @@
     "more_actions": "Más acciones",
     "completed_section": "Completados",
     "pinned_notice": "Abierto desde enlace",
-    "dismiss_pinned": "Cerrar"
+    "dismiss_pinned": "Cerrar",
+    "open_module": "Abrir modulo {{name}}",
+    "open_work_item": "Abrir elemento de trabajo {{name}}",
+    "open_cockpit_node": "Abrir categoria del cockpit {{name}}"
   },
   "delete": {
     "title": "¿Eliminar este pendiente?",
@@ -175,5 +183,21 @@
     "overdue_days": "{{count}} d de retraso",
     "clear": "Sin fecha límite",
     "set_due": "Fecha límite"
+  },
+  "scope": {
+    "trigger_empty": "Proyecto / Modulo",
+    "search_placeholder": "Buscar proyectos, modulos o elementos de trabajo...",
+    "clear": "Limpiar alcance",
+    "projects": "Proyectos",
+    "modules": "Modulos",
+    "work_items": "Elementos de trabajo",
+    "empty": "No hay proyectos, modulos ni elementos de trabajo coincidentes"
+  },
+  "cockpit": {
+    "trigger_empty": "Categoria del cockpit",
+    "search_placeholder": "Buscar cualquier nivel del cockpit...",
+    "clear": "Quitar categoria del cockpit",
+    "empty": "Aun no hay categorias del cockpit",
+    "level_tag": "L{{level}}"
   }
 }

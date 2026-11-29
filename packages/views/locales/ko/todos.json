@@ -9,7 +9,7 @@
     "all": "팀 전체"
   },
   "quick": {
-    "placeholder": "할 일 추가... @ 로 태스크 참조 또는 담당자 지정",
+    "placeholder": "할 일 추가... @를 입력해 멤버, 이슈, 모듈, 콕핏 분류 참조",
     "assignee": "담당자",
     "due": "마감일",
     "priority": "우선순위",
@@ -30,7 +30,12 @@
     "remove_assignee": "{{name}} 제거",
     "remove_issue": "연결된 태스크 제거",
     "add_assignee": "담당자 추가",
-    "added_multiple": "{{count}}개의 할 일을 추가했습니다"
+    "added_multiple": "{{count}}개의 할 일을 추가했습니다",
+    "mention_modules": "프로젝트 모듈",
+    "mention_cockpit": "콕핏 분류 / 작업 항목",
+    "remove_module": "모듈 연결 해제",
+    "remove_work_item": "작업 항목 연결 해제",
+    "remove_cockpit_node": "콕핏 분류 해제"
   },
   "filters": {
     "search": "할 일 검색",
@@ -82,7 +87,10 @@
     "more_actions": "더 보기",
     "completed_section": "완료됨",
     "pinned_notice": "링크에서 열림",
-    "dismiss_pinned": "닫기"
+    "dismiss_pinned": "닫기",
+    "open_module": "모듈 {{name}} 열기",
+    "open_work_item": "작업 항목 {{name}} 열기",
+    "open_cockpit_node": "콕핏 분류 {{name}} 열기"
   },
   "delete": {
     "title": "이 할 일을 삭제할까요?",
@@ -175,5 +183,21 @@
     "overdue_days": "{{count}}일 지남",
     "clear": "마감일 지우기",
     "set_due": "마감일"
+  },
+  "scope": {
+    "trigger_empty": "프로젝트 / 모듈",
+    "search_placeholder": "프로젝트, 모듈 또는 작업 항목 검색...",
+    "clear": "소속 지우기",
+    "projects": "프로젝트",
+    "modules": "모듈",
+    "work_items": "작업 항목",
+    "empty": "일치하는 프로젝트, 모듈 또는 작업 항목이 없습니다"
+  },
+  "cockpit": {
+    "trigger_empty": "콕핏 분류",
+    "search_placeholder": "콕핏의 모든 단계 분류 검색...",
+    "clear": "콕핏 분류 지우기",
+    "empty": "콕핏 분류 노드가 없습니다",
+    "level_tag": "L{{level}}"
   }
 }

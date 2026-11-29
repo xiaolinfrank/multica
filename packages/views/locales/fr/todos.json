@@ -9,7 +9,7 @@
     "all": "Toute l'équipe"
   },
   "quick": {
-    "placeholder": "Ajoutez une tâche... Tapez @ pour citer un ticket ou assigner des membres",
+    "placeholder": "Ajouter une tache... Tapez @ pour citer membres, tickets, modules ou categories du cockpit",
     "assignee": "Responsable",
     "due": "Échéance",
     "priority": "Priorité",
@@ -30,7 +30,12 @@
     "remove_assignee": "Retirer {{name}}",
     "remove_issue": "Retirer le ticket lié",
     "add_assignee": "Ajouter un responsable",
-    "added_multiple": "{{count}} tâches ajoutées"
+    "added_multiple": "{{count}} tâches ajoutées",
+    "mention_modules": "Modules de projet",
+    "mention_cockpit": "Categories du cockpit et elements de travail",
+    "remove_module": "Retirer le module lie",
+    "remove_work_item": "Retirer element de travail",
+    "remove_cockpit_node": "Retirer la categorie du cockpit"
   },
   "filters": {
     "search": "Rechercher des tâches",
@@ -82,7 +87,10 @@
     "more_actions": "Plus d'actions",
     "completed_section": "Terminées",
     "pinned_notice": "Ouverte depuis un lien",
-    "dismiss_pinned": "Fermer"
+    "dismiss_pinned": "Fermer",
+    "open_module": "Ouvrir le module {{name}}",
+    "open_work_item": "Ouvrir element de travail {{name}}",
+    "open_cockpit_node": "Ouvrir la categorie {{name}}"
   },
   "delete": {
     "title": "Supprimer cette tâche ?",
@@ -175,5 +183,21 @@
     "overdue_days": "{{count}} j de retard",
     "clear": "Aucune échéance",
     "set_due": "Échéance"
+  },
+  "scope": {
+    "trigger_empty": "Projet / Module",
+    "search_placeholder": "Rechercher projets, modules ou elements de travail...",
+    "clear": "Effacer le perimetre",
+    "projects": "Projets",
+    "modules": "Modules",
+    "work_items": "Elements de travail",
+    "empty": "Aucun projet, module ou element de travail correspondant"
+  },
+  "cockpit": {
+    "trigger_empty": "Categorie du cockpit",
+    "search_placeholder": "Rechercher n importe quel niveau du cockpit...",
+    "clear": "Effacer la categorie du cockpit",
+    "empty": "Aucune categorie du cockpit",
+    "level_tag": "L{{level}}"
   }
 }

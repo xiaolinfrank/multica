@@ -4,20 +4,27 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuthStore } from "@multica/core/auth";
+import { cockpitPlanOptions, EMPTY_COCKPIT_SCOPE } from "@multica/core/cockpit";
+import { moduleListOptions } from "@multica/core/modules/queries";
 import { useCurrentMember } from "@multica/core/permissions";
+import { projectListOptions } from "@multica/core/projects/queries";
 import { useCompleteTodo, useReopenTodo } from "@multica/core/todos";
 import { agentListOptions, memberListOptions } from "@multica/core/workspace/queries";
-import type { Agent, MemberWithUser, TodoItem, TodoPriority } from "@multica/core/types";
+import type { Agent, CockpitNode, MemberWithUser, Module, Project, TodoItem, TodoPriority } from "@multica/core/types";
 import { Bot, Calendar, Check, Globe, Lock } from "@multica/ui/icons";
 import { cn } from "@multica/ui/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@multica/ui/components/ui/tooltip";
 import { PriorityIcon } from "../issues/components/priority-icon";
 import { ActorAvatar } from "../common/actor-avatar";
 import { useLocale, useT } from "../i18n";
+import { flattenCockpitNodes } from "./todo-cockpit-tree";
 import { dueToneClass, formatRelativeTodoDate } from "./todo-pickers";
 
 const EMPTY_MEMBERS: MemberWithUser[] = [];
 const EMPTY_AGENTS: Agent[] = [];
+const EMPTY_PROJECTS: Project[] = [];
+const EMPTY_MODULES: Module[] = [];
+const EMPTY_COCKPIT_NODES: CockpitNode[] = [];
 
 /** Who may tick a todo off: its assignee, its human creator, or a workspace admin. */
 export function canCompleteTodo(
@@ -84,6 +91,33 @@ export function useTodoContext(wsId: string) {
     agentName: (id: string) => agentNames.get(id) ?? "",
     canComplete: (todo: TodoItem) => canCompleteTodo(todo, userId, isAdmin),
   };
+}
+
+/**
+ * Shared workspace reference lists for Todos: projects, project modules, and
+ * the flattened multi-level project cockpit tree (L1/L2/L3 work items/L4+).
+ * Uses `retry: false` on the cockpit read so workspaces without a cockpit board
+ * settle quietly into an empty array.
+ */
+export function useTodoReferenceData(wsId: string, enabled = true) {
+  const { data: projects = EMPTY_PROJECTS } = useQuery({
+    ...projectListOptions(wsId),
+    enabled: Boolean(wsId) && enabled,
+  });
+  const { data: modules = EMPTY_MODULES } = useQuery({
+    ...moduleListOptions(wsId),
+    enabled: Boolean(wsId) && enabled,
+  });
+  const { data: planData } = useQuery({
+    ...cockpitPlanOptions(wsId, EMPTY_COCKPIT_SCOPE),
+    enabled: Boolean(wsId) && enabled,
+    retry: false,
+  });
+  const cockpitNodes = useMemo(
+    () => flattenCockpitNodes(planData?.nodes ?? EMPTY_COCKPIT_NODES),
+    [planData?.nodes],
+  );
+  return { projects, modules, cockpitNodes };
 }
 
 /**

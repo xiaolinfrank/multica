@@ -3,13 +3,18 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
-import type { Issue, MemberWithUser } from "@multica/core/types";
+import type { Issue, MemberWithUser, Module, Project } from "@multica/core/types";
 import { isImeComposing } from "@multica/core/utils";
-import { Check, CircleDot } from "@multica/ui/icons";
+import { Blocks, Check, CircleDot, Layers, ListTree } from "@multica/ui/icons";
 import { cn } from "@multica/ui/lib/utils";
 import { ActorAvatar } from "../common/actor-avatar";
 import { matchesPinyin } from "../editor/extensions/pinyin-match";
 import { useT } from "../i18n";
+import {
+  formatCockpitNodeLabel,
+  type FlatCockpitNodeOption,
+  type LinkedModuleRef,
+} from "./todo-cockpit-tree";
 
 export interface TodoMentionToken {
   /** Index of the `@` character. */
@@ -28,7 +33,9 @@ export interface LinkedIssueRef {
 
 export type TodoMentionOption =
   | { kind: "member"; id: string; member: MemberWithUser }
-  | { kind: "issue"; id: string; issue: LinkedIssueRef };
+  | { kind: "issue"; id: string; issue: LinkedIssueRef }
+  | { kind: "module"; id: string; module: LinkedModuleRef }
+  | { kind: "cockpit_node"; id: string; node: FlatCockpitNodeOption };
 
 const TRIGGER_BOUNDARY = /[\s,，。：:;；(（[【、/]/;
 
@@ -69,6 +76,12 @@ export function stripMentionToken(
   return { nextText: before + after, nextCaret: before.length };
 }
 
+function textMatchesQuery(text: string, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return text.toLowerCase().includes(q) || matchesPinyin(text, q);
+}
+
 function memberMatchesQuery(member: MemberWithUser, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
@@ -78,17 +91,23 @@ function memberMatchesQuery(member: MemberWithUser, query: string): boolean {
 }
 
 const EMPTY_ISSUES: Issue[] = [];
+const EMPTY_PROJECTS: Project[] = [];
+const EMPTY_MODULES: Module[] = [];
+const EMPTY_COCKPIT_NODES: FlatCockpitNodeOption[] = [];
 
 /**
- * Shared state and keyboard handling for the Todo `@` mention menu (human
- * members including the viewer + workspace issues). Issue queries only run
- * while the menu is open so resting inputs issue zero extra network calls.
+ * Shared state and keyboard handling for the Todo `@` mention menu:
+ * human members (including self), issues, project modules, and cockpit
+ * categories / work items at any tree depth (L1/L2/L3/L4+).
  */
 export function useTodoMentionMenu({
   wsId,
   text,
   caret,
   members,
+  projects = EMPTY_PROJECTS,
+  modules = EMPTY_MODULES,
+  cockpitNodes = EMPTY_COCKPIT_NODES,
   currentUserId,
   enabled,
 }: {
@@ -96,6 +115,9 @@ export function useTodoMentionMenu({
   text: string;
   caret: number;
   members: MemberWithUser[];
+  projects?: Project[];
+  modules?: Module[];
+  cockpitNodes?: FlatCockpitNodeOption[];
   currentUserId: string | null;
   enabled: boolean;
 }) {
@@ -129,27 +151,31 @@ export function useTodoMentionMenu({
     queryFn: async ({ signal }) => {
       const q = debouncedQuery.trim();
       if (!q) {
-        const res = await api.listIssues({ limit: 6 });
+        const res = await api.listIssues({ limit: 5 });
         return res.issues;
       }
-      const res = await api.searchIssues({ q, limit: 6, include_closed: true, signal });
+      const res = await api.searchIssues({ q, limit: 5, include_closed: true, signal });
       return res.issues;
     },
     enabled: open && !!wsId,
     staleTime: 15_000,
   });
 
+  const projectTitleById = useMemo(
+    () => new Map(projects.map((project) => [project.id, project.title])),
+    [projects],
+  );
+
   const memberOptions = useMemo<TodoMentionOption[]>(() => {
     if (!open) return [];
     const matched = members
       .filter((member) => member.role !== "guest" && memberMatchesQuery(member, rawQuery))
       .sort((a, b) => {
-        // Put the viewer first among peers so self-mentioning is always one keystroke away.
         if (a.user_id === currentUserId) return -1;
         if (b.user_id === currentUserId) return 1;
         return a.name.localeCompare(b.name);
       });
-    return matched.slice(0, 8).map((member) => ({
+    return matched.slice(0, 6).map((member) => ({
       kind: "member",
       id: `member:${member.user_id}`,
       member,
@@ -158,16 +184,54 @@ export function useTodoMentionMenu({
 
   const issueOptions = useMemo<TodoMentionOption[]>(() => {
     if (!open) return [];
-    return issueResults.slice(0, 6).map((issue) => ({
+    return issueResults.slice(0, 5).map((issue) => ({
       kind: "issue",
       id: `issue:${issue.id}`,
       issue: { id: issue.id, identifier: issue.identifier, title: issue.title },
     }));
   }, [issueResults, open]);
 
+  const moduleOptions = useMemo<TodoMentionOption[]>(() => {
+    if (!open || modules.length === 0) return [];
+    return modules
+      .filter((mod) => {
+        const projectTitle = projectTitleById.get(mod.project_id) ?? "";
+        return textMatchesQuery(mod.title, rawQuery) || textMatchesQuery(projectTitle, rawQuery);
+      })
+      .slice(0, 5)
+      .map((mod) => ({
+        kind: "module",
+        id: `module:${mod.id}`,
+        module: {
+          id: mod.id,
+          projectId: mod.project_id,
+          title: mod.title,
+          projectTitle: projectTitleById.get(mod.project_id),
+        },
+      }));
+  }, [modules, open, projectTitleById, rawQuery]);
+
+  const cockpitOptions = useMemo<TodoMentionOption[]>(() => {
+    if (!open || cockpitNodes.length === 0) return [];
+    return cockpitNodes
+      .filter(
+        (node) =>
+          textMatchesQuery(node.code, rawQuery) ||
+          textMatchesQuery(node.name, rawQuery) ||
+          textMatchesQuery(formatCockpitNodeLabel(node.code, node.name), rawQuery) ||
+          node.ancestors.some((anc) => textMatchesQuery(anc, rawQuery)),
+      )
+      .slice(0, rawQuery.trim() ? 8 : 6)
+      .map((node) => ({
+        kind: "cockpit_node",
+        id: `cockpit_node:${node.id}`,
+        node,
+      }));
+  }, [cockpitNodes, open, rawQuery]);
+
   const options = useMemo<TodoMentionOption[]>(
-    () => [...memberOptions, ...issueOptions],
-    [issueOptions, memberOptions],
+    () => [...memberOptions, ...issueOptions, ...moduleOptions, ...cockpitOptions],
+    [cockpitOptions, issueOptions, memberOptions, moduleOptions],
   );
 
   const [activeIndex, setActiveIndex] = useState(0);
@@ -217,6 +281,8 @@ export function useTodoMentionMenu({
     token,
     memberOptions,
     issueOptions,
+    moduleOptions,
+    cockpitOptions,
     options,
     activeIndex: clampedIndex,
     setActiveIndex,
@@ -228,18 +294,23 @@ export function useTodoMentionMenu({
 
 /**
  * Floating `@` suggestion list anchored below the Todo input. Lists human
- * members (including the viewer) and workspace issues so a user can assign
- * teammates or link an issue without leaving the keyboard.
+ * members (including self), issues, project modules, and cockpit categories /
+ * work items at any level so a user can assign or link without leaving the keyboard.
  */
 export function TodoMentionPopover({
   open,
   memberOptions,
   issueOptions,
+  moduleOptions = [],
+  cockpitOptions = [],
   options,
   activeIndex,
   onHoverIndex,
   selectedAssigneeIds,
   selectedIssueId,
+  selectedModuleId = null,
+  selectedWorkItemId = null,
+  selectedCockpitNodeId = null,
   currentUserId,
   issuesLoading,
   onSelect,
@@ -247,11 +318,16 @@ export function TodoMentionPopover({
   open: boolean;
   memberOptions: TodoMentionOption[];
   issueOptions: TodoMentionOption[];
+  moduleOptions?: TodoMentionOption[];
+  cockpitOptions?: TodoMentionOption[];
   options: TodoMentionOption[];
   activeIndex: number;
   onHoverIndex: (index: number) => void;
   selectedAssigneeIds: readonly string[];
   selectedIssueId: string | null;
+  selectedModuleId?: string | null;
+  selectedWorkItemId?: string | null;
+  selectedCockpitNodeId?: string | null;
   currentUserId: string | null;
   issuesLoading: boolean;
   onSelect: (option: TodoMentionOption) => void;
@@ -262,101 +338,206 @@ export function TodoMentionPopover({
   const selectedAssignees = new Set(selectedAssigneeIds);
   const indexOfOption = (id: string) => options.findIndex((item) => item.id === id);
 
+  let hasSectionAbove = false;
+
   return (
     <div
       role="listbox"
       data-testid="todo-mention-popover"
       aria-label={t(($) => $.quick.mention_button)}
-      className="absolute left-3 right-3 top-full z-40 mt-1 max-h-72 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md"
+      className="absolute left-3 right-3 top-full z-40 mt-1 max-h-80 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md"
     >
-      {memberOptions.length > 0 ? (
-        <div>
-          <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
-            {t(($) => $.quick.mention_people)}
-          </div>
-          {memberOptions.map((option) => {
-            if (option.kind !== "member") return null;
-            const idx = indexOfOption(option.id);
-            const active = idx === activeIndex;
-            const selected = selectedAssignees.has(option.member.user_id);
-            const isSelf = option.member.user_id === currentUserId;
-            return (
-              <button
-                key={option.id}
-                type="button"
-                role="option"
-                aria-selected={active}
-                data-mention-option={option.id}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  onSelect(option);
-                }}
-                onMouseEnter={() => onHoverIndex(idx)}
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body transition-colors",
-                  active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
-                )}
-              >
-                <ActorAvatar
-                  actorType="member"
-                  actorId={option.member.user_id}
-                  name={option.member.name}
-                  size="xs"
-                />
-                <span className="min-w-0 truncate">{option.member.name}</span>
-                {isSelf ? (
-                  <span className="shrink-0 rounded-sm bg-muted px-1 py-0.25 text-micro text-muted-foreground">
-                    {t(($) => $.quick.mention_you)}
+      {memberOptions.length > 0 ? (() => {
+        hasSectionAbove = true;
+        return (
+          <div>
+            <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
+              {t(($) => $.quick.mention_people)}
+            </div>
+            {memberOptions.map((option) => {
+              if (option.kind !== "member") return null;
+              const idx = indexOfOption(option.id);
+              const active = idx === activeIndex;
+              const selected = selectedAssignees.has(option.member.user_id);
+              const isSelf = option.member.user_id === currentUserId;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  data-mention-option={option.id}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    onSelect(option);
+                  }}
+                  onMouseEnter={() => onHoverIndex(idx)}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body transition-colors",
+                    active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
+                  )}
+                >
+                  <ActorAvatar
+                    actorType="member"
+                    actorId={option.member.user_id}
+                    name={option.member.name}
+                    size="xs"
+                    profileLink={false}
+                  />
+                  <span className="min-w-0 truncate">{option.member.name}</span>
+                  {isSelf ? (
+                    <span className="shrink-0 rounded-sm bg-muted px-1 py-0.25 text-micro text-muted-foreground">
+                      {t(($) => $.quick.mention_you)}
+                    </span>
+                  ) : null}
+                  <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">
+                    {option.member.email}
                   </span>
-                ) : null}
-                <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">
-                  {option.member.email}
-                </span>
-                {selected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
-
-      {issueOptions.length > 0 ? (
-        <div className={cn(memberOptions.length > 0 && "mt-1 border-t border-border/60 pt-1")}>
-          <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
-            {t(($) => $.quick.mention_issues)}
+                  {selected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
+                </button>
+              );
+            })}
           </div>
-          {issueOptions.map((option) => {
-            if (option.kind !== "issue") return null;
-            const idx = indexOfOption(option.id);
-            const active = idx === activeIndex;
-            const selected = option.issue.id === selectedIssueId;
-            return (
-              <button
-                key={option.id}
-                type="button"
-                role="option"
-                aria-selected={active}
-                data-mention-option={option.id}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  onSelect(option);
-                }}
-                onMouseEnter={() => onHoverIndex(idx)}
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body transition-colors",
-                  active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
-                )}
-              >
-                <CircleDot aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="shrink-0 font-mono text-caption text-muted-foreground">
-                  {option.issue.identifier}
-                </span>
-                <span className="min-w-0 flex-1 truncate">{option.issue.title}</span>
-                {selected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
+        );
+      })() : null}
+
+      {issueOptions.length > 0 ? (() => {
+        const divider = hasSectionAbove;
+        hasSectionAbove = true;
+        return (
+          <div className={cn(divider && "mt-1 border-t border-border/60 pt-1")}>
+            <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
+              {t(($) => $.quick.mention_issues)}
+            </div>
+            {issueOptions.map((option) => {
+              if (option.kind !== "issue") return null;
+              const idx = indexOfOption(option.id);
+              const active = idx === activeIndex;
+              const selected = option.issue.id === selectedIssueId;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  data-mention-option={option.id}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    onSelect(option);
+                  }}
+                  onMouseEnter={() => onHoverIndex(idx)}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body transition-colors",
+                    active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
+                  )}
+                >
+                  <CircleDot aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="shrink-0 font-mono text-caption text-muted-foreground">
+                    {option.issue.identifier}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{option.issue.title}</span>
+                  {selected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
+                </button>
+              );
+            })}
+          </div>
+        );
+      })() : null}
+
+      {moduleOptions.length > 0 ? (() => {
+        const divider = hasSectionAbove;
+        hasSectionAbove = true;
+        return (
+          <div className={cn(divider && "mt-1 border-t border-border/60 pt-1")}>
+            <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
+              {t(($) => $.quick.mention_modules)}
+            </div>
+            {moduleOptions.map((option) => {
+              if (option.kind !== "module") return null;
+              const idx = indexOfOption(option.id);
+              const active = idx === activeIndex;
+              const selected = option.module.id === selectedModuleId;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  data-mention-option={option.id}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    onSelect(option);
+                  }}
+                  onMouseEnter={() => onHoverIndex(idx)}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body transition-colors",
+                    active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
+                  )}
+                >
+                  <Blocks aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 truncate">{option.module.title}</span>
+                  {option.module.projectTitle ? (
+                    <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">
+                      {option.module.projectTitle}
+                    </span>
+                  ) : null}
+                  {selected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
+                </button>
+              );
+            })}
+          </div>
+        );
+      })() : null}
+
+      {cockpitOptions.length > 0 ? (() => {
+        const divider = hasSectionAbove;
+        hasSectionAbove = true;
+        return (
+          <div className={cn(divider && "mt-1 border-t border-border/60 pt-1")}>
+            <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
+              {t(($) => $.quick.mention_cockpit)}
+            </div>
+            {cockpitOptions.map((option) => {
+              if (option.kind !== "cockpit_node") return null;
+              const idx = indexOfOption(option.id);
+              const active = idx === activeIndex;
+              const selected =
+                option.node.id === selectedCockpitNodeId || option.node.id === selectedWorkItemId;
+              const Icon = option.node.isWorkItem ? ListTree : Layers;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  data-mention-option={option.id}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    onSelect(option);
+                  }}
+                  onMouseEnter={() => onHoverIndex(idx)}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body transition-colors",
+                    active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
+                  )}
+                >
+                  <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="shrink-0 rounded-xs bg-muted px-1 font-mono text-micro text-muted-foreground">
+                    {t(($) => $.cockpit.level_tag, { level: option.node.level })}
+                  </span>
+                  {option.node.code ? (
+                    <span className="shrink-0 font-mono text-caption text-muted-foreground">
+                      {option.node.code}
+                    </span>
+                  ) : null}
+                  <span className="min-w-0 flex-1 truncate">{option.node.name}</span>
+                  {selected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
+                </button>
+              );
+            })}
+          </div>
+        );
+      })() : null}
 
       {options.length === 0 ? (
         <div className="px-2 py-3 text-center text-caption text-muted-foreground">

@@ -4,9 +4,8 @@ import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useWorkspacePaths } from "@multica/core/paths";
-import { projectListOptions } from "@multica/core/projects/queries";
 import { issueTodosOptions, useCreateTodo } from "@multica/core/todos";
-import type { Project, TodoItem } from "@multica/core/types";
+import type { TodoItem } from "@multica/core/types";
 import { ListChecks, Plus } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
@@ -16,10 +15,9 @@ import { useT } from "../i18n";
 import { PromoteTodoDialog } from "./promote-todo-dialog";
 import { TodoAssigneePicker, TodoDatePicker } from "./todo-pickers";
 import { TodoRow } from "./todo-row";
-import { useTodoContext } from "./todo-shared";
+import { useTodoContext, useTodoReferenceData } from "./todo-shared";
 
 const EMPTY_TODOS: TodoItem[] = [];
-const EMPTY_PROJECTS: Project[] = [];
 
 /**
  * The issue detail's todo block: what this issue is still waiting on from
@@ -41,7 +39,7 @@ export function IssueTodosSection({
   const { t } = useT("todos");
   const p = useWorkspacePaths();
   const { data: todos = EMPTY_TODOS } = useQuery(issueTodosOptions(wsId, issueId));
-  const { data: projects = EMPTY_PROJECTS } = useQuery(projectListOptions(wsId));
+  const { projects, modules, cockpitNodes } = useTodoReferenceData(wsId);
   const { assignableMembers, agents, userId, memberName, agentName, canComplete } = useTodoContext(wsId);
   const create = useCreateTodo();
   const [title, setTitle] = useState("");
@@ -113,6 +111,8 @@ export function IssueTodosSection({
               wsId={wsId}
               members={assignableMembers}
               projects={projects}
+              modules={modules}
+              cockpitNodes={cockpitNodes}
               currentUserId={userId}
               memberName={memberName}
               agentName={agentName}

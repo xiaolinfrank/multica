@@ -4324,7 +4324,10 @@ export class ApiClient {
     set("creator_type", params.creator_type);
     set("creator_id", params.creator_id);
     set("project_id", params.project_id);
+    set("module_id", params.module_id);
     set("linked_issue_id", params.linked_issue_id);
+    set("linked_work_item_id", params.linked_work_item_id);
+    set("linked_cockpit_node_id", params.linked_cockpit_node_id);
     set("source_comment_id", params.source_comment_id);
     set("source_type", params.source_type);
     set("priority", params.priority);

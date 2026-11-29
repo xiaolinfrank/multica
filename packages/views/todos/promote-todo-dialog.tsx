@@ -129,6 +129,8 @@ export function PromoteTodoDialog({
       id: todo.id,
       data: {
         ...(projectId ? { project_id: projectId } : {}),
+        ...(todo.module_id && projectId === todo.project_id ? { module_id: todo.module_id } : {}),
+        ...(todo.linked_work_item_id && projectId === todo.project_id ? { work_item_id: todo.linked_work_item_id } : {}),
         ...(assigneeId ? { assignee_type: assigneeType, assignee_id: assigneeId } : {}),
         priority,
         mark_done: markDone,

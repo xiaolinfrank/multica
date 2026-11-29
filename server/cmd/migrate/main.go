@@ -149,6 +149,8 @@ var concurrentIndexCleanups = map[string]string{
 	"9170_todo_item_source_comment_assignee_uidx":               "idx_todo_item_source_comment_assignee",
 	"9171_todo_item_idempotency_uidx":                           "idx_todo_item_idempotency",
 	"9172_todo_item_project_idx":                                "idx_todo_item_project",
+	"9174_todo_item_module_idx":                                 "idx_todo_item_module",
+	"9175_todo_item_cockpit_node_idx":                           "idx_todo_item_cockpit_node",
 	"9001_cockpit_artifact_id_idx":                              "cockpit_artifact_id_idx",
 	"9002_cockpit_artifact_creation_key_idx":                    "cockpit_artifact_creation_key_idx",
 	"9003_cockpit_artifact_owner_idx":                           "cockpit_artifact_owner_idx",
