@@ -2,8 +2,10 @@
 
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { useAuthStore } from "@multica/core/auth";
 import { useCurrentMember } from "@multica/core/permissions";
+import { useCompleteTodo, useReopenTodo } from "@multica/core/todos";
 import { agentListOptions, memberListOptions } from "@multica/core/workspace/queries";
 import type { Agent, MemberWithUser, TodoItem, TodoPriority } from "@multica/core/types";
 import { Bot, Calendar, Check, Globe, Lock } from "@multica/ui/icons";
@@ -11,7 +13,8 @@ import { cn } from "@multica/ui/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@multica/ui/components/ui/tooltip";
 import { PriorityIcon } from "../issues/components/priority-icon";
 import { ActorAvatar } from "../common/actor-avatar";
-import { useT } from "../i18n";
+import { useLocale, useT } from "../i18n";
+import { dueToneClass, formatRelativeTodoDate } from "./todo-pickers";
 
 const EMPTY_MEMBERS: MemberWithUser[] = [];
 const EMPTY_AGENTS: Agent[] = [];
@@ -84,79 +87,6 @@ export function useTodoContext(wsId: string) {
 }
 
 /**
- * Native select for a member. The bar is compact and lives inside a form row;
- * a native control keeps keyboard and mobile behavior for free, and the label
- * is always supplied by the caller (never a placeholder-only field).
- */
-export function TodoMemberSelect({
-  value,
-  onChange,
-  members,
-  ariaLabel,
-  disabled,
-  className,
-  includeUnassigned = true,
-}: {
-  value: string;
-  onChange: (userId: string) => void;
-  members: MemberWithUser[];
-  ariaLabel: string;
-  disabled?: boolean;
-  className?: string;
-  includeUnassigned?: boolean;
-}) {
-  const { t } = useT("todos");
-  return (
-    <select
-      aria-label={ariaLabel}
-      value={value}
-      disabled={disabled}
-      onChange={(event) => onChange(event.target.value)}
-      className={cn(
-        "h-8 min-w-0 rounded-input border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50",
-        className,
-      )}
-    >
-      {includeUnassigned && <option value="">{t(($) => $.filters.anyone)}</option>}
-      {members.map((member) => (
-        <option key={member.user_id} value={member.user_id}>{member.name}</option>
-      ))}
-    </select>
-  );
-}
-
-export function TodoPrioritySelect({
-  value,
-  onChange,
-  ariaLabel,
-  className,
-}: {
-  value: TodoPriority;
-  onChange: (priority: TodoPriority) => void;
-  ariaLabel: string;
-  className?: string;
-}) {
-  const { t } = useT("todos");
-  return (
-    <select
-      aria-label={ariaLabel}
-      value={value}
-      onChange={(event) => onChange(event.target.value as TodoPriority)}
-      className={cn(
-        "h-8 min-w-0 rounded-input border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
-        className,
-      )}
-    >
-      <option value="none">{t(($) => $.priority.none)}</option>
-      <option value="low">{t(($) => $.priority.low)}</option>
-      <option value="medium">{t(($) => $.priority.medium)}</option>
-      <option value="high">{t(($) => $.priority.high)}</option>
-      <option value="urgent">{t(($) => $.priority.urgent)}</option>
-    </select>
-  );
-}
-
-/**
  * The private/workspace switch. Private is only meaningful for a todo assigned
  * to the viewer, so the control disables (and explains why) the moment the
  * assignee becomes someone else. The caller owns the state transition that
@@ -186,10 +116,13 @@ export function TodoVisibilityToggle({
             aria-pressed={isPrivate}
             aria-disabled={disabled || undefined}
             disabled={disabled}
-            onClick={onToggle}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggle();
+            }}
             className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-input border border-input px-2 text-caption text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50",
-              isPrivate && "border-brand/40 text-brand",
+              "inline-flex h-7 items-center gap-1.5 rounded-md border border-input bg-background px-2 text-caption text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50",
+              isPrivate && "border-brand/40 bg-brand/5 text-brand",
               className,
             )}
           >
@@ -215,11 +148,53 @@ export function TodoPriorityChip({ priority }: { priority: TodoPriority }) {
           ? t(($) => $.priority.medium)
           : t(($) => $.priority.low);
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground">
+    <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground">
       <PriorityIcon priority={priority} className="size-3" />
       {label}
     </span>
   );
+}
+
+/**
+ * Complete/reopen helper shared by TodosPage, IssueTodosSection, and
+ * CommentLinkedTodos: checking a todo off shows an immediate Undo toast so an
+ * accidental click is one click to revert (matching Todoist / TickTick / Linear).
+ */
+export function useTodoToggleWithUndo() {
+  const { t } = useT("todos");
+  const complete = useCompleteTodo();
+  const reopen = useReopenTodo();
+
+  const toggleTodo = (todo: TodoItem) => {
+    if (todo.status === "done") {
+      void reopen.mutateAsync(todo).catch((error) => {
+        toast.error(error instanceof Error && error.message ? error.message : t(($) => $.edit.failed));
+      });
+      return;
+    }
+    void complete.mutateAsync(todo).then(
+      (completed) => {
+        toast.success(t(($) => $.row.done_toast, { title: todo.title }), {
+          action: {
+            label: t(($) => $.row.undo),
+            onClick: () => {
+              void reopen.mutateAsync(completed).catch((error) => {
+                toast.error(error instanceof Error && error.message ? error.message : t(($) => $.edit.failed));
+              });
+            },
+          },
+        });
+      },
+      (error) => {
+        toast.error(error instanceof Error && error.message ? error.message : t(($) => $.edit.failed));
+      },
+    );
+  };
+
+  return {
+    toggleTodo,
+    isPending: complete.isPending || reopen.isPending,
+  };
 }
 
 export function TodoDueChip({
@@ -232,18 +207,24 @@ export function TodoDueChip({
   className?: string;
 }) {
   const { t } = useT("todos");
+  const locale = useLocale();
   if (!todo.due_date) return null;
-  const overdue = isTodoOverdue(todo, today);
+  const formatted = formatRelativeTodoDate(todo.due_date, today, locale, t, todo.status === "done");
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded-full bg-muted/60 px-1.5 py-0.5 text-micro",
-        overdue ? "text-destructive" : "text-muted-foreground",
+        "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-micro",
+        formatted.tone === "overdue"
+          ? "bg-destructive/10 text-destructive"
+          : formatted.tone === "today"
+            ? "bg-brand/10 text-brand"
+            : "bg-muted/60",
+        dueToneClass(formatted.tone),
         className,
       )}
     >
       <Calendar aria-hidden className="size-3" />
-      {overdue ? t(($) => $.row.overdue) : t(($) => $.row.due_on, { date: todo.due_date })}
+      {formatted.label}
     </span>
   );
 }
@@ -252,7 +233,7 @@ export function TodoDueChip({
 export function TodoMemberChip({ userId, name }: { userId: string; name: string }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
-      <ActorAvatar actorType="member" actorId={userId} name={name || undefined} size="xs" />
+      <ActorAvatar actorType="member" actorId={userId} name={name || undefined} size="xs" profileLink={false} />
       <span className="truncate text-caption text-muted-foreground">{name}</span>
     </span>
   );
@@ -264,7 +245,7 @@ export function TodoCreatorChip({ name, fromAgent }: { name: string; fromAgent: 
   return (
     <span
       className={cn(
-        "inline-flex min-w-0 items-center gap-1 rounded-full bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground",
+        "inline-flex min-w-0 items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground",
         fromAgent && "text-brand",
       )}
     >
@@ -273,6 +254,14 @@ export function TodoCreatorChip({ name, fromAgent }: { name: string; fromAgent: 
     </span>
   );
 }
+
+const CHECKBOX_PRIORITY_RING: Record<TodoPriority, string> = {
+  urgent: "border-destructive/70 bg-destructive/5 hover:border-destructive",
+  high: "border-warning/80 bg-warning/5 hover:border-warning",
+  medium: "border-brand/60 bg-brand/5 hover:border-brand",
+  low: "border-input hover:border-foreground/40",
+  none: "border-input hover:border-foreground/40",
+};
 
 export function TodoCheckbox({
   todo,
@@ -296,11 +285,16 @@ export function TodoCheckbox({
       aria-checked={checked}
       aria-label={label}
       disabled={disabled}
-      onClick={onToggle}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
+      }}
       data-todo-id={todo.id}
       className={cn(
         "mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-sm border transition-colors",
-        checked ? "border-brand bg-brand text-brand-foreground" : "border-input hover:border-foreground/40",
+        checked
+          ? "border-brand bg-brand text-brand-foreground"
+          : (CHECKBOX_PRIORITY_RING[todo.priority] ?? CHECKBOX_PRIORITY_RING.none),
         disabled && "cursor-not-allowed opacity-50",
       )}
     >

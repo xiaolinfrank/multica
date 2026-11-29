@@ -46,7 +46,12 @@
     "group": "グループ化",
     "group_none": "グループ化しない",
     "group_assignee": "担当者別",
-    "group_due_date": "期限別"
+    "group_due_date": "期限別",
+    "title": "フィルター",
+    "display": "表示とグループ",
+    "all_members": "すべて",
+    "clear": "リセット",
+    "search_placeholder": "検索..."
   },
   "status": {
     "open": "未完了",
@@ -68,7 +73,16 @@
     "promote": "正式なタスクにする",
     "delete": "削除",
     "load_more": "さらに読み込む",
-    "empty_title": "ToDo はまだありません"
+    "empty_title": "ToDo はまだありません",
+    "done_toast": "完了: {{title}}",
+    "undo": "元に戻す",
+    "add_notes": "メモを追加...",
+    "done_editing": "完了",
+    "drag_reorder": "ドラッグして並び替え",
+    "more_actions": "その他の操作",
+    "completed_section": "完了済み",
+    "pinned_notice": "リンクから開きました",
+    "dismiss_pinned": "閉じる"
   },
   "delete": {
     "title": "この ToDo を削除しますか？",
@@ -152,5 +166,14 @@
   },
   "list": {
     "total": "全 {{count}} 件"
+  },
+  "dates": {
+    "today": "今日",
+    "tomorrow": "明日",
+    "next_week": "来週月曜",
+    "yesterday": "昨日",
+    "overdue_days": "{{count}}日超過",
+    "clear": "期限をクリア",
+    "set_due": "期限"
   }
 }

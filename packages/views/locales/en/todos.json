@@ -46,7 +46,12 @@
     "group": "Group by",
     "group_none": "No grouping",
     "group_assignee": "Assignee",
-    "group_due_date": "Due date"
+    "group_due_date": "Due date",
+    "title": "Filters",
+    "display": "Display",
+    "all_members": "All",
+    "clear": "Reset",
+    "search_placeholder": "Search..."
   },
   "status": {
     "open": "Open",
@@ -68,7 +73,16 @@
     "promote": "Turn into an issue",
     "delete": "Delete",
     "load_more": "Load more",
-    "empty_title": "No todos here"
+    "empty_title": "No todos here",
+    "done_toast": "Completed: {{title}}",
+    "undo": "Undo",
+    "add_notes": "Add notes...",
+    "done_editing": "Done",
+    "drag_reorder": "Drag to reorder",
+    "more_actions": "More actions",
+    "completed_section": "Completed",
+    "pinned_notice": "Opened from link",
+    "dismiss_pinned": "Close"
   },
   "delete": {
     "title": "Delete this todo?",
@@ -152,5 +166,14 @@
   },
   "list": {
     "total": "{{count}} in total"
+  },
+  "dates": {
+    "today": "Today",
+    "tomorrow": "Tomorrow",
+    "next_week": "Next Monday",
+    "yesterday": "Yesterday",
+    "overdue_days": "{{count}}d overdue",
+    "clear": "No due date",
+    "set_due": "Due date"
   }
 }

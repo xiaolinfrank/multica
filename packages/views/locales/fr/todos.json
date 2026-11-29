@@ -46,7 +46,12 @@
     "group": "Grouper par",
     "group_none": "Aucun regroupement",
     "group_assignee": "Responsable",
-    "group_due_date": "Échéance"
+    "group_due_date": "Échéance",
+    "title": "Filtres",
+    "display": "Affichage",
+    "all_members": "Tous",
+    "clear": "Réinitialiser",
+    "search_placeholder": "Rechercher..."
   },
   "status": {
     "open": "Ouvertes",
@@ -68,7 +73,16 @@
     "promote": "Convertir en tâche",
     "delete": "Supprimer",
     "load_more": "Charger la suite",
-    "empty_title": "Aucune tâche ici"
+    "empty_title": "Aucune tâche ici",
+    "done_toast": "Terminée : {{title}}",
+    "undo": "Annuler",
+    "add_notes": "Ajouter des notes...",
+    "done_editing": "Terminé",
+    "drag_reorder": "Glisser pour réorganiser",
+    "more_actions": "Plus d'actions",
+    "completed_section": "Terminées",
+    "pinned_notice": "Ouverte depuis un lien",
+    "dismiss_pinned": "Fermer"
   },
   "delete": {
     "title": "Supprimer cette tâche ?",
@@ -152,5 +166,14 @@
   },
   "list": {
     "total": "{{count}} au total"
+  },
+  "dates": {
+    "today": "Aujourd'hui",
+    "tomorrow": "Demain",
+    "next_week": "Lundi prochain",
+    "yesterday": "Hier",
+    "overdue_days": "{{count}} j de retard",
+    "clear": "Aucune échéance",
+    "set_due": "Échéance"
   }
 }

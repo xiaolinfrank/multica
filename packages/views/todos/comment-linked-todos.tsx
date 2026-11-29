@@ -1,14 +1,14 @@
 "use client";
 
 import { toast } from "sonner";
-import { useCreateTodo, useCompleteTodo, useReopenTodo } from "@multica/core/todos";
+import { useCreateTodo } from "@multica/core/todos";
 import { useCurrentWorkspace } from "@multica/core/paths";
 import type { TodoItem } from "@multica/core/types";
 import { Circle, CircleCheck } from "@multica/ui/icons";
 import { cn } from "@multica/ui/lib/utils";
 import { ActorAvatar } from "../common/actor-avatar";
 import { useT } from "../i18n";
-import { useTodoContext } from "./todo-shared";
+import { useTodoContext, useTodoToggleWithUndo } from "./todo-shared";
 
 const MAX_TITLE = 140;
 
@@ -83,8 +83,7 @@ function CommentTodoPill({ todo }: { todo: TodoItem }) {
   const { t } = useT("todos");
   const wsId = useCurrentWorkspace()?.id ?? "";
   const { canComplete, memberName } = useTodoContext(wsId);
-  const complete = useCompleteTodo();
-  const reopen = useReopenTodo();
+  const { toggleTodo, isPending } = useTodoToggleWithUndo();
   const done = todo.status === "done";
   const cancelled = todo.status === "cancelled";
   const statusLabel = cancelled
@@ -94,10 +93,7 @@ function CommentTodoPill({ todo }: { todo: TodoItem }) {
       : t(($) => $.comment.linked_open);
   const assigneeName = memberName(todo.assignee_user_id);
   const allowed = canComplete(todo);
-  const toggle = () => {
-    if (done) reopen.mutate(todo);
-    else complete.mutate(todo);
-  };
+
   return (
     <span
       data-todo-id={todo.id}
@@ -109,8 +105,8 @@ function CommentTodoPill({ todo }: { todo: TodoItem }) {
         role="checkbox"
         aria-checked={done}
         aria-label={done ? t(($) => $.comment.linked_reopen) : t(($) => $.comment.linked_complete)}
-        disabled={!allowed || complete.isPending || reopen.isPending}
-        onClick={toggle}
+        disabled={!allowed || isPending}
+        onClick={() => toggleTodo(todo)}
         className={cn("shrink-0 transition-colors", done ? "text-brand" : "hover:text-foreground")}
       >
         {done ? <CircleCheck aria-hidden className="size-3.5" /> : <Circle aria-hidden className="size-3.5" />}

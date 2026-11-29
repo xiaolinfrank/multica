@@ -4,29 +4,28 @@ import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useWorkspacePaths } from "@multica/core/paths";
-import { issueTodosOptions, useCompleteTodo, useCreateTodo, useReopenTodo } from "@multica/core/todos";
-import type { TodoItem } from "@multica/core/types";
+import { projectListOptions } from "@multica/core/projects/queries";
+import { issueTodosOptions, useCreateTodo } from "@multica/core/todos";
+import type { Project, TodoItem } from "@multica/core/types";
 import { ListChecks, Plus } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
 import { cn } from "@multica/ui/lib/utils";
 import { AppLink } from "../navigation";
 import { useT } from "../i18n";
-import {
-  TodoCheckbox,
-  TodoDueChip,
-  TodoMemberChip,
-  todayDateOnly,
-  useTodoContext,
-} from "./todo-shared";
+import { PromoteTodoDialog } from "./promote-todo-dialog";
+import { TodoAssigneePicker, TodoDatePicker } from "./todo-pickers";
+import { TodoRow } from "./todo-row";
+import { useTodoContext } from "./todo-shared";
 
 const EMPTY_TODOS: TodoItem[] = [];
+const EMPTY_PROJECTS: Project[] = [];
 
 /**
  * The issue detail's todo block: what this issue is still waiting on from
- * people, plus a one-line way to add another. It reads the single per-issue
- * query the timeline also uses, so a comment's chip and this list cannot
- * disagree.
+ * people, with inline click-to-expand editing right on each row and sleek
+ * popover pickers for quick capture. Reads the single per-issue query the
+ * timeline also uses, so comment chips and this list never disagree.
  */
 export function IssueTodosSection({
   wsId,
@@ -42,17 +41,18 @@ export function IssueTodosSection({
   const { t } = useT("todos");
   const p = useWorkspacePaths();
   const { data: todos = EMPTY_TODOS } = useQuery(issueTodosOptions(wsId, issueId));
-  const { assignableMembers, userId, memberName, canComplete } = useTodoContext(wsId);
+  const { data: projects = EMPTY_PROJECTS } = useQuery(projectListOptions(wsId));
+  const { assignableMembers, agents, userId, memberName, agentName, canComplete } = useTodoContext(wsId);
   const create = useCreateTodo();
-  const complete = useCompleteTodo();
-  const reopen = useReopenTodo();
   const [title, setTitle] = useState("");
-  const [assignee, setAssignee] = useState("");
-  const [dueDate, setDueDate] = useState("");
+  const [assignee, setAssignee] = useState<string | null>(null);
+  const [dueDate, setDueDate] = useState<string | null>(null);
+  const [expandedTodoId, setExpandedTodoId] = useState<string | null>(null);
+  const [promoteTodo, setPromoteTodo] = useState<TodoItem | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
-  const today = todayDateOnly();
 
   const openCount = todos.filter((todo) => todo.status === "open").length;
+  const effectiveAssigneeId = assignee ?? userId;
 
   const submit = () => {
     const trimmed = title.trim();
@@ -63,7 +63,7 @@ export function IssueTodosSection({
     create.mutate(
       {
         title: trimmed,
-        assignee_user_id: assignee || userId || undefined,
+        assignee_user_id: effectiveAssigneeId ?? undefined,
         linked_issue_id: issueId,
         source_type: "issue_action",
         ...(dueDate ? { due_date: dueDate } : {}),
@@ -72,7 +72,8 @@ export function IssueTodosSection({
       {
         onSuccess: () => {
           setTitle("");
-          setDueDate("");
+          setDueDate(null);
+          titleRef.current?.focus();
         },
         onError: (error) => {
           toast.error(error instanceof Error && error.message ? error.message : t(($) => $.issue.add_failed));
@@ -104,33 +105,29 @@ export function IssueTodosSection({
       </header>
 
       {todos.length > 0 ? (
-        <ul className="flex flex-col gap-1 border-t border-border/60 px-3 py-2">
-          {todos.map((todo) => {
-            const done = todo.status === "done";
-            return (
-              <li key={todo.id} className="flex items-start gap-2">
-                <TodoCheckbox
-                  todo={todo}
-                  checked={done}
-                  disabled={!canComplete(todo) || complete.isPending || reopen.isPending}
-                  onToggle={() => (done ? reopen.mutate(todo) : complete.mutate(todo))}
-                />
-                <div className="min-w-0 flex-1">
-                  <span className={cn("text-body text-foreground", done && "text-muted-foreground line-through")}>
-                    {todo.title}
-                  </span>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                    <TodoMemberChip userId={todo.assignee_user_id} name={memberName(todo.assignee_user_id)} />
-                    <TodoDueChip todo={todo} today={today} />
-                  </div>
-                </div>
-              </li>
-            );
-          })}
+        <ul className="flex flex-col gap-0.5 border-t border-border/60 px-1.5 py-1.5">
+          {todos.map((todo) => (
+            <TodoRow
+              key={todo.id}
+              todo={todo}
+              wsId={wsId}
+              members={assignableMembers}
+              projects={projects}
+              currentUserId={userId}
+              memberName={memberName}
+              agentName={agentName}
+              canComplete={canComplete(todo)}
+              showAssignee
+              compact
+              expanded={expandedTodoId === todo.id}
+              onExpandChange={(open) => setExpandedTodoId(open ? todo.id : null)}
+              onPromote={setPromoteTodo}
+            />
+          ))}
         </ul>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 bg-muted/20 px-3 py-2">
         <Input
           ref={titleRef}
           value={title}
@@ -143,31 +140,35 @@ export function IssueTodosSection({
           }}
           placeholder={t(($) => $.issue.placeholder)}
           aria-label={t(($) => $.issue.placeholder)}
-          className="h-8 min-w-40 flex-1"
+          className="h-7 min-w-40 flex-1 bg-background text-body"
         />
-        <select
-          aria-label={t(($) => $.quick.assignee)}
-          value={assignee}
-          onChange={(event) => setAssignee(event.target.value)}
-          className="h-8 min-w-0 rounded-input border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-        >
-          <option value="">{memberName(userId ?? "") || t(($) => $.filters.anyone)}</option>
-          {assignableMembers.map((member) => (
-            <option key={member.user_id} value={member.user_id}>{member.name}</option>
-          ))}
-        </select>
-        <Input
-          type="date"
+        <TodoAssigneePicker
+          members={assignableMembers}
+          selectedIds={effectiveAssigneeId ? [effectiveAssigneeId] : []}
+          currentUserId={userId}
+          ariaLabel={t(($) => $.quick.assignee)}
+          onSelectSingle={(next) => setAssignee(next)}
+        />
+        <TodoDatePicker
           value={dueDate}
-          onChange={(event) => setDueDate(event.target.value)}
-          aria-label={t(($) => $.quick.due)}
-          className="h-8 w-auto"
+          onChange={setDueDate}
+          ariaLabel={t(($) => $.quick.due)}
         />
         <Button size="sm" variant="default" onClick={submit} disabled={create.isPending}>
           <Plus aria-hidden className="size-3.5" />
           {t(($) => $.issue.add)}
         </Button>
       </div>
+
+      <PromoteTodoDialog
+        todo={promoteTodo}
+        open={!!promoteTodo}
+        onOpenChange={(open) => { if (!open) setPromoteTodo(null); }}
+        projects={projects}
+        members={assignableMembers}
+        agents={agents}
+        currentUserId={userId}
+      />
     </section>
   );
 }

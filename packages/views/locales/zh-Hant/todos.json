@@ -46,7 +46,12 @@
     "group": "分組",
     "group_none": "不分組",
     "group_assignee": "依負責人",
-    "group_due_date": "依截止日期"
+    "group_due_date": "依截止日期",
+    "title": "篩選",
+    "display": "分組與顯示",
+    "all_members": "全部",
+    "clear": "重設",
+    "search_placeholder": "搜尋..."
   },
   "status": {
     "open": "未完成",
@@ -68,7 +73,16 @@
     "promote": "轉為正式任務",
     "delete": "刪除",
     "load_more": "載入更多",
-    "empty_title": "這裡還沒有待辦"
+    "empty_title": "這裡還沒有待辦",
+    "done_toast": "已完成：{{title}}",
+    "undo": "復原",
+    "add_notes": "新增備註...",
+    "done_editing": "完成",
+    "drag_reorder": "拖曳排序",
+    "more_actions": "更多操作",
+    "completed_section": "已完成",
+    "pinned_notice": "來自連結定位",
+    "dismiss_pinned": "關閉"
   },
   "delete": {
     "title": "刪除這筆待辦？",
@@ -152,5 +166,14 @@
   },
   "list": {
     "total": "共 {{count}} 筆"
+  },
+  "dates": {
+    "today": "今天",
+    "tomorrow": "明天",
+    "next_week": "下週一",
+    "yesterday": "昨天",
+    "overdue_days": "逾期 {{count}} 天",
+    "clear": "清除截止日期",
+    "set_due": "截止日期"
   }
 }

@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { issueRouteRef, useWorkspacePaths } from "@multica/core/paths";
 import { usePromoteTodo } from "@multica/core/todos";
 import type { Agent, MemberWithUser, Project, TodoItem, TodoPriority } from "@multica/core/types";
+import { Bot, User } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import {
@@ -15,9 +16,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@multica/ui/components/ui/dialog";
+import { cn } from "@multica/ui/lib/utils";
+import { ActorAvatar } from "../common/actor-avatar";
+import { matchesPinyin } from "../editor/extensions/pinyin-match";
+import { PickerItem, PropertyPicker } from "../issues/components/pickers/property-picker";
 import { useNavigation } from "../navigation";
 import { useT } from "../i18n";
-import { TodoPrioritySelect } from "./todo-shared";
+import { TODO_PILL_CLASS, TodoPriorityPicker, TodoProjectPicker } from "./todo-pickers";
 
 interface PromoteTodoDialogProps {
   todo: TodoItem | null;
@@ -29,7 +34,6 @@ interface PromoteTodoDialogProps {
   currentUserId: string | null;
 }
 
-const NO_PROJECT = "__none__";
 const SELF = "__self__";
 
 /**
@@ -50,24 +54,72 @@ export function PromoteTodoDialog({
   const p = useWorkspacePaths();
   const { push } = useNavigation();
   const promote = usePromoteTodo();
-  const [projectId, setProjectId] = useState(NO_PROJECT);
+  const [projectId, setProjectId] = useState<string | null>(null);
   const [assignee, setAssignee] = useState(SELF);
+  const [assigneePickerOpen, setAssigneePickerOpen] = useState(false);
+  const [assigneeQuery, setAssigneeQuery] = useState("");
   const [priority, setPriority] = useState<TodoPriority>("none");
   const [markDone, setMarkDone] = useState(true);
 
   useEffect(() => {
     if (!todo) return;
-    setProjectId(todo.project_id ?? NO_PROJECT);
-    if (todo.assignee_user_id && todo.assignee_user_id !== currentUserId && members.some((m) => m.user_id === todo.assignee_user_id && m.role !== "guest")) {
+    setProjectId(todo.project_id ?? null);
+    if (
+      todo.assignee_user_id &&
+      todo.assignee_user_id !== currentUserId &&
+      members.some((m) => m.user_id === todo.assignee_user_id && m.role !== "guest")
+    ) {
       setAssignee(`member:${todo.assignee_user_id}`);
     } else {
       setAssignee(SELF);
     }
     setPriority(todo.priority);
     setMarkDone(true);
+    setAssigneeQuery("");
   }, [currentUserId, members, todo]);
 
+  const humanOptions = useMemo(() => {
+    const q = assigneeQuery.trim().toLowerCase();
+    return members
+      .filter((member) => {
+        if (member.role === "guest") return false;
+        if (!q) return true;
+        return (
+          member.name.toLowerCase().includes(q) ||
+          member.email.toLowerCase().includes(q) ||
+          matchesPinyin(member.name, q)
+        );
+      })
+      .sort((a, b) => {
+        if (a.user_id === currentUserId) return -1;
+        if (b.user_id === currentUserId) return 1;
+        return a.name.localeCompare(b.name);
+      });
+  }, [assigneeQuery, currentUserId, members]);
+
+  const agentOptions = useMemo(() => {
+    const q = assigneeQuery.trim().toLowerCase();
+    return agents.filter((agent) => {
+      if (!q) return true;
+      return agent.name.toLowerCase().includes(q) || matchesPinyin(agent.name, q);
+    });
+  }, [agents, assigneeQuery]);
+
   if (!todo) return null;
+
+  const resolvedAssignee = (() => {
+    if (assignee === SELF) {
+      const self = members.find((member) => member.user_id === currentUserId);
+      return self ? { type: "member" as const, id: self.user_id, name: self.name } : null;
+    }
+    const [type, id] = assignee.split(":", 2);
+    if (type === "agent") {
+      const agent = agents.find((a) => a.id === id);
+      return agent ? { type: "agent" as const, id: agent.id, name: agent.name } : null;
+    }
+    const member = members.find((m) => m.user_id === id);
+    return member ? { type: "member" as const, id: member.user_id, name: member.name } : null;
+  })();
 
   const submit = () => {
     const [assigneeType, assigneeId] = assignee === SELF
@@ -76,7 +128,7 @@ export function PromoteTodoDialog({
     void promote.mutateAsync({
       id: todo.id,
       data: {
-        ...(projectId === NO_PROJECT ? {} : { project_id: projectId }),
+        ...(projectId ? { project_id: projectId } : {}),
         ...(assigneeId ? { assignee_type: assigneeType, assignee_id: assigneeId } : {}),
         priority,
         mark_done: markDone,
@@ -103,49 +155,113 @@ export function PromoteTodoDialog({
         </DialogHeader>
 
         <div className="flex flex-col gap-3">
-          <label className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1">
             <span className="text-caption font-medium text-muted-foreground">{t(($) => $.promote.project)}</span>
-            <select
-              aria-label={t(($) => $.promote.project)}
+            <TodoProjectPicker
+              projects={projects}
               value={projectId}
-              onChange={(event) => setProjectId(event.target.value)}
-              className="h-8 min-w-0 rounded-input border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-            >
-              <option value={NO_PROJECT}>{t(($) => $.edit.no_project)}</option>
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>{project.title}</option>
-              ))}
-            </select>
-          </label>
+              onChange={setProjectId}
+              ariaLabel={t(($) => $.promote.project)}
+              className="h-8 max-w-none justify-start"
+            />
+          </div>
 
-          <label className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1">
             <span className="text-caption font-medium text-muted-foreground">{t(($) => $.promote.assignee)}</span>
-            <select
-              aria-label={t(($) => $.promote.assignee)}
-              value={assignee}
-              onChange={(event) => setAssignee(event.target.value)}
-              className="h-8 min-w-0 rounded-input border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+            <PropertyPicker
+              open={assigneePickerOpen}
+              onOpenChange={(next) => {
+                setAssigneePickerOpen(next);
+                if (!next) setAssigneeQuery("");
+              }}
+              searchable
+              searchPlaceholder={t(($) => $.filters.search_placeholder)}
+              onSearchChange={setAssigneeQuery}
+              width="w-64"
+              triggerRender={
+                <button
+                  type="button"
+                  aria-label={t(($) => $.promote.assignee)}
+                  className={cn(TODO_PILL_CLASS, "h-8 max-w-none justify-start text-foreground")}
+                />
+              }
+              trigger={
+                resolvedAssignee ? (
+                  <>
+                    <ActorAvatar
+                      actorType={resolvedAssignee.type}
+                      actorId={resolvedAssignee.id}
+                      name={resolvedAssignee.name}
+                      size="xs"
+                      profileLink={false}
+                    />
+                    <span className="truncate">{resolvedAssignee.name}</span>
+                  </>
+                ) : (
+                  <>
+                    <User aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{t(($) => $.promote.assignee)}</span>
+                  </>
+                )
+              }
             >
-              <option value={SELF}>{members.find((member) => member.user_id === currentUserId)?.name ?? ""}</option>
-              {members
-                .filter((member) => member.user_id !== currentUserId && member.role !== "guest")
-                .map((member) => (
-                  <option key={member.user_id} value={`member:${member.user_id}`}>{member.name}</option>
-                ))}
-              {agents.map((agent) => (
-                <option key={agent.id} value={`agent:${agent.id}`}>{agent.name}</option>
-              ))}
-            </select>
-          </label>
+              {humanOptions.map((member) => {
+                const optionValue = member.user_id === currentUserId ? SELF : `member:${member.user_id}`;
+                return (
+                  <PickerItem
+                    key={member.user_id}
+                    selected={assignee === optionValue}
+                    onClick={() => {
+                      setAssignee(optionValue);
+                      setAssigneePickerOpen(false);
+                    }}
+                  >
+                    <ActorAvatar
+                      actorType="member"
+                      actorId={member.user_id}
+                      name={member.name}
+                      size="xs"
+                      profileLink={false}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{member.name}</span>
+                  </PickerItem>
+                );
+              })}
+              {agentOptions.map((agent) => {
+                const optionValue = `agent:${agent.id}`;
+                return (
+                  <PickerItem
+                    key={agent.id}
+                    selected={assignee === optionValue}
+                    onClick={() => {
+                      setAssignee(optionValue);
+                      setAssigneePickerOpen(false);
+                    }}
+                  >
+                    <ActorAvatar
+                      actorType="agent"
+                      actorId={agent.id}
+                      name={agent.name}
+                      size="xs"
+                      profileLink={false}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{agent.name}</span>
+                    <Bot aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+                  </PickerItem>
+                );
+              })}
+            </PropertyPicker>
+          </div>
 
-          <label className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1">
             <span className="text-caption font-medium text-muted-foreground">{t(($) => $.promote.priority)}</span>
-            <TodoPrioritySelect
+            <TodoPriorityPicker
               value={priority}
               onChange={setPriority}
               ariaLabel={t(($) => $.promote.priority)}
+              className="h-8 max-w-none justify-start"
             />
-          </label>
+          </div>
 
           <label className="flex items-center gap-2 text-body text-foreground">
             <Checkbox checked={markDone} onCheckedChange={(checked) => setMarkDone(checked === true)} />

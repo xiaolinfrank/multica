@@ -46,7 +46,12 @@
     "group": "Группировка",
     "group_none": "Без группировки",
     "group_assignee": "По исполнителю",
-    "group_due_date": "По сроку"
+    "group_due_date": "По сроку",
+    "title": "Фильтры",
+    "display": "Отображение",
+    "all_members": "Все",
+    "clear": "Сбросить",
+    "search_placeholder": "Поиск..."
   },
   "status": {
     "open": "Открытые",
@@ -68,7 +73,16 @@
     "promote": "Превратить в задачу трекера",
     "delete": "Удалить",
     "load_more": "Загрузить ещё",
-    "empty_title": "Здесь пока нет задач"
+    "empty_title": "Здесь пока нет задач",
+    "done_toast": "Выполнено: {{title}}",
+    "undo": "Отменить",
+    "add_notes": "Добавить заметку...",
+    "done_editing": "Готово",
+    "drag_reorder": "Перетащите для сортировки",
+    "more_actions": "Другие действия",
+    "completed_section": "Выполненные",
+    "pinned_notice": "Открыто по ссылке",
+    "dismiss_pinned": "Закрыть"
   },
   "delete": {
     "title": "Удалить эту задачу?",
@@ -152,5 +166,14 @@
   },
   "list": {
     "total": "Всего: {{count}}"
+  },
+  "dates": {
+    "today": "Сегодня",
+    "tomorrow": "Завтра",
+    "next_week": "В следующий понедельник",
+    "yesterday": "Вчера",
+    "overdue_days": "Просрочено на {{count}} дн.",
+    "clear": "Без срока",
+    "set_due": "Срок"
   }
 }

@@ -46,7 +46,12 @@
     "group": "그룹화",
     "group_none": "그룹화 안 함",
     "group_assignee": "담당자별",
-    "group_due_date": "마감일별"
+    "group_due_date": "마감일별",
+    "title": "필터",
+    "display": "표시 및 그룹",
+    "all_members": "전체",
+    "clear": "초기화",
+    "search_placeholder": "검색..."
   },
   "status": {
     "open": "미완료",
@@ -68,7 +73,16 @@
     "promote": "정식 태스크로 전환",
     "delete": "삭제",
     "load_more": "더 불러오기",
-    "empty_title": "아직 할 일이 없습니다"
+    "empty_title": "아직 할 일이 없습니다",
+    "done_toast": "완료됨: {{title}}",
+    "undo": "실행 취소",
+    "add_notes": "메모 추가...",
+    "done_editing": "완료",
+    "drag_reorder": "드래그하여 순서 변경",
+    "more_actions": "더 보기",
+    "completed_section": "완료됨",
+    "pinned_notice": "링크에서 열림",
+    "dismiss_pinned": "닫기"
   },
   "delete": {
     "title": "이 할 일을 삭제할까요?",
@@ -152,5 +166,14 @@
   },
   "list": {
     "total": "총 {{count}}개"
+  },
+  "dates": {
+    "today": "오늘",
+    "tomorrow": "내일",
+    "next_week": "다음 주 월요일",
+    "yesterday": "어제",
+    "overdue_days": "{{count}}일 지남",
+    "clear": "마감일 지우기",
+    "set_due": "마감일"
   }
 }

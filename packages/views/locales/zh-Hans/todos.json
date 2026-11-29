@@ -46,7 +46,12 @@
     "group": "分组",
     "group_none": "不分组",
     "group_assignee": "按负责人",
-    "group_due_date": "按截止日期"
+    "group_due_date": "按截止日期",
+    "title": "筛选",
+    "display": "分组与显示",
+    "all_members": "全部",
+    "clear": "重置",
+    "search_placeholder": "搜索..."
   },
   "status": {
     "open": "未完成",
@@ -68,7 +73,16 @@
     "promote": "转为正式任务",
     "delete": "删除",
     "load_more": "加载更多",
-    "empty_title": "这里还没有待办"
+    "empty_title": "这里还没有待办",
+    "done_toast": "已完成：{{title}}",
+    "undo": "撤销",
+    "add_notes": "添加备注...",
+    "done_editing": "完成",
+    "drag_reorder": "拖拽排序",
+    "more_actions": "更多操作",
+    "completed_section": "已完成",
+    "pinned_notice": "来自链接定位",
+    "dismiss_pinned": "关闭"
   },
   "delete": {
     "title": "删除这条待办？",
@@ -152,5 +166,14 @@
   },
   "list": {
     "total": "共 {{count}} 条"
+  },
+  "dates": {
+    "today": "今天",
+    "tomorrow": "明天",
+    "next_week": "下周一",
+    "yesterday": "昨天",
+    "overdue_days": "逾期 {{count}} 天",
+    "clear": "清除截止日期",
+    "set_due": "截止日期"
   }
 }

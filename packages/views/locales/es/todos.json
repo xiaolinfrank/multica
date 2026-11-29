@@ -46,7 +46,12 @@
     "group": "Agrupar por",
     "group_none": "Sin agrupar",
     "group_assignee": "Responsable",
-    "group_due_date": "Fecha límite"
+    "group_due_date": "Fecha límite",
+    "title": "Filtros",
+    "display": "Vista y agrupación",
+    "all_members": "Todos",
+    "clear": "Restablecer",
+    "search_placeholder": "Buscar..."
   },
   "status": {
     "open": "Abiertos",
@@ -68,7 +73,16 @@
     "promote": "Convertir en tarea",
     "delete": "Eliminar",
     "load_more": "Cargar más",
-    "empty_title": "Aquí no hay pendientes"
+    "empty_title": "Aquí no hay pendientes",
+    "done_toast": "Completado: {{title}}",
+    "undo": "Deshacer",
+    "add_notes": "Añadir notas...",
+    "done_editing": "Listo",
+    "drag_reorder": "Arrastrar para reordenar",
+    "more_actions": "Más acciones",
+    "completed_section": "Completados",
+    "pinned_notice": "Abierto desde enlace",
+    "dismiss_pinned": "Cerrar"
   },
   "delete": {
     "title": "¿Eliminar este pendiente?",
@@ -152,5 +166,14 @@
   },
   "list": {
     "total": "{{count}} en total"
+  },
+  "dates": {
+    "today": "Hoy",
+    "tomorrow": "Mañana",
+    "next_week": "Próximo lunes",
+    "yesterday": "Ayer",
+    "overdue_days": "{{count}} d de retraso",
+    "clear": "Sin fecha límite",
+    "set_due": "Fecha límite"
   }
 }

@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { useTodoViewStore } from "@multica/core/todos";
 import type { TodoItem } from "@multica/core/types";
 import { renderWithI18n } from "../test/i18n";
@@ -138,6 +139,9 @@ beforeEach(() => {
     counts: SUMMARY,
   });
   apiMock.createTodo.mockResolvedValue(todo({ id: "todo-2", title: "Follow up with CRO" }));
+  apiMock.updateTodo.mockImplementation(async (id: string, patch: Record<string, unknown>) =>
+    todo({ id, ...patch, revision: 2 } as Partial<TodoItem>),
+  );
   apiMock.completeTodo.mockResolvedValue(todo({ status: "done" }));
   apiMock.reopenTodo.mockResolvedValue(todo());
   apiMock.listProjects.mockResolvedValue({ projects: [] });
@@ -245,7 +249,6 @@ describe("TodosPage", () => {
     renderPage();
     const bar = screen.getByTestId("todo-quick-create");
     const title = within(bar).getByLabelText("Add a todo... Type @ to reference an issue or assign people") as HTMLInputElement;
-    // Wait for member directory so the @ popover lists Me + Colleague.
     await waitFor(() => expect(apiMock.listMembers).toHaveBeenCalled());
 
     // 1. Type `@` and pick self (Me)
@@ -296,40 +299,110 @@ describe("TodosPage", () => {
     );
   });
 
-  it("toggles completion from a row checkbox", async () => {
+  it("toggles completion from a row checkbox and offers an Undo toast action", async () => {
+    const toastSpy = vi.spyOn(toast, "success");
     renderPage();
     await screen.findByText("Confirm CRO quote ceiling");
     fireEvent.click(screen.getByRole("checkbox", { name: "Mark done" }));
     await waitFor(() => expect(apiMock.completeTodo).toHaveBeenCalledWith("todo-1"));
+    await waitFor(() => expect(toastSpy).toHaveBeenCalled());
+
+    const lastCall = toastSpy.mock.calls.at(-1);
+    const options = lastCall?.[1] as { action?: { label: string; onClick: () => void } } | undefined;
+    expect(options?.action?.label).toBe("Undo");
+    options?.action?.onClick();
+    await waitFor(() => expect(apiMock.reopenTodo).toHaveBeenCalledWith("todo-1"));
+    toastSpy.mockRestore();
+  });
+
+  it("edits a todo inline on the row without opening a modal dialog", async () => {
+    renderPage();
+    const rowTitle = await screen.findByText("Confirm CRO quote ceiling");
+
+    // Click row to expand inline editor; no modal dialog exists.
+    fireEvent.click(rowTitle);
+    const inlineEditor = await screen.findByTestId("todo-inline-editor");
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    const titleInput = screen.getByLabelText("Title");
+    const notesInput = within(inlineEditor).getByLabelText("Notes");
+    fireEvent.change(titleInput, { target: { value: "Confirm updated CRO quote" } });
+    fireEvent.change(notesInput, { target: { value: "Check phase 2 unit price" } });
+
+    fireEvent.click(within(inlineEditor).getByRole("button", { name: "Done" }));
+
+    await waitFor(() =>
+      expect(apiMock.updateTodo).toHaveBeenCalledWith(
+        "todo-1",
+        expect.objectContaining({
+          title: "Confirm updated CRO quote",
+          notes: "Check phase 2 unit price",
+          expected_revision: 1,
+        }),
+      ),
+    );
+  });
+
+  it("reverts unsaved inline edits when pressing Escape", async () => {
+    renderPage();
+    const rowTitle = await screen.findByText("Confirm CRO quote ceiling");
+
+    fireEvent.click(rowTitle);
+    const titleInput = await screen.findByLabelText("Title");
+    fireEvent.change(titleInput, { target: { value: "Should be discarded" } });
+    fireEvent.keyDown(titleInput, { key: "Escape" });
+
+    await waitFor(() => expect(screen.queryByTestId("todo-inline-editor")).toBeNull());
+    expect(apiMock.updateTodo).not.toHaveBeenCalled();
   });
 
   it("disables the private toggle once the todo is assigned to someone else", async () => {
     renderPage();
     const bar = screen.getByTestId("todo-quick-create");
-    const assignee = within(bar).getByLabelText("Assignee") as HTMLSelectElement;
-    // The picker is populated from the member directory; the toggle only has a
-    // choice to make once that directory is there.
-    await waitFor(() => expect(assignee.options.length).toBe(2));
+    await waitFor(() => expect(apiMock.listMembers).toHaveBeenCalled());
+
     const privacy = within(bar).getByRole("button", { name: "Only me" });
     expect(privacy.hasAttribute("disabled")).toBe(false);
     expect(privacy.getAttribute("aria-pressed")).toBe("false");
 
-    fireEvent.change(assignee, { target: { value: COLLEAGUE } });
+    // Open the sleek assignee popover and pick Colleague.
+    fireEvent.click(within(bar).getByRole("button", { name: "Assignee" }));
+    const colleagueItem = await screen.findByText("Colleague");
+    fireEvent.click(colleagueItem);
 
     const locked = within(bar).getByRole("button", { name: "Only your own todos can be private" });
     expect(locked.hasAttribute("disabled")).toBe(true);
   });
 
-  it("filters the list by creator type", async () => {
+  it("filters the list by creator type via the header Filter popover", async () => {
     renderPage();
     await screen.findByText("Confirm CRO quote ceiling");
-    fireEvent.change(screen.getByLabelText("Created by"), { target: { value: "agent" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    const agentsFilter = await screen.findByRole("button", { name: "Agents" });
+    fireEvent.click(agentsFilter);
+
     await waitFor(() =>
       expect(apiMock.listTodos).toHaveBeenCalledWith(expect.objectContaining({ creator_type: "agent" })),
     );
   });
 
-  it("fetches and opens a deep-linked ?todo= outside the current list, and does not reopen on close", async () => {
+  it("provides 1-click teammate avatar filter pills on the All todos tab", async () => {
+    renderPage();
+    await waitFor(() => expect(apiMock.listMembers).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("tab", { name: /All todos/ }));
+    const strip = await screen.findByTestId("todo-member-pills");
+    fireEvent.click(within(strip).getByRole("button", { name: "Colleague" }));
+
+    await waitFor(() =>
+      expect(apiMock.listTodos).toHaveBeenCalledWith(
+        expect.objectContaining({ view: "all", assignee_user_id: COLLEAGUE }),
+      ),
+    );
+  });
+
+  it("fetches and expands a deep-linked ?todo= inline in a spotlight card without a modal dialog", async () => {
     const deep = todo({
       id: "todo-completed-99",
       title: "Completed colleague ask",
@@ -343,14 +416,27 @@ describe("TodosPage", () => {
     renderPage(new URLSearchParams("todo=todo-completed-99"));
 
     await waitFor(() => expect(apiMock.getTodo).toHaveBeenCalledWith("todo-completed-99"));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByDisplayValue("Completed colleague ask")).toBeDefined();
+    const spotlight = await screen.findByTestId("todo-pinned-spotlight");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(within(spotlight).getByDisplayValue("Completed colleague ask")).toBeDefined();
+
     // Created by someone else: even though assigned to viewer, privacy toggle must stay locked.
-    const privacy = within(dialog).getByRole("button", { name: "Only your own todos can be private" });
+    const privacy = within(spotlight).getByRole("button", { name: "Only your own todos can be private" });
     expect(privacy.hasAttribute("disabled")).toBe(true);
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(within(spotlight).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByTestId("todo-pinned-spotlight")).toBeNull());
     expect(nav.replace).toHaveBeenCalledWith("/acme/todos");
+  });
+
+  it("lazily fetches completed todos when expanding the Completed drawer", async () => {
+    renderPage();
+    await screen.findByText("Confirm CRO quote ceiling");
+    expect(apiMock.listTodos).not.toHaveBeenCalledWith(expect.objectContaining({ status: "done" }));
+
+    fireEvent.click(screen.getByTestId("todo-completed-toggle"));
+    await waitFor(() =>
+      expect(apiMock.listTodos).toHaveBeenCalledWith(expect.objectContaining({ status: "done" })),
+    );
   });
 });
