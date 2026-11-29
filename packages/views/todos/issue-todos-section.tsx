@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useWorkspacePaths } from "@multica/core/paths";
@@ -49,13 +49,17 @@ export function IssueTodosSection({
   const [title, setTitle] = useState("");
   const [assignee, setAssignee] = useState("");
   const [dueDate, setDueDate] = useState("");
+  const titleRef = useRef<HTMLInputElement>(null);
   const today = todayDateOnly();
 
   const openCount = todos.filter((todo) => todo.status === "open").length;
 
   const submit = () => {
     const trimmed = title.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      titleRef.current?.focus();
+      return;
+    }
     create.mutate(
       {
         title: trimmed,
@@ -128,6 +132,7 @@ export function IssueTodosSection({
 
       <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 px-3 py-2">
         <Input
+          ref={titleRef}
           value={title}
           onChange={(event) => setTitle(event.target.value)}
           onKeyDown={(event) => {
@@ -158,7 +163,7 @@ export function IssueTodosSection({
           aria-label={t(($) => $.quick.due)}
           className="h-8 w-auto"
         />
-        <Button size="sm" variant="outline" onClick={submit} disabled={!title.trim() || create.isPending}>
+        <Button size="sm" variant="default" onClick={submit} disabled={create.isPending}>
           <Plus aria-hidden className="size-3.5" />
           {t(($) => $.issue.add)}
         </Button>

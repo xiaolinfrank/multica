@@ -9,7 +9,7 @@
     "all": "團隊全部"
   },
   "quick": {
-    "placeholder": "新增待辦，按 Enter 立即建立",
+    "placeholder": "新增待辦... 輸入 @ 引用任務或指派給成員",
     "assignee": "負責人",
     "due": "截止日期",
     "priority": "優先順序",
@@ -21,7 +21,16 @@
     "private_locked": "只有自己的待辦可以設為私密",
     "add": "新增待辦",
     "added": "已新增待辦",
-    "failed": "待辦新增失敗"
+    "failed": "待辦新增失敗",
+    "mention_button": "引用任務或指派成員 (@)",
+    "mention_people": "成員",
+    "mention_issues": "任務",
+    "mention_you": "我",
+    "mention_empty": "沒有符合的成員或任務",
+    "remove_assignee": "移除 {{name}}",
+    "remove_issue": "移除關聯任務",
+    "add_assignee": "新增負責人",
+    "added_multiple": "已為 {{count}} 位成員建立待辦"
   },
   "filters": {
     "search": "搜尋待辦",
@@ -103,7 +112,9 @@
     "save": "儲存",
     "cancel": "取消",
     "saved": "待辦已更新",
-    "failed": "待辦更新失敗"
+    "failed": "待辦更新失敗",
+    "link_issue": "關聯任務",
+    "link_issue_placeholder": "搜尋任務編號或標題"
   },
   "promote": {
     "title": "轉為正式任務",

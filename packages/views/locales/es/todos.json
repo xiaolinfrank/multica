@@ -9,7 +9,7 @@
     "all": "Todo el equipo"
   },
   "quick": {
-    "placeholder": "Añade un pendiente y pulsa Intro",
+    "placeholder": "Añade un pendiente... Escribe @ para citar una tarea o asignar personas",
     "assignee": "Responsable",
     "due": "Fecha límite",
     "priority": "Prioridad",
@@ -21,7 +21,16 @@
     "private_locked": "Solo tus propios pendientes pueden ser privados",
     "add": "Añadir pendiente",
     "added": "Pendiente añadido",
-    "failed": "No se pudo añadir el pendiente"
+    "failed": "No se pudo añadir el pendiente",
+    "mention_button": "Citar tarea o asignar persona (@)",
+    "mention_people": "Personas",
+    "mention_issues": "Tareas",
+    "mention_you": "Tú",
+    "mention_empty": "No hay personas ni tareas coincidentes",
+    "remove_assignee": "Quitar a {{name}}",
+    "remove_issue": "Quitar tarea vinculada",
+    "add_assignee": "Añadir responsable",
+    "added_multiple": "Se añadieron {{count}} pendientes"
   },
   "filters": {
     "search": "Buscar pendientes",
@@ -103,7 +112,9 @@
     "save": "Guardar",
     "cancel": "Cancelar",
     "saved": "Pendiente actualizado",
-    "failed": "No se pudo actualizar el pendiente"
+    "failed": "No se pudo actualizar el pendiente",
+    "link_issue": "Vincular tarea",
+    "link_issue_placeholder": "Buscar tarea por ID o título"
   },
   "promote": {
     "title": "Convertir en tarea",

@@ -1,0 +1,368 @@
+"use client";
+
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@multica/core/api";
+import type { Issue, MemberWithUser } from "@multica/core/types";
+import { isImeComposing } from "@multica/core/utils";
+import { Check, CircleDot } from "@multica/ui/icons";
+import { cn } from "@multica/ui/lib/utils";
+import { ActorAvatar } from "../common/actor-avatar";
+import { matchesPinyin } from "../editor/extensions/pinyin-match";
+import { useT } from "../i18n";
+
+export interface TodoMentionToken {
+  /** Index of the `@` character. */
+  start: number;
+  /** Caret offset at the end of the token. */
+  end: number;
+  /** Query text after `@`. */
+  query: string;
+}
+
+export interface LinkedIssueRef {
+  id: string;
+  identifier: string;
+  title: string;
+}
+
+export type TodoMentionOption =
+  | { kind: "member"; id: string; member: MemberWithUser }
+  | { kind: "issue"; id: string; issue: LinkedIssueRef };
+
+const TRIGGER_BOUNDARY = /[\s,，。：:;；(（[【、/]/;
+
+/**
+ * Locate an active `@query` mention immediately before the caret. Rejects
+ * email-like patterns (e.g. `dev@localhost`) by requiring start-of-input or a
+ * whitespace/punctuation boundary before `@`.
+ */
+export function findActiveMentionToken(text: string, caret: number): TodoMentionToken | null {
+  const safeCaret = Math.max(0, Math.min(caret, text.length));
+  const before = text.slice(0, safeCaret);
+  const at = before.lastIndexOf("@");
+  if (at < 0) return null;
+  if (at > 0 && !TRIGGER_BOUNDARY.test(before[at - 1] ?? "")) return null;
+  const query = before.slice(at + 1);
+  if (/[\s@]/.test(query)) return null;
+  return { start: at, end: safeCaret, query };
+}
+
+/**
+ * Remove a resolved `@query` token from the input text, collapsing duplicate
+ * surrounding spaces while keeping the caret right where the user was typing.
+ */
+export function stripMentionToken(
+  text: string,
+  token: TodoMentionToken,
+): { nextText: string; nextCaret: number } {
+  const before = text.slice(0, token.start);
+  const after = text.slice(token.end);
+  if (before === "") {
+    const trimmedAfter = after.replace(/^\s+/, "");
+    return { nextText: trimmedAfter, nextCaret: 0 };
+  }
+  if (/\s$/.test(before) && /^\s/.test(after)) {
+    const trimmedAfter = after.replace(/^\s+/, "");
+    return { nextText: before + trimmedAfter, nextCaret: before.length };
+  }
+  return { nextText: before + after, nextCaret: before.length };
+}
+
+function memberMatchesQuery(member: MemberWithUser, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  if (member.name.toLowerCase().includes(q)) return true;
+  if (member.email.toLowerCase().includes(q)) return true;
+  return matchesPinyin(member.name, q);
+}
+
+const EMPTY_ISSUES: Issue[] = [];
+
+/**
+ * Shared state and keyboard handling for the Todo `@` mention menu (human
+ * members including the viewer + workspace issues). Issue queries only run
+ * while the menu is open so resting inputs issue zero extra network calls.
+ */
+export function useTodoMentionMenu({
+  wsId,
+  text,
+  caret,
+  members,
+  currentUserId,
+  enabled,
+}: {
+  wsId: string;
+  text: string;
+  caret: number;
+  members: MemberWithUser[];
+  currentUserId: string | null;
+  enabled: boolean;
+}) {
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const token = useMemo(
+    () => (enabled ? findActiveMentionToken(text, caret) : null),
+    [caret, enabled, text],
+  );
+  const open = token !== null && dismissedAt !== token.start;
+
+  useEffect(() => {
+    if (!token || token.start !== dismissedAt) {
+      setDismissedAt(null);
+    }
+  }, [dismissedAt, token]);
+
+  const rawQuery = token?.query ?? "";
+  const [debouncedQuery, setDebouncedQuery] = useState(rawQuery);
+  useEffect(() => {
+    if (!open) return;
+    if (rawQuery === "") {
+      setDebouncedQuery("");
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedQuery(rawQuery), 120);
+    return () => clearTimeout(timer);
+  }, [open, rawQuery]);
+
+  const { data: issueResults = EMPTY_ISSUES, isFetching: issuesLoading } = useQuery({
+    queryKey: ["todos", "mention-issues", wsId, debouncedQuery],
+    queryFn: async ({ signal }) => {
+      const q = debouncedQuery.trim();
+      if (!q) {
+        const res = await api.listIssues({ limit: 6 });
+        return res.issues;
+      }
+      const res = await api.searchIssues({ q, limit: 6, include_closed: true, signal });
+      return res.issues;
+    },
+    enabled: open && !!wsId,
+    staleTime: 15_000,
+  });
+
+  const memberOptions = useMemo<TodoMentionOption[]>(() => {
+    if (!open) return [];
+    const matched = members
+      .filter((member) => member.role !== "guest" && memberMatchesQuery(member, rawQuery))
+      .sort((a, b) => {
+        // Put the viewer first among peers so self-mentioning is always one keystroke away.
+        if (a.user_id === currentUserId) return -1;
+        if (b.user_id === currentUserId) return 1;
+        return a.name.localeCompare(b.name);
+      });
+    return matched.slice(0, 8).map((member) => ({
+      kind: "member",
+      id: `member:${member.user_id}`,
+      member,
+    }));
+  }, [currentUserId, members, open, rawQuery]);
+
+  const issueOptions = useMemo<TodoMentionOption[]>(() => {
+    if (!open) return [];
+    return issueResults.slice(0, 6).map((issue) => ({
+      kind: "issue",
+      id: `issue:${issue.id}`,
+      issue: { id: issue.id, identifier: issue.identifier, title: issue.title },
+    }));
+  }, [issueResults, open]);
+
+  const options = useMemo<TodoMentionOption[]>(
+    () => [...memberOptions, ...issueOptions],
+    [issueOptions, memberOptions],
+  );
+
+  const [activeIndex, setActiveIndex] = useState(0);
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [rawQuery, open]);
+
+  const clampedIndex = options.length > 0 ? Math.min(activeIndex, options.length - 1) : 0;
+
+  const dismiss = () => {
+    if (token) setDismissedAt(token.start);
+  };
+
+  const handleKeyDown = (
+    event: KeyboardEvent<HTMLInputElement>,
+    onSelect: (option: TodoMentionOption, activeToken: TodoMentionToken) => void,
+  ): boolean => {
+    if (!open || !token || isImeComposing(event.nativeEvent)) return false;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      dismiss();
+      return true;
+    }
+    if (options.length === 0) return false;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % options.length);
+      return true;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + options.length) % options.length);
+      return true;
+    }
+    if (event.key === "Enter" || event.key === "Tab") {
+      const picked = options[clampedIndex];
+      if (!picked) return false;
+      event.preventDefault();
+      onSelect(picked, token);
+      return true;
+    }
+    return false;
+  };
+
+  return {
+    open,
+    token,
+    memberOptions,
+    issueOptions,
+    options,
+    activeIndex: clampedIndex,
+    setActiveIndex,
+    issuesLoading,
+    dismiss,
+    handleKeyDown,
+  };
+}
+
+/**
+ * Floating `@` suggestion list anchored below the Todo input. Lists human
+ * members (including the viewer) and workspace issues so a user can assign
+ * teammates or link an issue without leaving the keyboard.
+ */
+export function TodoMentionPopover({
+  open,
+  memberOptions,
+  issueOptions,
+  options,
+  activeIndex,
+  onHoverIndex,
+  selectedAssigneeIds,
+  selectedIssueId,
+  currentUserId,
+  issuesLoading,
+  onSelect,
+}: {
+  open: boolean;
+  memberOptions: TodoMentionOption[];
+  issueOptions: TodoMentionOption[];
+  options: TodoMentionOption[];
+  activeIndex: number;
+  onHoverIndex: (index: number) => void;
+  selectedAssigneeIds: readonly string[];
+  selectedIssueId: string | null;
+  currentUserId: string | null;
+  issuesLoading: boolean;
+  onSelect: (option: TodoMentionOption) => void;
+}) {
+  const { t } = useT("todos");
+  if (!open) return null;
+
+  const selectedAssignees = new Set(selectedAssigneeIds);
+  const indexOfOption = (id: string) => options.findIndex((item) => item.id === id);
+
+  return (
+    <div
+      role="listbox"
+      data-testid="todo-mention-popover"
+      aria-label={t(($) => $.quick.mention_button)}
+      className="absolute left-3 right-3 top-full z-40 mt-1 max-h-72 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md"
+    >
+      {memberOptions.length > 0 ? (
+        <div>
+          <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
+            {t(($) => $.quick.mention_people)}
+          </div>
+          {memberOptions.map((option) => {
+            if (option.kind !== "member") return null;
+            const idx = indexOfOption(option.id);
+            const active = idx === activeIndex;
+            const selected = selectedAssignees.has(option.member.user_id);
+            const isSelf = option.member.user_id === currentUserId;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                role="option"
+                aria-selected={active}
+                data-mention-option={option.id}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  onSelect(option);
+                }}
+                onMouseEnter={() => onHoverIndex(idx)}
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body transition-colors",
+                  active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
+                )}
+              >
+                <ActorAvatar
+                  actorType="member"
+                  actorId={option.member.user_id}
+                  name={option.member.name}
+                  size="xs"
+                />
+                <span className="min-w-0 truncate">{option.member.name}</span>
+                {isSelf ? (
+                  <span className="shrink-0 rounded-sm bg-muted px-1 py-0.25 text-micro text-muted-foreground">
+                    {t(($) => $.quick.mention_you)}
+                  </span>
+                ) : null}
+                <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">
+                  {option.member.email}
+                </span>
+                {selected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {issueOptions.length > 0 ? (
+        <div className={cn(memberOptions.length > 0 && "mt-1 border-t border-border/60 pt-1")}>
+          <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
+            {t(($) => $.quick.mention_issues)}
+          </div>
+          {issueOptions.map((option) => {
+            if (option.kind !== "issue") return null;
+            const idx = indexOfOption(option.id);
+            const active = idx === activeIndex;
+            const selected = option.issue.id === selectedIssueId;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                role="option"
+                aria-selected={active}
+                data-mention-option={option.id}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  onSelect(option);
+                }}
+                onMouseEnter={() => onHoverIndex(idx)}
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body transition-colors",
+                  active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
+                )}
+              >
+                <CircleDot aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="shrink-0 font-mono text-caption text-muted-foreground">
+                  {option.issue.identifier}
+                </span>
+                <span className="min-w-0 flex-1 truncate">{option.issue.title}</span>
+                {selected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {options.length === 0 ? (
+        <div className="px-2 py-3 text-center text-caption text-muted-foreground">
+          {issuesLoading ? "..." : t(($) => $.quick.mention_empty)}
+        </div>
+      ) : null}
+    </div>
+  );
+}

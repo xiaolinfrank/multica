@@ -9,7 +9,7 @@
     "all": "All todos"
   },
   "quick": {
-    "placeholder": "Add a todo and press Enter",
+    "placeholder": "Add a todo... Type @ to reference an issue or assign people",
     "assignee": "Assignee",
     "due": "Due date",
     "priority": "Priority",
@@ -21,7 +21,16 @@
     "private_locked": "Only your own todos can be private",
     "add": "Add todo",
     "added": "Todo added",
-    "failed": "Couldn't add the todo"
+    "failed": "Couldn't add the todo",
+    "mention_button": "Reference issue or assign member (@)",
+    "mention_people": "People",
+    "mention_issues": "Issues",
+    "mention_you": "You",
+    "mention_empty": "No matching people or issues",
+    "remove_assignee": "Remove {{name}}",
+    "remove_issue": "Remove linked issue",
+    "add_assignee": "Add assignee",
+    "added_multiple": "Added {{count}} todos"
   },
   "filters": {
     "search": "Search todos",
@@ -103,7 +112,9 @@
     "save": "Save",
     "cancel": "Cancel",
     "saved": "Todo updated",
-    "failed": "Couldn't update the todo"
+    "failed": "Couldn't update the todo",
+    "link_issue": "Link issue",
+    "link_issue_placeholder": "Search issue by ID or title"
   },
   "promote": {
     "title": "Turn into an issue",

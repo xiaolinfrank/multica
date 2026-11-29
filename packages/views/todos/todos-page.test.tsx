@@ -68,6 +68,8 @@ const apiMock = vi.hoisted(() => ({
   listProjects: vi.fn(),
   listMembers: vi.fn(),
   listAgents: vi.fn(),
+  listIssues: vi.fn(),
+  searchIssues: vi.fn(),
 }));
 
 vi.mock("@multica/core/api", async (importOriginal) => ({
@@ -162,6 +164,38 @@ beforeEach(() => {
     },
   ]);
   apiMock.listAgents.mockResolvedValue([]);
+  apiMock.listIssues.mockResolvedValue({
+    issues: [
+      {
+        id: "issue-1",
+        workspace_id: "ws-1",
+        number: 1,
+        identifier: "DEV-1",
+        title: "Prepare protocol review",
+        status: "todo",
+        priority: "medium",
+        created_at: "2026-11-29T08:00:00Z",
+        updated_at: "2026-11-29T08:00:00Z",
+      },
+    ],
+    total: 1,
+  });
+  apiMock.searchIssues.mockResolvedValue({
+    issues: [
+      {
+        id: "issue-1",
+        workspace_id: "ws-1",
+        number: 1,
+        identifier: "DEV-1",
+        title: "Prepare protocol review",
+        status: "todo",
+        priority: "medium",
+        created_at: "2026-11-29T08:00:00Z",
+        updated_at: "2026-11-29T08:00:00Z",
+      },
+    ],
+    total: 1,
+  });
 });
 
 describe("TodosPage", () => {
@@ -181,10 +215,22 @@ describe("TodosPage", () => {
     ]);
   });
 
+  it("keeps the Add todo button enabled when empty and focuses the title input on click", () => {
+    renderPage();
+    const bar = screen.getByTestId("todo-quick-create");
+    const addButton = within(bar).getByRole("button", { name: "Add todo" });
+    const titleInput = within(bar).getByLabelText("Add a todo... Type @ to reference an issue or assign people");
+    expect(addButton.hasAttribute("disabled")).toBe(false);
+
+    fireEvent.click(addButton);
+    expect(document.activeElement).toBe(titleInput);
+    expect(apiMock.createTodo).not.toHaveBeenCalled();
+  });
+
   it("creates a todo from the quick-create bar on Enter", async () => {
     renderPage();
     const bar = screen.getByTestId("todo-quick-create");
-    const title = within(bar).getByPlaceholderText("Add a todo and press Enter");
+    const title = within(bar).getByLabelText("Add a todo... Type @ to reference an issue or assign people");
     fireEvent.change(title, { target: { value: "Follow up with CRO" } });
     fireEvent.keyDown(title, { key: "Enter" });
 
@@ -192,6 +238,61 @@ describe("TodosPage", () => {
       expect(apiMock.createTodo).toHaveBeenCalledWith(
         expect.objectContaining({ title: "Follow up with CRO", assignee_user_id: ME }),
       ),
+    );
+  });
+
+  it("supports @ referencing an issue and assigning multiple human members including self", async () => {
+    renderPage();
+    const bar = screen.getByTestId("todo-quick-create");
+    const title = within(bar).getByLabelText("Add a todo... Type @ to reference an issue or assign people") as HTMLInputElement;
+    // Wait for member directory so the @ popover lists Me + Colleague.
+    await waitFor(() => expect(apiMock.listMembers).toHaveBeenCalled());
+
+    // 1. Type `@` and pick self (Me)
+    fireEvent.change(title, { target: { value: "@", selectionStart: 1 } });
+    const popover1 = await screen.findByTestId("todo-mention-popover");
+    const meOption = popover1.querySelector(`[data-mention-option="member:${ME}"]`);
+    expect(meOption).not.toBeNull();
+    fireEvent.mouseDown(meOption!);
+
+    // 2. Type `@` and pick Colleague
+    fireEvent.change(title, { target: { value: "@", selectionStart: 1 } });
+    const popover2 = await screen.findByTestId("todo-mention-popover");
+    const colleagueOption = popover2.querySelector(`[data-mention-option="member:${COLLEAGUE}"]`);
+    expect(colleagueOption).not.toBeNull();
+    fireEvent.mouseDown(colleagueOption!);
+
+    // Multi-assignee locks the private toggle.
+    expect(within(bar).getByRole("button", { name: "Only your own todos can be private" }).hasAttribute("disabled")).toBe(true);
+
+    // 3. Type `@` and link issue DEV-1
+    fireEvent.change(title, { target: { value: "@", selectionStart: 1 } });
+    const popover3 = await screen.findByTestId("todo-mention-popover");
+    await waitFor(() => expect(popover3.querySelector('[data-mention-option="issue:issue-1"]')).not.toBeNull());
+    fireEvent.mouseDown(popover3.querySelector('[data-mention-option="issue:issue-1"]')!);
+
+    expect(bar.querySelector('[data-linked-issue-chip="issue-1"]')).not.toBeNull();
+
+    // 4. Enter title and submit -> creates 2 todos (Me and Colleague) both linked to issue-1
+    fireEvent.change(title, { target: { value: "Review protocol numbers", selectionStart: 23 } });
+    fireEvent.click(within(bar).getByRole("button", { name: "Add todo" }));
+
+    await waitFor(() => expect(apiMock.createTodo).toHaveBeenCalledTimes(2));
+    expect(apiMock.createTodo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Review protocol numbers",
+        assignee_user_id: ME,
+        linked_issue_id: "issue-1",
+        visibility: "workspace",
+      }),
+    );
+    expect(apiMock.createTodo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Review protocol numbers",
+        assignee_user_id: COLLEAGUE,
+        linked_issue_id: "issue-1",
+        visibility: "workspace",
+      }),
     );
   });
 

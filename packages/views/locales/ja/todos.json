@@ -9,7 +9,7 @@
     "all": "チーム全体"
   },
   "quick": {
-    "placeholder": "ToDo を追加して Enter",
+    "placeholder": "ToDo を追加... @ でタスク参照またはメンバー割り当て",
     "assignee": "担当者",
     "due": "期限",
     "priority": "優先度",
@@ -21,7 +21,16 @@
     "private_locked": "自分の担当の ToDo だけ非公開にできます",
     "add": "ToDo を追加",
     "added": "ToDo を追加しました",
-    "failed": "ToDo を追加できませんでした"
+    "failed": "ToDo を追加できませんでした",
+    "mention_button": "タスク参照またはメンバー割り当て (@)",
+    "mention_people": "メンバー",
+    "mention_issues": "タスク",
+    "mention_you": "自分",
+    "mention_empty": "一致するメンバーやタスクがありません",
+    "remove_assignee": "{{name}} を外す",
+    "remove_issue": "関連タスクを解除",
+    "add_assignee": "担当者を追加",
+    "added_multiple": "{{count}} 件の ToDo を追加しました"
   },
   "filters": {
     "search": "ToDo を検索",
@@ -103,7 +112,9 @@
     "save": "保存",
     "cancel": "キャンセル",
     "saved": "ToDo を更新しました",
-    "failed": "ToDo を更新できませんでした"
+    "failed": "ToDo を更新できませんでした",
+    "link_issue": "タスクを関連付け",
+    "link_issue_placeholder": "ID またはタイトルでタスクを検索"
   },
   "promote": {
     "title": "正式なタスクにする",

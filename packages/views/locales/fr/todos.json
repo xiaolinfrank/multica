@@ -9,7 +9,7 @@
     "all": "Toute l'équipe"
   },
   "quick": {
-    "placeholder": "Ajoutez une tâche puis Entrée",
+    "placeholder": "Ajoutez une tâche... Tapez @ pour citer un ticket ou assigner des membres",
     "assignee": "Responsable",
     "due": "Échéance",
     "priority": "Priorité",
@@ -21,7 +21,16 @@
     "private_locked": "Seules vos propres tâches peuvent être privées",
     "add": "Ajouter la tâche",
     "added": "Tâche ajoutée",
-    "failed": "Impossible d'ajouter la tâche"
+    "failed": "Impossible d'ajouter la tâche",
+    "mention_button": "Citer un ticket ou assigner un membre (@)",
+    "mention_people": "Membres",
+    "mention_issues": "Tickets",
+    "mention_you": "Vous",
+    "mention_empty": "Aucun membre ni ticket correspondant",
+    "remove_assignee": "Retirer {{name}}",
+    "remove_issue": "Retirer le ticket lié",
+    "add_assignee": "Ajouter un responsable",
+    "added_multiple": "{{count}} tâches ajoutées"
   },
   "filters": {
     "search": "Rechercher des tâches",
@@ -103,7 +112,9 @@
     "save": "Enregistrer",
     "cancel": "Annuler",
     "saved": "Tâche mise à jour",
-    "failed": "Impossible de mettre à jour la tâche"
+    "failed": "Impossible de mettre à jour la tâche",
+    "link_issue": "Lier un ticket",
+    "link_issue_placeholder": "Rechercher un ticket par ID ou titre"
   },
   "promote": {
     "title": "Convertir en ticket",

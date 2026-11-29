@@ -9,7 +9,7 @@
     "all": "团队全部"
   },
   "quick": {
-    "placeholder": "添加待办，回车立即创建",
+    "placeholder": "添加待办... 输入 @ 引用任务或分配给成员",
     "assignee": "负责人",
     "due": "截止日期",
     "priority": "优先级",
@@ -21,7 +21,16 @@
     "private_locked": "只有自己的待办可以设为私密",
     "add": "添加待办",
     "added": "已添加待办",
-    "failed": "待办添加失败"
+    "failed": "待办添加失败",
+    "mention_button": "引用任务或分配成员 (@)",
+    "mention_people": "成员",
+    "mention_issues": "任务",
+    "mention_you": "我",
+    "mention_empty": "没有匹配的成员或任务",
+    "remove_assignee": "移除 {{name}}",
+    "remove_issue": "移除关联任务",
+    "add_assignee": "添加负责人",
+    "added_multiple": "已为 {{count}} 位成员创建待办"
   },
   "filters": {
     "search": "搜索待办",
@@ -103,7 +112,9 @@
     "save": "保存",
     "cancel": "取消",
     "saved": "待办已更新",
-    "failed": "待办更新失败"
+    "failed": "待办更新失败",
+    "link_issue": "关联任务",
+    "link_issue_placeholder": "搜索任务编号或标题"
   },
   "promote": {
     "title": "转为正式任务",
