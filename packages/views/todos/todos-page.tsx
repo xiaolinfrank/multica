@@ -51,6 +51,7 @@ import {
   Blocks,
   Check,
   ChevronRight,
+  FolderKanban,
   Layers,
   ListChecks,
   ListTree,
@@ -83,19 +84,25 @@ import { useNavigation } from "../navigation";
 import { useT } from "../i18n";
 import { PromoteTodoDialog } from "./promote-todo-dialog";
 import {
+  EMPTY_TODO_SCOPE,
+  buildScopeCreateFields,
   formatCockpitNodeLabel,
+  formatLinkedScopeLabel,
+  isCockpitNodeFinest,
+  isScopeEmpty,
+  scopeFromCockpitNode,
+  scopeFromIssue,
+  scopeFromModule,
   type FlatCockpitNodeOption,
-  type LinkedCockpitNodeRef,
+  type TodoScopeSelection,
 } from "./todo-cockpit-tree";
 import {
   TodoAssigneePicker,
-  TodoCockpitNodePicker,
   TodoDatePicker,
   TodoPriorityPicker,
   TodoProjectPicker,
   TodoScopePicker,
   addDateOnlyDays,
-  type TodoScopeSelection,
 } from "./todo-pickers";
 import { TodoRow, type TodoRowProps } from "./todo-row";
 import {
@@ -114,7 +121,6 @@ import {
 } from "./todo-shared";
 
 const PAGE_SIZE = 50;
-const EMPTY_SCOPE: TodoScopeSelection = { projectId: null, moduleId: null, workItemId: null };
 
 const PRESETS: readonly TodoViewPreset[] = ["my", "assigned_by_me", "from_agents", "all"];
 const STATUSES: readonly (TodoStatus | "all")[] = ["open", "done", "cancelled", "all"];
@@ -380,8 +386,7 @@ export function TodosPage() {
   const [caret, setCaret] = useState(0);
   const [assignees, setAssignees] = useState<string[]>([]);
   const [linkedIssue, setLinkedIssue] = useState<LinkedIssueRef | null>(null);
-  const [scope, setScope] = useState<TodoScopeSelection>(EMPTY_SCOPE);
-  const [linkedCockpitNode, setLinkedCockpitNode] = useState<LinkedCockpitNodeRef | null>(null);
+  const [scope, setScope] = useState<TodoScopeSelection>(EMPTY_TODO_SCOPE);
   const [dueDate, setDueDate] = useState("");
   const [priority, setPriority] = useState<TodoPriority>("none");
   const [visibility, setVisibility] = useState<TodoVisibility>("workspace");
@@ -449,30 +454,19 @@ export function TodosPage() {
       );
     } else if (option.kind === "issue") {
       setLinkedIssue(option.issue);
-    } else if (option.kind === "module") {
-      setScope({
-        projectId: option.module.projectId,
-        moduleId: option.module.id,
-        workItemId: null,
-        moduleTitle: option.module.title,
-      });
-    } else if (option.kind === "cockpit_node") {
-      if (option.node.isWorkItem) {
-        setScope((current) => ({
-          projectId: option.node.resolvedProjectId ?? current.projectId,
-          moduleId: option.node.resolvedModuleId ?? current.moduleId,
-          workItemId: option.node.id,
-          workItemCode: option.node.code,
-          workItemName: option.node.name,
-        }));
-      } else {
-        setLinkedCockpitNode({
-          id: option.node.id,
-          code: option.node.code,
-          name: option.node.name,
-          level: option.node.level,
-        });
+      // Picking an issue fills the scope from it only while the scope is empty.
+      if (isScopeEmpty(scope)) {
+        setScope(scopeFromIssue(option.issue, modules, cockpitNodes));
       }
+    } else if (option.kind === "module") {
+      const mod = modules.find((candidate) => candidate.id === option.module.id) ?? {
+        id: option.module.id,
+        project_id: option.module.projectId,
+        title: option.module.title,
+      };
+      setScope(scopeFromModule(mod, cockpitNodes));
+    } else if (option.kind === "cockpit_node") {
+      setScope(scopeFromCockpitNode(option.node, modules, cockpitNodes));
     }
   };
 
@@ -546,8 +540,7 @@ export function TodosPage() {
     setDueDate("");
     setPriority("none");
     setLinkedIssue(null);
-    setScope(EMPTY_SCOPE);
-    setLinkedCockpitNode(null);
+    setScope(EMPTY_TODO_SCOPE);
     setAssignees([]);
     titleRef.current?.focus();
   };
@@ -567,10 +560,7 @@ export function TodosPage() {
       visibility: assignedToSelf ? visibility : ("workspace" as const),
       ...(priority !== "none" ? { priority } : {}),
       ...(dueDate ? { due_date: dueDate } : {}),
-      ...(scope.projectId ? { project_id: scope.projectId } : {}),
-      ...(scope.moduleId ? { module_id: scope.moduleId } : {}),
-      ...(scope.workItemId ? { linked_work_item_id: scope.workItemId } : {}),
-      ...(linkedCockpitNode ? { linked_cockpit_node_id: linkedCockpitNode.id } : {}),
+      ...buildScopeCreateFields(scope),
       ...(linkedIssue ? { linked_issue_id: linkedIssue.id } : {}),
     };
 
@@ -722,18 +712,43 @@ export function TodosPage() {
     ? projects.find((project) => project.id === preferences.project)?.title ?? null
     : null;
 
-  const quickModuleTitle = scope.moduleId
+  const quickScopeNode = scope.cockpitNodeId
+    ? cockpitNodes.find((node) => node.id === scope.cockpitNodeId)
+    : undefined;
+  const quickScopeLevel = quickScopeNode?.level ?? scope.cockpitNodeLevel ?? null;
+  const quickScopeShowsCockpit = isCockpitNodeFinest(scope, quickScopeLevel);
+  const quickScopeModuleTitle = scope.moduleId
     ? scope.moduleTitle ?? modules.find((m) => m.id === scope.moduleId)?.title ?? ""
     : "";
-  const quickWorkItemLabel = scope.workItemId
-    ? formatCockpitNodeLabel(scope.workItemCode, scope.workItemName)
+  const quickScopeProjectTitle = scope.projectId
+    ? projects.find((project) => project.id === scope.projectId)?.title ?? ""
     : "";
+  const quickScopeCode = quickScopeNode?.code ?? scope.cockpitNodeCode ?? "";
+  const quickScopeWorkItemLabel = quickScopeNode?.isWorkItem
+    ? formatCockpitNodeLabel(quickScopeNode.code, quickScopeNode.name)
+    : formatCockpitNodeLabel(scope.workItemCode, scope.workItemName);
+  const quickScopeCockpitLabel = formatCockpitNodeLabel(
+    quickScopeNode?.code ?? scope.cockpitNodeCode,
+    quickScopeNode?.name ?? scope.cockpitNodeName,
+  );
+  const quickScopeLabel = quickScopeShowsCockpit
+    ? quickScopeCockpitLabel
+    : scope.workItemId
+      ? quickScopeWorkItemLabel
+      : scope.moduleId
+        ? formatLinkedScopeLabel(quickScopeCode, quickScopeModuleTitle)
+        : formatLinkedScopeLabel(quickScopeCode, quickScopeProjectTitle);
+  const QuickScopeIcon = quickScopeShowsCockpit
+    ? Layers
+    : scope.workItemId
+      ? ListTree
+      : scope.moduleId
+        ? Blocks
+        : FolderKanban;
   const hasQuickContextChips =
     assignees.length > 0 ||
     !!linkedIssue ||
-    !!scope.moduleId ||
-    !!scope.workItemId ||
-    !!linkedCockpitNode;
+    !isScopeEmpty(scope);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -1129,7 +1144,7 @@ export function TodosPage() {
                   selectedIssueId={linkedIssue?.id ?? null}
                   selectedModuleId={scope.moduleId}
                   selectedWorkItemId={scope.workItemId}
-                  selectedCockpitNodeId={linkedCockpitNode?.id ?? null}
+                  selectedCockpitNodeId={scope.cockpitNodeId}
                   currentUserId={userId}
                   issuesLoading={mention.issuesLoading}
                   onSelect={(option) => applyMentionOption(option, mention.token)}
@@ -1180,65 +1195,30 @@ export function TodosPage() {
                       </button>
                     </span>
                   ) : null}
-                  {scope.moduleId && !scope.workItemId && quickModuleTitle ? (
+                  {!isScopeEmpty(scope) ? (
                     <span
-                      data-linked-module-chip={scope.moduleId}
-                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/40 px-1.5 py-0.5 text-caption text-foreground"
+                      data-linked-scope-chip={
+                        scope.cockpitNodeId ?? scope.workItemId ?? scope.moduleId ?? scope.projectId ?? ""
+                      }
+                      className={cn(
+                        "inline-flex max-w-full items-center gap-1 rounded-md border px-1.5 py-0.5 text-caption",
+                        quickScopeShowsCockpit
+                          ? "border-brand/30 bg-brand/10 text-brand"
+                          : "border-border bg-muted/40 text-foreground",
+                      )}
                     >
-                      <Blocks aria-hidden className="size-3 shrink-0 text-muted-foreground" />
-                      <span className="truncate">{quickModuleTitle}</span>
-                      <button
-                        type="button"
-                        aria-label={t(($) => $.quick.remove_module)}
-                        onClick={() => setScope((cur) => ({ ...cur, moduleId: null, moduleTitle: null }))}
-                        className="ml-0.5 rounded-sm text-muted-foreground hover:text-foreground"
-                      >
-                        <X aria-hidden className="size-3" />
-                      </button>
-                    </span>
-                  ) : null}
-                  {scope.workItemId && quickWorkItemLabel ? (
-                    <span
-                      data-linked-work-item-chip={scope.workItemId}
-                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/40 px-1.5 py-0.5 text-caption text-foreground"
-                    >
-                      <ListTree aria-hidden className="size-3 shrink-0 text-muted-foreground" />
-                      <span className="truncate">{quickWorkItemLabel}</span>
-                      <button
-                        type="button"
-                        aria-label={t(($) => $.quick.remove_work_item)}
-                        onClick={() =>
-                          setScope((cur) => ({
-                            ...cur,
-                            workItemId: null,
-                            workItemCode: null,
-                            workItemName: null,
-                          }))}
-                        className="ml-0.5 rounded-sm text-muted-foreground hover:text-foreground"
-                      >
-                        <X aria-hidden className="size-3" />
-                      </button>
-                    </span>
-                  ) : null}
-                  {linkedCockpitNode ? (
-                    <span
-                      data-linked-cockpit-node-chip={linkedCockpitNode.id}
-                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-brand/30 bg-brand/10 px-1.5 py-0.5 text-caption text-brand"
-                    >
-                      <Layers aria-hidden className="size-3 shrink-0" />
-                      {linkedCockpitNode.level ? (
+                      <QuickScopeIcon aria-hidden className="size-3 shrink-0" />
+                      {quickScopeShowsCockpit && quickScopeLevel ? (
                         <span className="shrink-0 font-mono text-micro">
-                          {t(($) => $.cockpit.level_tag, { level: linkedCockpitNode.level })}
+                          {t(($) => $.cockpit.level_tag, { level: quickScopeLevel })}
                         </span>
                       ) : null}
-                      <span className="truncate">
-                        {formatCockpitNodeLabel(linkedCockpitNode.code, linkedCockpitNode.name)}
-                      </span>
+                      <span className="truncate">{quickScopeLabel}</span>
                       <button
                         type="button"
-                        aria-label={t(($) => $.quick.remove_cockpit_node)}
-                        onClick={() => setLinkedCockpitNode(null)}
-                        className="ml-0.5 rounded-sm text-brand/70 hover:text-brand"
+                        aria-label={t(($) => $.scope.clear)}
+                        onClick={() => setScope(EMPTY_TODO_SCOPE)}
+                        className="ml-0.5 rounded-sm opacity-70 hover:opacity-100"
                       >
                         <X aria-hidden className="size-3" />
                       </button>
@@ -1281,12 +1261,6 @@ export function TodosPage() {
                     value={scope}
                     onChange={setScope}
                     ariaLabel={t(($) => $.scope.trigger_empty)}
-                  />
-                  <TodoCockpitNodePicker
-                    cockpitNodes={cockpitNodes}
-                    value={linkedCockpitNode}
-                    onChange={setLinkedCockpitNode}
-                    ariaLabel={t(($) => $.cockpit.trigger_empty)}
                   />
                   <TodoVisibilityToggle
                     visibility={visibility}

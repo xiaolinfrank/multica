@@ -35,7 +35,8 @@
     "mention_cockpit": "驾驶舱分类 / 工作项",
     "remove_module": "移除关联模块",
     "remove_work_item": "移除关联工作项",
-    "remove_cockpit_node": "移除驾驶舱分类"
+    "remove_cockpit_node": "移除驾驶舱分类",
+    "mention_scope": "项目模块 / 驾驶舱分类"
   },
   "filters": {
     "search": "搜索待办",
@@ -90,7 +91,8 @@
     "dismiss_pinned": "关闭",
     "open_module": "打开模块 {{name}}",
     "open_work_item": "打开工作项 {{name}}",
-    "open_cockpit_node": "打开驾驶舱分类 {{name}}"
+    "open_cockpit_node": "打开驾驶舱分类 {{name}}",
+    "open_project": "打开项目 {{name}}"
   },
   "delete": {
     "title": "删除这条待办？",
@@ -185,13 +187,14 @@
     "set_due": "截止日期"
   },
   "scope": {
-    "trigger_empty": "项目 / 模块",
-    "search_placeholder": "搜索项目、模块或工作项...",
+    "trigger_empty": "归属 / 驾驶舱",
+    "search_placeholder": "搜索项目、模块、工作项或驾驶舱分类...",
     "clear": "清除归属",
     "projects": "项目",
     "modules": "项目模块",
     "work_items": "工作项",
-    "empty": "没有匹配的项目、模块或工作项"
+    "empty": "没有匹配的项目、模块、工作项或驾驶舱分类",
+    "cockpit": "驾驶舱分类"
   },
   "cockpit": {
     "trigger_empty": "驾驶舱分类",

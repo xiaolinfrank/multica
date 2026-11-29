@@ -540,35 +540,41 @@ describe("TodosPage", () => {
     );
   });
 
-  it("supports referencing a project module, L3 work item, and any-level cockpit category (L1/L4) via @ and pickers", async () => {
+  it("supports referencing a project module, L3 work item, and any-level cockpit category via one unified picker and @ menu", async () => {
     renderPage();
     const bar = screen.getByTestId("todo-quick-create");
     const title = within(bar).getByLabelText("Add a todo... Type @ to mention people, issues, modules, or cockpit categories") as HTMLInputElement;
     await waitFor(() => expect(apiMock.getCockpitPlan).toHaveBeenCalled());
 
-    // 1. Pick project module via `@`
+    // 1. Pick the module's bound L2 cockpit node via `@`. The module appears ONCE
+    // (as the cockpit node), never as a duplicate module option.
     fireEvent.change(title, { target: { value: "@Phase", selectionStart: 6 } });
     const popover1 = await screen.findByTestId("todo-mention-popover");
-    const modOption = popover1.querySelector('[data-mention-option="module:module-1"]');
-    expect(modOption).not.toBeNull();
-    fireEvent.mouseDown(modOption!);
-    expect(bar.querySelector('[data-linked-module-chip="module-1"]')).not.toBeNull();
+    expect(popover1.querySelector('[data-mention-option="module:module-1"]')).toBeNull();
+    const l2Option = popover1.querySelector('[data-mention-option="cockpit_node:node-l2"]');
+    expect(l2Option).not.toBeNull();
+    fireEvent.mouseDown(l2Option!);
+    expect(bar.querySelector('[data-linked-scope-chip="node-l2"]')).not.toBeNull();
 
-    // 2. Pick L3 work item via `@`
+    // 2. Pick L3 work item via `@`.
     fireEvent.change(title, { target: { value: "@01.02.01", selectionStart: 9 } });
     const popover2 = await screen.findByTestId("todo-mention-popover");
     const wiOption = popover2.querySelector('[data-mention-option="cockpit_node:node-l3"]');
     expect(wiOption).not.toBeNull();
     fireEvent.mouseDown(wiOption!);
-    expect(bar.querySelector('[data-linked-work-item-chip="node-l3"]')).not.toBeNull();
+    expect(bar.querySelector('[data-linked-scope-chip="node-l3"]')).not.toBeNull();
 
-    // 3. Pick L4 cockpit category via the dedicated Cockpit category picker
-    fireEvent.click(within(bar).getByRole("button", { name: "Cockpit category" }));
-    const l4Option = await screen.findByText("Ethics Checklist");
+    // 3. Pick L4 cockpit category via the same unified picker.
+    fireEvent.click(within(bar).getByRole("button", { name: "Scope / Cockpit" }));
+    const l4Option = await waitFor(() => {
+      const option = document.querySelector('[data-scope-node-option="node-l4"]');
+      expect(option).not.toBeNull();
+      return option!;
+    });
     fireEvent.click(l4Option);
-    expect(bar.querySelector('[data-linked-cockpit-node-chip="node-l4"]')).not.toBeNull();
+    expect(bar.querySelector('[data-linked-scope-chip="node-l4"]')).not.toBeNull();
 
-    // Submit and verify all three reference IDs are sent
+    // Submit and verify only the finest target is sent; the backend syncs the rest.
     fireEvent.change(title, { target: { value: "Verify ethics sign-off", selectionStart: 21 } });
     fireEvent.keyDown(title, { key: "Enter" });
 
@@ -576,16 +582,47 @@ describe("TodosPage", () => {
       expect(apiMock.createTodo).toHaveBeenCalledWith(
         expect.objectContaining({
           title: "Verify ethics sign-off",
-          project_id: "project-1",
-          module_id: "module-1",
-          linked_work_item_id: "node-l3",
           linked_cockpit_node_id: "node-l4",
         }),
       ),
     );
   });
 
-  it("renders clickable links for module, work item, and cockpit category on todo rows", async () => {
+  it("picking an @issue fills an empty composer scope from the issue", async () => {
+    const issue = {
+      id: "issue-2",
+      workspace_id: "ws-1",
+      number: 2,
+      identifier: "DEV-2",
+      title: "Module scoped issue",
+      status: "todo",
+      priority: "medium",
+      project_id: "project-1",
+      module_id: "module-1",
+      work_item_id: "node-l3",
+      created_at: "2026-11-29T08:00:00Z",
+      updated_at: "2026-11-29T08:00:00Z",
+    };
+    apiMock.listIssues.mockResolvedValue({ issues: [issue], total: 1 });
+    apiMock.searchIssues.mockResolvedValue({ issues: [issue], total: 1 });
+    renderPage();
+    const bar = screen.getByTestId("todo-quick-create");
+    const title = within(bar).getByLabelText("Add a todo... Type @ to mention people, issues, modules, or cockpit categories") as HTMLInputElement;
+
+    fireEvent.change(title, { target: { value: "@DEV-2", selectionStart: 6 } });
+    await screen.findByTestId("todo-mention-popover");
+    const issueOption = await waitFor(() => {
+      const option = document.querySelector('[data-mention-option="issue:issue-2"]');
+      expect(option).not.toBeNull();
+      return option!;
+    });
+    fireEvent.mouseDown(issueOption);
+
+    expect(bar.querySelector('[data-linked-issue-chip="issue-2"]')).not.toBeNull();
+    expect(bar.querySelector('[data-linked-scope-chip="node-l3"]')).not.toBeNull();
+  });
+
+  it("renders a single finest-level ownership tag on todo rows", async () => {
     apiMock.listTodos.mockResolvedValue({
       todos: [
         todo({
@@ -602,8 +639,19 @@ describe("TodosPage", () => {
           linked_cockpit_node_name: "Ethics Checklist",
           linked_cockpit_node_level: 4,
         }),
+        todo({
+          id: "todo-module-only",
+          title: "Ship module work",
+          project_id: "project-1",
+          module_id: "module-1",
+          module_title: "Phase 1 Protocol",
+          linked_cockpit_node_id: "node-l2",
+          linked_cockpit_node_code: "01.02",
+          linked_cockpit_node_name: "Clinical Operations",
+          linked_cockpit_node_level: 2,
+        }),
       ],
-      total: 1,
+      total: 2,
       has_more: false,
       counts: SUMMARY,
     });
@@ -611,11 +659,21 @@ describe("TodosPage", () => {
     renderPage();
     await screen.findByText("Track regulatory filing");
 
-    const modLink = screen.getByRole("link", { name: "Open module Phase 1 Protocol" });
-    expect(modLink.getAttribute("href")).toBe("/acme/projects/project-1?module=module-1");
-    const wiLink = screen.getByRole("link", { name: "Open work item 01.02.01 Protocol Drafting" });
-    expect(wiLink.getAttribute("href")).toBe("/acme/cockpit?node=node-l3");
-    const cockpitLink = screen.getByRole("link", { name: "Open cockpit category 01.02.01.01 Ethics Checklist" });
+    // The L4 todo shows only the L4 chip; module/work-item links are not stacked.
+    const l4Row = document.querySelector('[data-todo-row="todo-linked-all"]') as HTMLElement;
+    const cockpitLink = within(l4Row).getByRole("link", {
+      name: "Open cockpit category 01.02.01.01 Ethics Checklist",
+    });
     expect(cockpitLink.getAttribute("href")).toBe("/acme/cockpit?node=node-l4");
+    expect(
+      within(l4Row).queryByRole("link", { name: "Open work item 01.02.01 Protocol Drafting" }),
+    ).toBeNull();
+    expect(within(l4Row).queryByRole("link", { name: "Open module Phase 1 Protocol" })).toBeNull();
+
+    // The L2-only todo shows the module tag with its code prefix.
+    const moduleRow = document.querySelector('[data-todo-row="todo-module-only"]') as HTMLElement;
+    const modLink = within(moduleRow).getByRole("link", { name: "Open module Phase 1 Protocol" });
+    expect(modLink.getAttribute("href")).toBe("/acme/projects/project-1?module=module-1");
+    expect(modLink.textContent).toContain("01.02 Phase 1 Protocol");
   });
 });

@@ -35,7 +35,8 @@
     "mention_cockpit": "駕駛艙分類 / 工作項",
     "remove_module": "移除關聯模組",
     "remove_work_item": "移除關聯工作項",
-    "remove_cockpit_node": "移除駕駛艙分類"
+    "remove_cockpit_node": "移除駕駛艙分類",
+    "mention_scope": "專案模組 / 駕駛艙分類"
   },
   "filters": {
     "search": "搜尋待辦",
@@ -90,7 +91,8 @@
     "dismiss_pinned": "關閉",
     "open_module": "開啟模組 {{name}}",
     "open_work_item": "開啟工作項 {{name}}",
-    "open_cockpit_node": "開啟駕駛艙分類 {{name}}"
+    "open_cockpit_node": "開啟駕駛艙分類 {{name}}",
+    "open_project": "開啟專案 {{name}}"
   },
   "delete": {
     "title": "刪除這筆待辦？",
@@ -185,13 +187,14 @@
     "set_due": "截止日期"
   },
   "scope": {
-    "trigger_empty": "專案 / 模組",
-    "search_placeholder": "搜尋專案、模組或工作項...",
+    "trigger_empty": "歸屬 / 駕駛艙",
+    "search_placeholder": "搜尋專案、模組、工作項或駕駛艙分類...",
     "clear": "清除歸屬",
     "projects": "專案",
     "modules": "專案模組",
     "work_items": "工作項",
-    "empty": "沒有相符的專案、模組或工作項"
+    "empty": "沒有相符的專案、模組、工作項或駕駛艙分類",
+    "cockpit": "駕駛艙分類"
   },
   "cockpit": {
     "trigger_empty": "駕駛艙分類",

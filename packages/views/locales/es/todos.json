@@ -35,7 +35,8 @@
     "mention_cockpit": "Categorias del cockpit y elementos de trabajo",
     "remove_module": "Quitar modulo vinculado",
     "remove_work_item": "Quitar elemento de trabajo",
-    "remove_cockpit_node": "Quitar categoria del cockpit"
+    "remove_cockpit_node": "Quitar categoria del cockpit",
+    "mention_scope": "Proyectos, modulos y cockpit"
   },
   "filters": {
     "search": "Buscar pendientes",
@@ -90,7 +91,8 @@
     "dismiss_pinned": "Cerrar",
     "open_module": "Abrir modulo {{name}}",
     "open_work_item": "Abrir elemento de trabajo {{name}}",
-    "open_cockpit_node": "Abrir categoria del cockpit {{name}}"
+    "open_cockpit_node": "Abrir categoria del cockpit {{name}}",
+    "open_project": "Abrir proyecto {{name}}"
   },
   "delete": {
     "title": "¿Eliminar este pendiente?",
@@ -185,13 +187,14 @@
     "set_due": "Fecha límite"
   },
   "scope": {
-    "trigger_empty": "Proyecto / Modulo",
-    "search_placeholder": "Buscar proyectos, modulos o elementos de trabajo...",
+    "trigger_empty": "Alcance / Cockpit",
+    "search_placeholder": "Buscar proyectos, modulos, elementos de trabajo o categorias del cockpit...",
     "clear": "Limpiar alcance",
     "projects": "Proyectos",
     "modules": "Modulos",
     "work_items": "Elementos de trabajo",
-    "empty": "No hay proyectos, modulos ni elementos de trabajo coincidentes"
+    "empty": "No hay proyectos, modulos, elementos de trabajo ni categorias del cockpit coincidentes",
+    "cockpit": "Categorias del cockpit"
   },
   "cockpit": {
     "trigger_empty": "Categoria del cockpit",

@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
 import type { Issue, MemberWithUser, Module, Project } from "@multica/core/types";
 import { isImeComposing } from "@multica/core/utils";
-import { Blocks, Check, CircleDot, Layers, ListTree } from "@multica/ui/icons";
+import { Blocks, Check, CircleDot, FolderKanban, Layers, ListTree } from "@multica/ui/icons";
 import { cn } from "@multica/ui/lib/utils";
 import { ActorAvatar } from "../common/actor-avatar";
 import { matchesPinyin } from "../editor/extensions/pinyin-match";
@@ -29,6 +29,9 @@ export interface LinkedIssueRef {
   id: string;
   identifier: string;
   title: string;
+  project_id?: string | null;
+  module_id?: string | null;
+  work_item_id?: string | null;
 }
 
 export type TodoMentionOption =
@@ -80,6 +83,13 @@ function textMatchesQuery(text: string, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   return text.toLowerCase().includes(q) || matchesPinyin(text, q);
+}
+
+function cockpitOptionIcon(level: number) {
+  if (level === 1) return FolderKanban;
+  if (level === 2) return Blocks;
+  if (level === 3) return ListTree;
+  return Layers;
 }
 
 function memberMatchesQuery(member: MemberWithUser, query: string): boolean {
@@ -187,13 +197,27 @@ export function useTodoMentionMenu({
     return issueResults.slice(0, 5).map((issue) => ({
       kind: "issue",
       id: `issue:${issue.id}`,
-      issue: { id: issue.id, identifier: issue.identifier, title: issue.title },
+      issue: {
+        id: issue.id,
+        identifier: issue.identifier,
+        title: issue.title,
+        project_id: issue.project_id,
+        module_id: issue.module_id,
+        work_item_id: issue.work_item_id,
+      },
     }));
   }, [issueResults, open]);
 
   const moduleOptions = useMemo<TodoMentionOption[]>(() => {
     if (!open || modules.length === 0) return [];
+    // A module already represented by a cockpit L2 node must not appear twice.
+    const boundModuleIds = new Set(
+      cockpitNodes
+        .map((node) => node.directModuleId)
+        .filter((id): id is string => !!id),
+    );
     return modules
+      .filter((mod) => !boundModuleIds.has(mod.id))
       .filter((mod) => {
         const projectTitle = projectTitleById.get(mod.project_id) ?? "";
         return textMatchesQuery(mod.title, rawQuery) || textMatchesQuery(projectTitle, rawQuery);
@@ -209,25 +233,37 @@ export function useTodoMentionMenu({
           projectTitle: projectTitleById.get(mod.project_id),
         },
       }));
-  }, [modules, open, projectTitleById, rawQuery]);
+  }, [cockpitNodes, modules, open, projectTitleById, rawQuery]);
 
   const cockpitOptions = useMemo<TodoMentionOption[]>(() => {
     if (!open || cockpitNodes.length === 0) return [];
     return cockpitNodes
-      .filter(
-        (node) =>
+      .filter((node) => {
+        // A bound L2 node also answers searches for its module title; a bound
+        // L1 node answers searches for its project title, so the deduplicated
+        // single entry stays findable by either name.
+        const boundModuleTitle = node.directModuleId
+          ? (modules.find((mod) => mod.id === node.directModuleId)?.title ?? "")
+          : "";
+        const boundProjectTitle = node.directProjectId
+          ? (projectTitleById.get(node.directProjectId) ?? "")
+          : "";
+        return (
           textMatchesQuery(node.code, rawQuery) ||
           textMatchesQuery(node.name, rawQuery) ||
           textMatchesQuery(formatCockpitNodeLabel(node.code, node.name), rawQuery) ||
-          node.ancestors.some((anc) => textMatchesQuery(anc, rawQuery)),
-      )
+          textMatchesQuery(boundModuleTitle, rawQuery) ||
+          textMatchesQuery(boundProjectTitle, rawQuery) ||
+          node.ancestors.some((anc) => textMatchesQuery(anc, rawQuery))
+        );
+      })
       .slice(0, rawQuery.trim() ? 8 : 6)
       .map((node) => ({
         kind: "cockpit_node",
         id: `cockpit_node:${node.id}`,
         node,
       }));
-  }, [cockpitNodes, open, rawQuery]);
+  }, [cockpitNodes, modules, open, projectTitleById, rawQuery]);
 
   const options = useMemo<TodoMentionOption[]>(
     () => [...memberOptions, ...issueOptions, ...moduleOptions, ...cockpitOptions],
@@ -444,66 +480,52 @@ export function TodoMentionPopover({
         );
       })() : null}
 
-      {moduleOptions.length > 0 ? (() => {
+      {moduleOptions.length > 0 || cockpitOptions.length > 0 ? (() => {
         const divider = hasSectionAbove;
         hasSectionAbove = true;
+        const ownershipOptions = [...moduleOptions, ...cockpitOptions];
         return (
           <div className={cn(divider && "mt-1 border-t border-border/60 pt-1")}>
             <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
-              {t(($) => $.quick.mention_modules)}
+              {t(($) => $.quick.mention_scope)}
             </div>
-            {moduleOptions.map((option) => {
-              if (option.kind !== "module") return null;
+            {ownershipOptions.map((option) => {
               const idx = indexOfOption(option.id);
               const active = idx === activeIndex;
-              const selected = option.module.id === selectedModuleId;
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  role="option"
-                  aria-selected={active}
-                  data-mention-option={option.id}
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    onSelect(option);
-                  }}
-                  onMouseEnter={() => onHoverIndex(idx)}
-                  className={cn(
-                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body transition-colors",
-                    active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
-                  )}
-                >
-                  <Blocks aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 truncate">{option.module.title}</span>
-                  {option.module.projectTitle ? (
-                    <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">
-                      {option.module.projectTitle}
-                    </span>
-                  ) : null}
-                  {selected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
-                </button>
-              );
-            })}
-          </div>
-        );
-      })() : null}
-
-      {cockpitOptions.length > 0 ? (() => {
-        const divider = hasSectionAbove;
-        hasSectionAbove = true;
-        return (
-          <div className={cn(divider && "mt-1 border-t border-border/60 pt-1")}>
-            <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
-              {t(($) => $.quick.mention_cockpit)}
-            </div>
-            {cockpitOptions.map((option) => {
+              if (option.kind === "module") {
+                const selected = option.module.id === selectedModuleId;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    data-mention-option={option.id}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      onSelect(option);
+                    }}
+                    onMouseEnter={() => onHoverIndex(idx)}
+                    className={cn(
+                      "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-body transition-colors",
+                      active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
+                    )}
+                  >
+                    <Blocks aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 truncate">{option.module.title}</span>
+                    {option.module.projectTitle ? (
+                      <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">
+                        {option.module.projectTitle}
+                      </span>
+                    ) : null}
+                    {selected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
+                  </button>
+                );
+              }
               if (option.kind !== "cockpit_node") return null;
-              const idx = indexOfOption(option.id);
-              const active = idx === activeIndex;
               const selected =
                 option.node.id === selectedCockpitNodeId || option.node.id === selectedWorkItemId;
-              const Icon = option.node.isWorkItem ? ListTree : Layers;
+              const Icon = cockpitOptionIcon(option.node.level);
               return (
                 <button
                   key={option.id}

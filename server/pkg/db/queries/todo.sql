@@ -37,9 +37,11 @@ RETURNING *;
 
 -- name: ResolveCockpitNodeForTodoByID :one
 -- Resolves any cockpit_node (L1, L2, L3, L4+) with its inherited project/module
--- binding and 1-based tree level for validation and access checks.
+-- binding, the L3 work-item ancestor (when any), and 1-based tree level for
+-- validation and access checks.
 WITH RECURSIVE cockpit_tree AS (
-    SELECT n.id, n.parent_id, n.code, n.name, n.project_id, n.module_id, 1 AS level, ARRAY[n.id] AS path
+    SELECT n.id, n.parent_id, n.code, n.name, n.project_id, n.module_id,
+           1 AS level, ARRAY[n.id] AS path, NULL::uuid AS work_item_id
     FROM cockpit_node n
     WHERE n.workspace_id = sqlc.arg('workspace_id') AND n.parent_id IS NULL
     UNION ALL
@@ -47,7 +49,11 @@ WITH RECURSIVE cockpit_tree AS (
            COALESCE(n.project_id, ct.project_id) AS project_id,
            COALESCE(n.module_id, ct.module_id) AS module_id,
            ct.level + 1 AS level,
-           ct.path || n.id
+           ct.path || n.id,
+           CASE
+               WHEN ct.level + 1 = 3 AND n.project_id IS NULL AND n.module_id IS NULL THEN n.id
+               ELSE ct.work_item_id
+           END AS work_item_id
     FROM cockpit_node n
     JOIN cockpit_tree ct ON n.parent_id = ct.id
     WHERE n.workspace_id = sqlc.arg('workspace_id') AND NOT (n.id = ANY(ct.path))
@@ -55,6 +61,7 @@ WITH RECURSIVE cockpit_tree AS (
 SELECT n.id, n.code, n.name,
        COALESCE(ct.project_id, n.project_id)::uuid AS resolved_project_id,
        COALESCE(ct.module_id, n.module_id)::uuid AS resolved_module_id,
+       ct.work_item_id::uuid AS resolved_work_item_id,
        COALESCE(ct.level, 1)::int4 AS level
 FROM cockpit_node n
 LEFT JOIN cockpit_tree ct ON ct.id = n.id
@@ -63,7 +70,8 @@ WHERE n.workspace_id = sqlc.arg('workspace_id')
 
 -- name: ResolveCockpitNodeForTodoByCode :one
 WITH RECURSIVE cockpit_tree AS (
-    SELECT n.id, n.parent_id, n.code, n.name, n.project_id, n.module_id, 1 AS level, ARRAY[n.id] AS path
+    SELECT n.id, n.parent_id, n.code, n.name, n.project_id, n.module_id,
+           1 AS level, ARRAY[n.id] AS path, NULL::uuid AS work_item_id
     FROM cockpit_node n
     WHERE n.workspace_id = sqlc.arg('workspace_id') AND n.parent_id IS NULL
     UNION ALL
@@ -71,7 +79,11 @@ WITH RECURSIVE cockpit_tree AS (
            COALESCE(n.project_id, ct.project_id) AS project_id,
            COALESCE(n.module_id, ct.module_id) AS module_id,
            ct.level + 1 AS level,
-           ct.path || n.id
+           ct.path || n.id,
+           CASE
+               WHEN ct.level + 1 = 3 AND n.project_id IS NULL AND n.module_id IS NULL THEN n.id
+               ELSE ct.work_item_id
+           END AS work_item_id
     FROM cockpit_node n
     JOIN cockpit_tree ct ON n.parent_id = ct.id
     WHERE n.workspace_id = sqlc.arg('workspace_id') AND NOT (n.id = ANY(ct.path))
@@ -79,11 +91,21 @@ WITH RECURSIVE cockpit_tree AS (
 SELECT n.id, n.code, n.name,
        COALESCE(ct.project_id, n.project_id)::uuid AS resolved_project_id,
        COALESCE(ct.module_id, n.module_id)::uuid AS resolved_module_id,
+       ct.work_item_id::uuid AS resolved_work_item_id,
        COALESCE(ct.level, 1)::int4 AS level
 FROM cockpit_node n
 LEFT JOIN cockpit_tree ct ON ct.id = n.id
 WHERE n.workspace_id = sqlc.arg('workspace_id')
   AND lower(n.code) = lower(sqlc.arg('code'))
+LIMIT 1;
+
+-- name: GetCockpitNodeByProjectIDForTodo :one
+SELECT id
+FROM cockpit_node
+WHERE workspace_id = sqlc.arg('workspace_id')
+  AND project_id = sqlc.arg('project_id')
+  AND module_id IS NULL
+ORDER BY position, id
 LIMIT 1;
 
 -- name: GetTodoItemByID :one
@@ -188,7 +210,7 @@ WHERE t.workspace_id = sqlc.arg('workspace_id')
   AND (sqlc.narg('module_id')::uuid IS NULL OR t.module_id = sqlc.narg('module_id'))
   AND (sqlc.narg('linked_issue_id')::uuid IS NULL OR t.linked_issue_id = sqlc.narg('linked_issue_id'))
   AND (sqlc.narg('linked_work_item_id')::uuid IS NULL OR t.linked_work_item_id = sqlc.narg('linked_work_item_id'))
-  AND (sqlc.narg('linked_cockpit_node_id')::uuid IS NULL OR t.linked_cockpit_node_id = sqlc.narg('linked_cockpit_node_id'))
+  AND (sqlc.narg('linked_cockpit_node_id')::uuid IS NULL OR t.linked_cockpit_node_id = sqlc.narg('linked_cockpit_node_id') OR sqlc.narg('linked_cockpit_node_id')::uuid = ANY(ct_cn.path))
   AND (sqlc.narg('source_comment_id')::uuid IS NULL OR t.source_comment_id = sqlc.narg('source_comment_id'))
   AND (sqlc.narg('source_type')::text IS NULL OR t.source_type = sqlc.narg('source_type'))
   AND (sqlc.narg('priority')::text IS NULL OR t.priority = sqlc.narg('priority'))
@@ -229,7 +251,7 @@ WHERE t.workspace_id = sqlc.arg('workspace_id')
   AND (sqlc.narg('module_id')::uuid IS NULL OR t.module_id = sqlc.narg('module_id'))
   AND (sqlc.narg('linked_issue_id')::uuid IS NULL OR t.linked_issue_id = sqlc.narg('linked_issue_id'))
   AND (sqlc.narg('linked_work_item_id')::uuid IS NULL OR t.linked_work_item_id = sqlc.narg('linked_work_item_id'))
-  AND (sqlc.narg('linked_cockpit_node_id')::uuid IS NULL OR t.linked_cockpit_node_id = sqlc.narg('linked_cockpit_node_id'))
+  AND (sqlc.narg('linked_cockpit_node_id')::uuid IS NULL OR t.linked_cockpit_node_id = sqlc.narg('linked_cockpit_node_id') OR sqlc.narg('linked_cockpit_node_id')::uuid = ANY(ct_cn.path))
   AND (sqlc.narg('source_comment_id')::uuid IS NULL OR t.source_comment_id = sqlc.narg('source_comment_id'))
   AND (sqlc.narg('source_type')::text IS NULL OR t.source_type = sqlc.narg('source_type'))
   AND (sqlc.narg('priority')::text IS NULL OR t.priority = sqlc.narg('priority'))

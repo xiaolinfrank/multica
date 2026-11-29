@@ -103,7 +103,7 @@ WHERE t.workspace_id = $1
   AND ($8::uuid IS NULL OR t.module_id = $8)
   AND ($9::uuid IS NULL OR t.linked_issue_id = $9)
   AND ($10::uuid IS NULL OR t.linked_work_item_id = $10)
-  AND ($11::uuid IS NULL OR t.linked_cockpit_node_id = $11)
+  AND ($11::uuid IS NULL OR t.linked_cockpit_node_id = $11 OR $11::uuid = ANY(ct_cn.path))
   AND ($12::uuid IS NULL OR t.source_comment_id = $12)
   AND ($13::text IS NULL OR t.source_type = $13)
   AND ($14::text IS NULL OR t.priority = $14)
@@ -284,6 +284,28 @@ func (q *Queries) CreateTodoItem(ctx context.Context, arg CreateTodoItemParams) 
 		&i.LinkedCockpitNodeID,
 	)
 	return i, err
+}
+
+const getCockpitNodeByProjectIDForTodo = `-- name: GetCockpitNodeByProjectIDForTodo :one
+SELECT id
+FROM cockpit_node
+WHERE workspace_id = $1
+  AND project_id = $2
+  AND module_id IS NULL
+ORDER BY position, id
+LIMIT 1
+`
+
+type GetCockpitNodeByProjectIDForTodoParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	ProjectID   pgtype.UUID `json:"project_id"`
+}
+
+func (q *Queries) GetCockpitNodeByProjectIDForTodo(ctx context.Context, arg GetCockpitNodeByProjectIDForTodoParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getCockpitNodeByProjectIDForTodo, arg.WorkspaceID, arg.ProjectID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getMaxTodoItemPosition = `-- name: GetMaxTodoItemPosition :one
@@ -645,7 +667,7 @@ WHERE t.workspace_id = $1
   AND ($8::uuid IS NULL OR t.module_id = $8)
   AND ($9::uuid IS NULL OR t.linked_issue_id = $9)
   AND ($10::uuid IS NULL OR t.linked_work_item_id = $10)
-  AND ($11::uuid IS NULL OR t.linked_cockpit_node_id = $11)
+  AND ($11::uuid IS NULL OR t.linked_cockpit_node_id = $11 OR $11::uuid = ANY(ct_cn.path))
   AND ($12::uuid IS NULL OR t.source_comment_id = $12)
   AND ($13::text IS NULL OR t.source_type = $13)
   AND ($14::text IS NULL OR t.priority = $14)
@@ -868,7 +890,8 @@ func (q *Queries) ReopenTodoItem(ctx context.Context, arg ReopenTodoItemParams) 
 
 const resolveCockpitNodeForTodoByCode = `-- name: ResolveCockpitNodeForTodoByCode :one
 WITH RECURSIVE cockpit_tree AS (
-    SELECT n.id, n.parent_id, n.code, n.name, n.project_id, n.module_id, 1 AS level, ARRAY[n.id] AS path
+    SELECT n.id, n.parent_id, n.code, n.name, n.project_id, n.module_id,
+           1 AS level, ARRAY[n.id] AS path, NULL::uuid AS work_item_id
     FROM cockpit_node n
     WHERE n.workspace_id = $1 AND n.parent_id IS NULL
     UNION ALL
@@ -876,7 +899,11 @@ WITH RECURSIVE cockpit_tree AS (
            COALESCE(n.project_id, ct.project_id) AS project_id,
            COALESCE(n.module_id, ct.module_id) AS module_id,
            ct.level + 1 AS level,
-           ct.path || n.id
+           ct.path || n.id,
+           CASE
+               WHEN ct.level + 1 = 3 AND n.project_id IS NULL AND n.module_id IS NULL THEN n.id
+               ELSE ct.work_item_id
+           END AS work_item_id
     FROM cockpit_node n
     JOIN cockpit_tree ct ON n.parent_id = ct.id
     WHERE n.workspace_id = $1 AND NOT (n.id = ANY(ct.path))
@@ -884,6 +911,7 @@ WITH RECURSIVE cockpit_tree AS (
 SELECT n.id, n.code, n.name,
        COALESCE(ct.project_id, n.project_id)::uuid AS resolved_project_id,
        COALESCE(ct.module_id, n.module_id)::uuid AS resolved_module_id,
+       ct.work_item_id::uuid AS resolved_work_item_id,
        COALESCE(ct.level, 1)::int4 AS level
 FROM cockpit_node n
 LEFT JOIN cockpit_tree ct ON ct.id = n.id
@@ -898,12 +926,13 @@ type ResolveCockpitNodeForTodoByCodeParams struct {
 }
 
 type ResolveCockpitNodeForTodoByCodeRow struct {
-	ID                pgtype.UUID `json:"id"`
-	Code              string      `json:"code"`
-	Name              string      `json:"name"`
-	ResolvedProjectID pgtype.UUID `json:"resolved_project_id"`
-	ResolvedModuleID  pgtype.UUID `json:"resolved_module_id"`
-	Level             int32       `json:"level"`
+	ID                 pgtype.UUID `json:"id"`
+	Code               string      `json:"code"`
+	Name               string      `json:"name"`
+	ResolvedProjectID  pgtype.UUID `json:"resolved_project_id"`
+	ResolvedModuleID   pgtype.UUID `json:"resolved_module_id"`
+	ResolvedWorkItemID pgtype.UUID `json:"resolved_work_item_id"`
+	Level              int32       `json:"level"`
 }
 
 func (q *Queries) ResolveCockpitNodeForTodoByCode(ctx context.Context, arg ResolveCockpitNodeForTodoByCodeParams) (ResolveCockpitNodeForTodoByCodeRow, error) {
@@ -915,6 +944,7 @@ func (q *Queries) ResolveCockpitNodeForTodoByCode(ctx context.Context, arg Resol
 		&i.Name,
 		&i.ResolvedProjectID,
 		&i.ResolvedModuleID,
+		&i.ResolvedWorkItemID,
 		&i.Level,
 	)
 	return i, err
@@ -922,7 +952,8 @@ func (q *Queries) ResolveCockpitNodeForTodoByCode(ctx context.Context, arg Resol
 
 const resolveCockpitNodeForTodoByID = `-- name: ResolveCockpitNodeForTodoByID :one
 WITH RECURSIVE cockpit_tree AS (
-    SELECT n.id, n.parent_id, n.code, n.name, n.project_id, n.module_id, 1 AS level, ARRAY[n.id] AS path
+    SELECT n.id, n.parent_id, n.code, n.name, n.project_id, n.module_id,
+           1 AS level, ARRAY[n.id] AS path, NULL::uuid AS work_item_id
     FROM cockpit_node n
     WHERE n.workspace_id = $1 AND n.parent_id IS NULL
     UNION ALL
@@ -930,7 +961,11 @@ WITH RECURSIVE cockpit_tree AS (
            COALESCE(n.project_id, ct.project_id) AS project_id,
            COALESCE(n.module_id, ct.module_id) AS module_id,
            ct.level + 1 AS level,
-           ct.path || n.id
+           ct.path || n.id,
+           CASE
+               WHEN ct.level + 1 = 3 AND n.project_id IS NULL AND n.module_id IS NULL THEN n.id
+               ELSE ct.work_item_id
+           END AS work_item_id
     FROM cockpit_node n
     JOIN cockpit_tree ct ON n.parent_id = ct.id
     WHERE n.workspace_id = $1 AND NOT (n.id = ANY(ct.path))
@@ -938,6 +973,7 @@ WITH RECURSIVE cockpit_tree AS (
 SELECT n.id, n.code, n.name,
        COALESCE(ct.project_id, n.project_id)::uuid AS resolved_project_id,
        COALESCE(ct.module_id, n.module_id)::uuid AS resolved_module_id,
+       ct.work_item_id::uuid AS resolved_work_item_id,
        COALESCE(ct.level, 1)::int4 AS level
 FROM cockpit_node n
 LEFT JOIN cockpit_tree ct ON ct.id = n.id
@@ -951,16 +987,18 @@ type ResolveCockpitNodeForTodoByIDParams struct {
 }
 
 type ResolveCockpitNodeForTodoByIDRow struct {
-	ID                pgtype.UUID `json:"id"`
-	Code              string      `json:"code"`
-	Name              string      `json:"name"`
-	ResolvedProjectID pgtype.UUID `json:"resolved_project_id"`
-	ResolvedModuleID  pgtype.UUID `json:"resolved_module_id"`
-	Level             int32       `json:"level"`
+	ID                 pgtype.UUID `json:"id"`
+	Code               string      `json:"code"`
+	Name               string      `json:"name"`
+	ResolvedProjectID  pgtype.UUID `json:"resolved_project_id"`
+	ResolvedModuleID   pgtype.UUID `json:"resolved_module_id"`
+	ResolvedWorkItemID pgtype.UUID `json:"resolved_work_item_id"`
+	Level              int32       `json:"level"`
 }
 
 // Resolves any cockpit_node (L1, L2, L3, L4+) with its inherited project/module
-// binding and 1-based tree level for validation and access checks.
+// binding, the L3 work-item ancestor (when any), and 1-based tree level for
+// validation and access checks.
 func (q *Queries) ResolveCockpitNodeForTodoByID(ctx context.Context, arg ResolveCockpitNodeForTodoByIDParams) (ResolveCockpitNodeForTodoByIDRow, error) {
 	row := q.db.QueryRow(ctx, resolveCockpitNodeForTodoByID, arg.WorkspaceID, arg.ID)
 	var i ResolveCockpitNodeForTodoByIDRow
@@ -970,6 +1008,7 @@ func (q *Queries) ResolveCockpitNodeForTodoByID(ctx context.Context, arg Resolve
 		&i.Name,
 		&i.ResolvedProjectID,
 		&i.ResolvedModuleID,
+		&i.ResolvedWorkItemID,
 		&i.Level,
 	)
 	return i, err

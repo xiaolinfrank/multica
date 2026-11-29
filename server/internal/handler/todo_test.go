@@ -672,7 +672,7 @@ func TestTodoModuleWorkItemAndCockpitNodeLinks(t *testing.T) {
 
 	// 3. Update cockpit node to L1 and clear work item; verify level=1 and work item cleared.
 	updReq := withURLParam(newRequest(http.MethodPatch, "/api/todos/"+created.ID, map[string]any{
-		"linked_cockpit_node_id":  l1ID,
+		"linked_cockpit_node_id":    l1ID,
 		"clear_linked_work_item_id": true,
 	}), "id", created.ID)
 	updRec := httptest.NewRecorder()
@@ -738,5 +738,302 @@ func TestTodoModuleWorkItemAndCockpitNodeLinks(t *testing.T) {
 		if row.ID == privTodo.ID {
 			t.Fatalf("outsider saw private-project cockpit-node todo %s", privTodo.ID)
 		}
+	}
+}
+
+// todoOwnershipFixture builds a public project + module and a 4-level cockpit
+// tree bound as L1->project, L2->module, L3->work item, L4->sub-node.
+type todoOwnershipFixture struct {
+	cockpitID string
+	projectID string
+	moduleID  string
+	l1ID      string
+	l2ID      string
+	l3ID      string
+	l4ID      string
+}
+
+func newTodoOwnershipFixture(t *testing.T, name string) todoOwnershipFixture {
+	t.Helper()
+	ctx := context.Background()
+	projectID := dbfx.Project(t, name+" project", testutil.Cols{"workspace_id": testWorkspaceID})
+	moduleID := dbfx.Module(t, projectID, name+" module", testutil.Cols{"workspace_id": testWorkspaceID})
+	cockpitID := dbfx.Insert(t, "cockpit", testutil.Cols{
+		"workspace_id": testWorkspaceID,
+		"title":        name + " cockpit",
+	})
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(ctx, `DELETE FROM cockpit_node WHERE cockpit_id = $1`, cockpitID)
+		_, _ = testPool.Exec(ctx, `DELETE FROM cockpit WHERE id = $1`, cockpitID)
+	})
+	l1ID := dbfx.Insert(t, "cockpit_node", testutil.Cols{
+		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID,
+		"code": name + "-01", "name": "Program", "project_id": projectID,
+	})
+	l2ID := dbfx.Insert(t, "cockpit_node", testutil.Cols{
+		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID, "parent_id": l1ID,
+		"code": name + "-01.01", "name": "Track", "project_id": projectID, "module_id": moduleID,
+	})
+	l3ID := dbfx.Insert(t, "cockpit_node", testutil.Cols{
+		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID, "parent_id": l2ID,
+		"code": name + "-01.01.01", "name": "Work item",
+	})
+	l4ID := dbfx.Insert(t, "cockpit_node", testutil.Cols{
+		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID, "parent_id": l3ID,
+		"code": name + "-01.01.01.01", "name": "Sub-node",
+	})
+	return todoOwnershipFixture{
+		cockpitID: cockpitID, projectID: projectID, moduleID: moduleID,
+		l1ID: l1ID, l2ID: l2ID, l3ID: l3ID, l4ID: l4ID,
+	}
+}
+
+func doUpdateTodo(t *testing.T, id string, body map[string]any) TodoItemResponse {
+	t.Helper()
+	req := withURLParam(newRequest(http.MethodPatch, "/api/todos/"+id, body), "id", id)
+	rec := httptest.NewRecorder()
+	testHandler.UpdateTodo(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update todo: status %d body=%s", rec.Code, rec.Body.String())
+	}
+	return decodeBody[TodoItemResponse](t, rec)
+}
+
+func todoOwnershipIDs(resp TodoItemResponse) [4]string {
+	value := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	return [4]string{value(resp.ProjectID), value(resp.ModuleID), value(resp.LinkedWorkItemID), value(resp.LinkedCockpitNodeID)}
+}
+
+func TestTodoOwnershipSyncFromPlatformTargets(t *testing.T) {
+	resetTodos(t)
+	f := newTodoOwnershipFixture(t, "SYNC")
+
+	cases := []struct {
+		name string
+		body map[string]any
+		want [4]string
+	}{
+		{
+			name: "project links L1 cockpit node",
+			body: map[string]any{"title": "project only", "project_id": f.projectID},
+			want: [4]string{f.projectID, "", "", f.l1ID},
+		},
+		{
+			name: "module links project and L2 cockpit node",
+			body: map[string]any{"title": "module only", "module_id": f.moduleID},
+			want: [4]string{f.projectID, f.moduleID, "", f.l2ID},
+		},
+		{
+			name: "work item links project, module and L3 cockpit node",
+			body: map[string]any{"title": "work item only", "linked_work_item_id": f.l3ID},
+			want: [4]string{f.projectID, f.moduleID, f.l3ID, f.l3ID},
+		},
+		{
+			name: "L1 cockpit node links project and clears deeper fields",
+			body: map[string]any{"title": "L1", "linked_cockpit_node_id": f.l1ID},
+			want: [4]string{f.projectID, "", "", f.l1ID},
+		},
+		{
+			name: "L2 cockpit node links project and module",
+			body: map[string]any{"title": "L2", "linked_cockpit_node_id": f.l2ID},
+			want: [4]string{f.projectID, f.moduleID, "", f.l2ID},
+		},
+		{
+			name: "L3 cockpit node links project, module and work item",
+			body: map[string]any{"title": "L3", "linked_cockpit_node_id": f.l3ID},
+			want: [4]string{f.projectID, f.moduleID, f.l3ID, f.l3ID},
+		},
+		{
+			name: "L4 cockpit node inherits the L3 work item",
+			body: map[string]any{"title": "L4", "linked_cockpit_node_id": f.l4ID},
+			want: [4]string{f.projectID, f.moduleID, f.l3ID, f.l4ID},
+		},
+	}
+	for _, tc := range cases {
+		_, created := doCreateTodo(t, tc.body, nil)
+		if got := todoOwnershipIDs(created); got != tc.want {
+			t.Fatalf("%s: ownership = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	// Conflicting targets are rejected.
+	bad := newRequest(http.MethodPost, "/api/todos", map[string]any{
+		"title": "conflict", "module_id": f.moduleID, "project_id": dbfx.Project(t, "other", testutil.Cols{"workspace_id": testWorkspaceID}),
+	})
+	badRec := httptest.NewRecorder()
+	testHandler.CreateTodo(badRec, bad)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("conflicting project/module = %d, want 400", badRec.Code)
+	}
+}
+
+func TestTodoListCockpitNodeIncludesDescendants(t *testing.T) {
+	resetTodos(t)
+	f := newTodoOwnershipFixture(t, "DESC")
+
+	_, l1Todo := doCreateTodo(t, map[string]any{"title": "at L1", "linked_cockpit_node_id": f.l1ID}, nil)
+	_, l2Todo := doCreateTodo(t, map[string]any{"title": "at L2", "linked_cockpit_node_id": f.l2ID}, nil)
+	_, l3Todo := doCreateTodo(t, map[string]any{"title": "at L3", "linked_cockpit_node_id": f.l3ID}, nil)
+	_, l4Todo := doCreateTodo(t, map[string]any{"title": "at L4", "linked_cockpit_node_id": f.l4ID}, nil)
+
+	listIDs := func(query string) map[string]bool {
+		t.Helper()
+		req := newRequest(http.MethodGet, "/api/todos?"+query, nil)
+		rec := httptest.NewRecorder()
+		testHandler.ListTodos(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list %s: %d %s", query, rec.Code, rec.Body.String())
+		}
+		out := map[string]bool{}
+		for _, row := range decodeBody[ListTodosResponse](t, rec).Todos {
+			out[row.ID] = true
+		}
+		return out
+	}
+
+	l1List := listIDs("linked_cockpit_node_id=" + f.l1ID)
+	for _, todo := range []TodoItemResponse{l1Todo, l2Todo, l3Todo, l4Todo} {
+		if !l1List[todo.ID] {
+			t.Fatalf("L1 filter missed %q", todo.Title)
+		}
+	}
+	l2List := listIDs("linked_cockpit_node_id=" + f.l2ID)
+	if l2List[l1Todo.ID] {
+		t.Fatalf("L2 filter returned the L1-only todo")
+	}
+	for _, todo := range []TodoItemResponse{l2Todo, l3Todo, l4Todo} {
+		if !l2List[todo.ID] {
+			t.Fatalf("L2 filter missed %q", todo.Title)
+		}
+	}
+}
+
+func TestTodoIssueOwnershipInheritance(t *testing.T) {
+	resetTodos(t)
+	f := newTodoOwnershipFixture(t, "ISSUE")
+
+	workItemIssue := dbfx.Issue(t, "work item issue", testutil.Cols{
+		"project_id": f.projectID, "module_id": f.moduleID, "work_item_id": f.l3ID,
+	})
+	moduleIssue := dbfx.Issue(t, "module issue", testutil.Cols{
+		"project_id": f.projectID, "module_id": f.moduleID,
+	})
+	projectIssue := dbfx.Issue(t, "project issue", testutil.Cols{
+		"project_id": f.projectID,
+	})
+	otherModule := dbfx.Module(t, f.projectID, "override module", testutil.Cols{"workspace_id": testWorkspaceID})
+
+	// 1. No explicit scope inherits all 4 fields from a work-item issue.
+	_, inherited := doCreateTodo(t, map[string]any{
+		"title": "inherit work item", "linked_issue_id": workItemIssue,
+	}, nil)
+	if got, want := todoOwnershipIDs(inherited), [4]string{f.projectID, f.moduleID, f.l3ID, f.l3ID}; got != want {
+		t.Fatalf("work item inheritance = %v, want %v", got, want)
+	}
+
+	// 2. Module issue inherits project, module and L2 node.
+	_, moduleInherited := doCreateTodo(t, map[string]any{
+		"title": "inherit module", "linked_issue_id": moduleIssue,
+	}, nil)
+	if got, want := todoOwnershipIDs(moduleInherited), [4]string{f.projectID, f.moduleID, "", f.l2ID}; got != want {
+		t.Fatalf("module inheritance = %v, want %v", got, want)
+	}
+
+	// 3. Project issue inherits project and L1 node.
+	_, projectInherited := doCreateTodo(t, map[string]any{
+		"title": "inherit project", "linked_issue_id": projectIssue,
+	}, nil)
+	if got, want := todoOwnershipIDs(projectInherited), [4]string{f.projectID, "", "", f.l1ID}; got != want {
+		t.Fatalf("project inheritance = %v, want %v", got, want)
+	}
+
+	// 4. An explicit module overrides the issue's work item.
+	_, overridden := doCreateTodo(t, map[string]any{
+		"title": "override", "linked_issue_id": workItemIssue, "module_id": otherModule,
+	}, nil)
+	if got, want := todoOwnershipIDs(overridden), [4]string{f.projectID, otherModule, "", ""}; got != want {
+		t.Fatalf("explicit override = %v, want %v", got, want)
+	}
+
+	// 5. PATCH linking an issue onto an unowned todo inherits its scope.
+	_, unowned := doCreateTodo(t, map[string]any{"title": "unowned"}, nil)
+	linked := doUpdateTodo(t, unowned.ID, map[string]any{"linked_issue_id": workItemIssue})
+	if got, want := todoOwnershipIDs(linked), [4]string{f.projectID, f.moduleID, f.l3ID, f.l3ID}; got != want {
+		t.Fatalf("PATCH inheritance = %v, want %v", got, want)
+	}
+
+	// 6. PATCH linking an issue onto an already-owned todo preserves its scope.
+	_, owned := doCreateTodo(t, map[string]any{"title": "owned", "project_id": f.projectID}, nil)
+	preserved := doUpdateTodo(t, owned.ID, map[string]any{"linked_issue_id": workItemIssue})
+	if got, want := todoOwnershipIDs(preserved), [4]string{f.projectID, "", "", f.l1ID}; got != want {
+		t.Fatalf("PATCH preserved ownership = %v, want %v", got, want)
+	}
+}
+
+func TestTodoCommentMentionInheritsIssueOwnership(t *testing.T) {
+	resetTodos(t)
+	f := newTodoOwnershipFixture(t, "MENTION")
+	memberID := newTodoMember(t, "member")
+	issueID := dbfx.Issue(t, "comment ownership", testutil.Cols{
+		"project_id": f.projectID, "module_id": f.moduleID, "work_item_id": f.l3ID,
+	})
+
+	body := map[string]any{
+		"content": fmt.Sprintf("[@Alice](mention://member/%s) please confirm", memberID),
+	}
+	req := withURLParam(newRequest(http.MethodPost, "/api/issues/"+issueID+"/comments", body), "id", issueID)
+	rec := httptest.NewRecorder()
+	testHandler.CreateComment(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create comment: %d %s", rec.Code, rec.Body.String())
+	}
+	comment := decodeBody[CommentResponse](t, rec)
+	if len(comment.CreatedTodos) != 1 {
+		t.Fatalf("created_todos = %+v", comment.CreatedTodos)
+	}
+	if got, want := todoOwnershipIDs(comment.CreatedTodos[0]), [4]string{f.projectID, f.moduleID, f.l3ID, f.l3ID}; got != want {
+		t.Fatalf("comment mention ownership = %v, want %v", got, want)
+	}
+}
+
+func TestTodoClearOwnership(t *testing.T) {
+	resetTodos(t)
+	f := newTodoOwnershipFixture(t, "CLEAR")
+
+	newL4 := func(title string) TodoItemResponse {
+		t.Helper()
+		_, created := doCreateTodo(t, map[string]any{"title": title, "linked_cockpit_node_id": f.l4ID}, nil)
+		return created
+	}
+
+	// Clearing the project (or the cockpit node) clears all four ownership fields.
+	for _, body := range []map[string]any{
+		{"clear_project_id": true},
+		{"clear_linked_cockpit_node_id": true},
+	} {
+		todo := newL4("clear all")
+		cleared := doUpdateTodo(t, todo.ID, body)
+		if got := todoOwnershipIDs(cleared); got != [4]string{"", "", "", ""} {
+			t.Fatalf("clear %v ownership = %v", body, got)
+		}
+	}
+
+	// Clearing the work item falls the cockpit node back to the L2 module node.
+	todo := newL4("clear work item")
+	clearedWorkItem := doUpdateTodo(t, todo.ID, map[string]any{"clear_linked_work_item_id": true})
+	if got, want := todoOwnershipIDs(clearedWorkItem), [4]string{f.projectID, f.moduleID, "", f.l2ID}; got != want {
+		t.Fatalf("clear work item = %v, want %v", got, want)
+	}
+
+	// Clearing the module also clears the work item and falls back to the L1 project node.
+	todo = newL4("clear module")
+	clearedModule := doUpdateTodo(t, todo.ID, map[string]any{"clear_module_id": true})
+	if got, want := todoOwnershipIDs(clearedModule), [4]string{f.projectID, "", "", f.l1ID}; got != want {
+		t.Fatalf("clear module = %v, want %v", got, want)
 	}
 }

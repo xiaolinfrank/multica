@@ -35,7 +35,8 @@
     "mention_cockpit": "Categories du cockpit et elements de travail",
     "remove_module": "Retirer le module lie",
     "remove_work_item": "Retirer element de travail",
-    "remove_cockpit_node": "Retirer la categorie du cockpit"
+    "remove_cockpit_node": "Retirer la categorie du cockpit",
+    "mention_scope": "Projets, modules et cockpit"
   },
   "filters": {
     "search": "Rechercher des tâches",
@@ -90,7 +91,8 @@
     "dismiss_pinned": "Fermer",
     "open_module": "Ouvrir le module {{name}}",
     "open_work_item": "Ouvrir element de travail {{name}}",
-    "open_cockpit_node": "Ouvrir la categorie {{name}}"
+    "open_cockpit_node": "Ouvrir la categorie {{name}}",
+    "open_project": "Ouvrir le projet {{name}}"
   },
   "delete": {
     "title": "Supprimer cette tâche ?",
@@ -185,13 +187,14 @@
     "set_due": "Échéance"
   },
   "scope": {
-    "trigger_empty": "Projet / Module",
-    "search_placeholder": "Rechercher projets, modules ou elements de travail...",
+    "trigger_empty": "Perimetre / Cockpit",
+    "search_placeholder": "Rechercher projets, modules, elements de travail ou categories du cockpit...",
     "clear": "Effacer le perimetre",
     "projects": "Projets",
     "modules": "Modules",
     "work_items": "Elements de travail",
-    "empty": "Aucun projet, module ou element de travail correspondant"
+    "empty": "Aucun projet, module, element de travail ou categorie du cockpit correspondant",
+    "cockpit": "Categories du cockpit"
   },
   "cockpit": {
     "trigger_empty": "Categorie du cockpit",

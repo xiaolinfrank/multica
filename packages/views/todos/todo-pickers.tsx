@@ -49,9 +49,16 @@ import { PriorityIcon } from "../issues/components/priority-icon";
 import { PickerItem, PropertyPicker } from "../issues/components/pickers/property-picker";
 import { useLocale, useT } from "../i18n";
 import {
+  EMPTY_TODO_SCOPE,
   formatCockpitNodeLabel,
+  formatLinkedScopeLabel,
+  isCockpitNodeFinest,
+  isScopeEmpty,
+  scopeFromCockpitNode,
+  scopeFromModule,
+  scopeFromProject,
   type FlatCockpitNodeOption,
-  type LinkedCockpitNodeRef,
+  type TodoScopeSelection,
 } from "./todo-cockpit-tree";
 import type { LinkedIssueRef } from "./todo-mention-popover";
 import { todayDateOnly } from "./todo-shared";
@@ -685,7 +692,14 @@ export function TodoIssuePicker({
                 key={issue.id}
                 type="button"
                 onClick={() => {
-                  onChange({ id: issue.id, identifier: issue.identifier, title: issue.title });
+                  onChange({
+                    id: issue.id,
+                    identifier: issue.identifier,
+                    title: issue.title,
+                    project_id: issue.project_id,
+                    module_id: issue.module_id,
+                    work_item_id: issue.work_item_id,
+                  });
                   setOpen(false);
                 }}
                 className={cn(
@@ -711,15 +725,6 @@ export function TodoIssuePicker({
   );
 }
 
-export interface TodoScopeSelection {
-  projectId: string | null;
-  moduleId: string | null;
-  workItemId: string | null;
-  moduleTitle?: string | null;
-  workItemCode?: string | null;
-  workItemName?: string | null;
-}
-
 const EMPTY_MODULES: Module[] = [];
 const EMPTY_FLAT_NODES: FlatCockpitNodeOption[] = [];
 
@@ -728,11 +733,6 @@ function matchesQuery(text: string, query: string): boolean {
   return text.toLowerCase().includes(query) || matchesPinyin(text, query);
 }
 
-/**
- * Unified platform ownership picker for Todos: Project -> Module -> L3 Work item.
- * Keeps the toolbar compact (one pill instead of three) while supporting both
- * hierarchical drill-down and instant search with Pinyin matching.
- */
 export function TodoScopePicker({
   projects,
   modules = EMPTY_MODULES,
@@ -759,26 +759,45 @@ export function TodoScopePicker({
   const [query, setQuery] = useState("");
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(() => new Set());
   const [expandedModuleIds, setExpandedModuleIds] = useState<Set<string>>(() => new Set());
-
-  // Auto-expand the active path when opening so the current selection is immediately visible.
-  useEffect(() => {
-    if (!open) return;
-    if (value.projectId) {
-      setExpandedProjectIds((prev) => (prev.has(value.projectId!) ? prev : new Set([...prev, value.projectId!])));
-    }
-    if (value.moduleId) {
-      setExpandedModuleIds((prev) => (prev.has(value.moduleId!) ? prev : new Set([...prev, value.moduleId!])));
-    }
-  }, [open, value.moduleId, value.projectId]);
+  const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(() => new Set());
 
   const projectById = useMemo(
     () => new Map(projects.map((project) => [project.id, project])),
     [projects],
   );
-  const moduleById = useMemo(
-    () => new Map(modules.map((mod) => [mod.id, mod])),
-    [modules],
+  const moduleById = useMemo(() => new Map(modules.map((mod) => [mod.id, mod])), [modules]);
+  const nodeById = useMemo(
+    () => new Map(cockpitNodes.map((node) => [node.id, node])),
+    [cockpitNodes],
   );
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string, FlatCockpitNodeOption[]>();
+    for (const node of cockpitNodes) {
+      if (!node.parentId) continue;
+      const list = map.get(node.parentId) ?? [];
+      list.push(node);
+      map.set(node.parentId, list);
+    }
+    return map;
+  }, [cockpitNodes]);
+  const l1ByProject = useMemo(() => {
+    const map = new Map<string, FlatCockpitNodeOption>();
+    for (const node of cockpitNodes) {
+      if (node.level === 1 && node.directProjectId && !node.directModuleId) {
+        map.set(node.directProjectId, node);
+      }
+    }
+    return map;
+  }, [cockpitNodes]);
+  const l2ByModule = useMemo(() => {
+    const map = new Map<string, FlatCockpitNodeOption>();
+    for (const node of cockpitNodes) {
+      if (node.level === 2 && node.directModuleId) {
+        map.set(node.directModuleId, node);
+      }
+    }
+    return map;
+  }, [cockpitNodes]);
   const modulesByProject = useMemo(() => {
     const map = new Map<string, Module[]>();
     for (const mod of modules) {
@@ -788,69 +807,86 @@ export function TodoScopePicker({
     }
     return map;
   }, [modules]);
-
-  const workItems = useMemo(
-    () => cockpitNodes.filter((node) => node.isWorkItem),
-    [cockpitNodes],
-  );
-  const workItemsByModule = useMemo(() => {
-    const map = new Map<string, FlatCockpitNodeOption[]>();
-    for (const wi of workItems) {
-      if (!wi.resolvedModuleId) continue;
-      const list = map.get(wi.resolvedModuleId) ?? [];
-      list.push(wi);
-      map.set(wi.resolvedModuleId, list);
-    }
-    return map;
-  }, [workItems]);
-  const unboundWorkItems = useMemo(
-    () => workItems.filter((wi) => !wi.resolvedModuleId),
-    [workItems],
-  );
-
-  const q = query.trim().toLowerCase();
-  const filteredProjects = useMemo(
-    () => projects.filter((project) => matchesQuery(project.title, q)),
-    [projects, q],
-  );
-  const filteredModules = useMemo(
+  const unboundRoots = useMemo(
     () =>
-      modules.filter((mod) => {
-        const proj = projectById.get(mod.project_id);
-        return matchesQuery(mod.title, q) || (proj ? matchesQuery(proj.title, q) : false);
-      }),
-    [modules, projectById, q],
-  );
-  const filteredWorkItems = useMemo(
-    () =>
-      workItems.filter(
-        (wi) =>
-          matchesQuery(wi.code, q) ||
-          matchesQuery(wi.name, q) ||
-          matchesQuery(formatCockpitNodeLabel(wi.code, wi.name), q),
+      cockpitNodes.filter(
+        (node) =>
+          !node.parentId && (!node.resolvedProjectId || !projectById.has(node.resolvedProjectId)),
       ),
-    [workItems, q],
+    [cockpitNodes, projectById],
   );
+
+  // Auto-expand the active path when opening so the current selection is immediately visible.
+  useEffect(() => {
+    if (!open) return;
+    const activeProject = value.projectId ?? (
+      value.cockpitNodeId ? (nodeById.get(value.cockpitNodeId)?.resolvedProjectId ?? null) : null
+    );
+    if (activeProject) {
+      setExpandedProjectIds((prev) => (prev.has(activeProject) ? prev : new Set([...prev, activeProject])));
+    }
+    const activeModule = value.moduleId ?? (
+      value.cockpitNodeId ? (nodeById.get(value.cockpitNodeId)?.resolvedModuleId ?? null) : null
+    );
+    if (activeModule) {
+      setExpandedModuleIds((prev) => (prev.has(activeModule) ? prev : new Set([...prev, activeModule])));
+    }
+    let node = value.cockpitNodeId
+      ? nodeById.get(value.cockpitNodeId)
+      : value.workItemId
+        ? nodeById.get(value.workItemId)
+        : undefined;
+    const path: string[] = [];
+    while (node) {
+      path.push(node.id);
+      node = node.parentId ? nodeById.get(node.parentId) : undefined;
+    }
+    if (path.length > 0) {
+      setExpandedNodeIds((prev) => new Set([...prev, ...path]));
+    }
+  }, [open, value.cockpitNodeId, value.moduleId, value.projectId, value.workItemId, nodeById]);
+
+  const toggle = (setter: typeof setExpandedProjectIds, id: string) => {
+    setter((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const selectedProject = value.projectId ? projectById.get(value.projectId) : undefined;
   const selectedModule = value.moduleId ? moduleById.get(value.moduleId) : undefined;
-  const selectedWorkItem = value.workItemId
-    ? cockpitNodes.find((node) => node.id === value.workItemId)
-    : undefined;
-
-  const hasValue = Boolean(value.projectId || value.moduleId || value.workItemId);
-  const workItemDisplay = selectedWorkItem
-    ? formatCockpitNodeLabel(selectedWorkItem.code, selectedWorkItem.name)
+  const selectedNode = value.cockpitNodeId ? nodeById.get(value.cockpitNodeId) : undefined;
+  const selectedLevel = selectedNode?.level ?? value.cockpitNodeLevel ?? null;
+  const projectTitle = selectedProject?.title ?? "";
+  const moduleTitle = selectedModule?.title ?? value.moduleTitle ?? "";
+  const workItemLabel = selectedNode?.isWorkItem
+    ? formatCockpitNodeLabel(selectedNode.code, selectedNode.name)
     : formatCockpitNodeLabel(value.workItemCode, value.workItemName);
-  const moduleDisplay = selectedModule?.title ?? value.moduleTitle ?? "";
-  const triggerText = value.workItemId
-    ? workItemDisplay || t(($) => $.scope.work_items)
-    : value.moduleId
-      ? moduleDisplay || t(($) => $.scope.modules)
-      : selectedProject
-        ? selectedProject.title
-        : t(($) => $.scope.trigger_empty);
-  const fullTooltip = [selectedProject?.title, moduleDisplay, workItemDisplay].filter(Boolean).join(" / ");
+  const cockpitLabel = formatCockpitNodeLabel(
+    selectedNode?.code ?? value.cockpitNodeCode,
+    selectedNode?.name ?? value.cockpitNodeName,
+  );
+  const scopeIsEmpty = isScopeEmpty(value);
+  const showCockpitLevel = isCockpitNodeFinest(value, selectedLevel);
+  const cockpitCode = selectedNode?.code ?? value.cockpitNodeCode ?? "";
+
+  const triggerText = showCockpitLevel
+    ? cockpitLabel || t(($) => $.scope.trigger_empty)
+    : value.workItemId
+      ? workItemLabel || t(($) => $.scope.work_items)
+      : value.moduleId
+        ? formatLinkedScopeLabel(cockpitCode, moduleTitle) || t(($) => $.scope.modules)
+        : value.projectId
+          ? formatLinkedScopeLabel(cockpitCode, projectTitle) || t(($) => $.scope.projects)
+          : t(($) => $.scope.trigger_empty);
+  const fullTooltip = [
+    projectTitle,
+    moduleTitle,
+    workItemLabel,
+    showCockpitLevel ? cockpitLabel : "",
+  ].filter(Boolean).join(" / ");
 
   const commit = (next: TodoScopeSelection) => {
     onChange(next);
@@ -858,25 +894,153 @@ export function TodoScopePicker({
     setQuery("");
   };
 
-  const toggleProjectExpand = (id: string) => {
-    setExpandedProjectIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
+  type ScopeCandidate =
+    | { kind: "project"; key: string; project: Project; node?: FlatCockpitNodeOption }
+    | { kind: "module"; key: string; module: Module; node?: FlatCockpitNodeOption; projectTitle?: string }
+    | { kind: "cockpit"; key: string; node: FlatCockpitNodeOption };
+
+  const candidates = useMemo<ScopeCandidate[]>(() => {
+    const projectCandidates: ScopeCandidate[] = projects.map((project) => ({
+      kind: "project",
+      key: `project:${project.id}`,
+      project,
+      node: l1ByProject.get(project.id),
+    }));
+    const moduleCandidates: ScopeCandidate[] = modules.map((mod) => ({
+      kind: "module",
+      key: `module:${mod.id}`,
+      module: mod,
+      node: l2ByModule.get(mod.id),
+      projectTitle: projectById.get(mod.project_id)?.title,
+    }));
+    const cockpitCandidates: ScopeCandidate[] = cockpitNodes
+      .filter((node) => {
+        if (node.level === 1 && node.directProjectId && !node.directModuleId) {
+          return !projectById.has(node.directProjectId);
+        }
+        if (node.level === 2 && node.directModuleId) {
+          return !moduleById.has(node.directModuleId);
+        }
+        return true;
+      })
+      .map((node) => ({ kind: "cockpit", key: `cockpit:${node.id}`, node }));
+    return [...projectCandidates, ...moduleCandidates, ...cockpitCandidates];
+  }, [cockpitNodes, l1ByProject, l2ByModule, moduleById, modules, projectById, projects]);
+
+  const q = query.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    if (!q) return candidates;
+    return candidates.filter((candidate) => {
+      if (candidate.kind === "project") {
+        return (
+          matchesQuery(candidate.project.title, q) ||
+          (candidate.node ? matchesQuery(candidate.node.code, q) || matchesQuery(candidate.node.name, q) : false)
+        );
+      }
+      if (candidate.kind === "module") {
+        return (
+          matchesQuery(candidate.module.title, q) ||
+          (candidate.projectTitle ? matchesQuery(candidate.projectTitle, q) : false) ||
+          (candidate.node
+            ? matchesQuery(candidate.node.code, q) ||
+              matchesQuery(candidate.node.name, q) ||
+              candidate.node.ancestors.some((ancestor) => matchesQuery(ancestor, q))
+            : false)
+        );
+      }
+      return (
+        matchesQuery(candidate.node.code, q) ||
+        matchesQuery(candidate.node.name, q) ||
+        matchesQuery(formatCockpitNodeLabel(candidate.node.code, candidate.node.name), q) ||
+        candidate.node.ancestors.some((ancestor) => matchesQuery(ancestor, q))
+      );
     });
-  };
-  const toggleModuleExpand = (id: string) => {
-    setExpandedModuleIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  }, [candidates, q]);
+
+  const commitCandidate = (candidate: ScopeCandidate) => {
+    if (candidate.kind === "project") {
+      commit(scopeFromProject(candidate.project.id, cockpitNodes));
+    } else if (candidate.kind === "module") {
+      commit(scopeFromModule(candidate.module, cockpitNodes));
+    } else {
+      commit(scopeFromCockpitNode(candidate.node, modules, cockpitNodes));
+    }
   };
 
-  const hasSearchHits =
-    filteredProjects.length > 0 || filteredModules.length > 0 || filteredWorkItems.length > 0;
+  const renderCockpitBranch = (
+    node: FlatCockpitNodeOption,
+    options?: { skipModuleNodes?: boolean },
+  ): ReactNode => {
+    const rawChildren = childrenByParent.get(node.id) ?? EMPTY_FLAT_NODES;
+    const children = options?.skipModuleNodes
+      ? rawChildren.filter((child) => !child.directModuleId)
+      : rawChildren;
+    const expanded = expandedNodeIds.has(node.id);
+    const selected = value.cockpitNodeId === node.id;
+    const Icon = node.isWorkItem
+      ? ListTree
+      : node.level === 1
+        ? FolderKanban
+        : node.level === 2
+          ? Blocks
+          : Layers;
+    return (
+      <div key={node.id} className="flex flex-col">
+        <div className="flex items-center gap-0.5">
+          {children.length > 0 ? (
+            <button
+              type="button"
+              aria-label={formatCockpitNodeLabel(node.code, node.name)}
+              aria-expanded={expanded}
+              onClick={() => toggle(setExpandedNodeIds, node.id)}
+              className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <ChevronRight
+                aria-hidden
+                className={cn("size-3.5 transition-transform duration-150", expanded && "rotate-90")}
+              />
+            </button>
+          ) : (
+            <span className="size-6 shrink-0" />
+          )}
+          <button
+            type="button"
+            data-scope-node-option={node.id}
+            onClick={() => commit(scopeFromCockpitNode(node, modules, cockpitNodes))}
+            className={cn(
+              "flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1.5 text-left text-caption transition-colors hover:bg-accent",
+              selected && "bg-accent/70 font-medium",
+            )}
+          >
+            <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="shrink-0 rounded-xs bg-muted px-1 font-mono text-micro text-muted-foreground">
+              {t(($) => $.cockpit.level_tag, { level: node.level })}
+            </span>
+            <span className="shrink-0 font-mono text-micro text-muted-foreground">{node.code}</span>
+            <span className="min-w-0 flex-1 truncate text-foreground">{node.name}</span>
+            {selected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
+          </button>
+        </div>
+        {expanded && children.length > 0 ? (
+          <div className="ml-4 flex flex-col gap-0.5 border-l border-border/60 pl-1.5">
+            {children.map((child) => renderCockpitBranch(child))}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const hasSearchHits = filtered.length > 0;
+  const allSearchGroups: Array<{ kind: ScopeCandidate["kind"]; label: string; items: ScopeCandidate[] }> = [
+    { kind: "project", label: t(($) => $.scope.projects), items: filtered.filter((c) => c.kind === "project") },
+    { kind: "module", label: t(($) => $.scope.modules), items: filtered.filter((c) => c.kind === "module") },
+    {
+      kind: "cockpit",
+      label: t(($) => $.scope.cockpit),
+      items: filtered.filter((c) => c.kind === "cockpit"),
+    },
+  ];
+  const searchGroups = allSearchGroups.filter((group) => group.items.length > 0);
 
   return (
     <Popover
@@ -896,24 +1060,32 @@ export function TodoScopePicker({
             onClick={(event) => event.stopPropagation()}
             className={cn(
               TODO_PILL_CLASS,
-              hasValue && "text-foreground",
+              !scopeIsEmpty && "text-foreground",
+              showCockpitLevel && "border-brand/30 bg-brand/5 text-brand",
               className,
             )}
           >
-            {value.workItemId ? (
+            {showCockpitLevel ? (
+              <Layers aria-hidden className="size-3.5 shrink-0" />
+            ) : value.workItemId ? (
               <ListTree aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
             ) : value.moduleId ? (
               <Blocks aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
             ) : (
               <FolderKanban aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
             )}
+            {showCockpitLevel && selectedLevel ? (
+              <span className="shrink-0 rounded-xs bg-brand/10 px-1 font-mono text-micro text-brand">
+                {t(($) => $.cockpit.level_tag, { level: selectedLevel })}
+              </span>
+            ) : null}
             <span className="truncate">{triggerText}</span>
           </button>
         }
       />
       <PopoverContent
         align={align}
-        className="w-76 p-0"
+        className="w-80 p-0"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="relative border-b border-border/70 p-2">
@@ -929,10 +1101,10 @@ export function TodoScopePicker({
         </div>
 
         <div className="max-h-72 overflow-y-auto p-1">
-          {hasValue ? (
+          {!scopeIsEmpty ? (
             <button
               type="button"
-              onClick={() => commit({ projectId: null, moduleId: null, workItemId: null })}
+              onClick={() => commit({ ...EMPTY_TODO_SCOPE })}
               className="mb-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-caption text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
               <X aria-hidden className="size-3.5 shrink-0" />
@@ -943,97 +1115,114 @@ export function TodoScopePicker({
           {q ? (
             hasSearchHits ? (
               <div className="flex flex-col gap-1">
-                {filteredProjects.length > 0 ? (
-                  <div>
+                {searchGroups.map((group, groupIndex) => (
+                  <div key={group.kind} className={cn(groupIndex > 0 && "border-t border-border/60 pt-1")}>
                     <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
-                      {t(($) => $.scope.projects)}
+                      {group.label}
                     </div>
-                    {filteredProjects.map((project) => {
-                      const active = value.projectId === project.id && !value.moduleId && !value.workItemId;
+                    {group.items.map((candidate) => {
+                      if (candidate.kind === "project") {
+                        const active =
+                          value.projectId === candidate.project.id &&
+                          !value.moduleId &&
+                          !value.workItemId &&
+                          (!value.cockpitNodeId || value.cockpitNodeId === candidate.node?.id);
+                        return (
+                          <button
+                            key={candidate.key}
+                            type="button"
+                            data-scope-project-option={candidate.project.id}
+                            onClick={() => commitCandidate(candidate)}
+                            className={cn(
+                              "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-caption transition-colors hover:bg-accent",
+                              active && "bg-accent/70 font-medium",
+                            )}
+                          >
+                            <FolderKanban aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                            {candidate.node ? (
+                              <>
+                                <span className="shrink-0 rounded-xs bg-muted px-1 font-mono text-micro text-muted-foreground">
+                                  {t(($) => $.cockpit.level_tag, { level: 1 })}
+                                </span>
+                                <span className="shrink-0 font-mono text-micro text-muted-foreground">
+                                  {candidate.node.code}
+                                </span>
+                              </>
+                            ) : null}
+                            <span className="min-w-0 flex-1 truncate text-foreground">
+                              {candidate.project.title}
+                            </span>
+                            {active ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
+                          </button>
+                        );
+                      }
+                      if (candidate.kind === "module") {
+                        const active =
+                          value.moduleId === candidate.module.id &&
+                          !value.workItemId &&
+                          (!value.cockpitNodeId || value.cockpitNodeId === candidate.node?.id);
+                        return (
+                          <button
+                            key={candidate.key}
+                            type="button"
+                            data-scope-module-option={candidate.module.id}
+                            onClick={() => commitCandidate(candidate)}
+                            className={cn(
+                              "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-caption transition-colors hover:bg-accent",
+                              active && "bg-accent/70 font-medium",
+                            )}
+                          >
+                            <Blocks aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                            {candidate.node ? (
+                              <>
+                                <span className="shrink-0 rounded-xs bg-muted px-1 font-mono text-micro text-muted-foreground">
+                                  {t(($) => $.cockpit.level_tag, { level: 2 })}
+                                </span>
+                                <span className="shrink-0 font-mono text-micro text-muted-foreground">
+                                  {candidate.node.code}
+                                </span>
+                              </>
+                            ) : null}
+                            <span className="flex min-w-0 flex-1 flex-col">
+                              <span className="truncate text-foreground">{candidate.module.title}</span>
+                              {candidate.projectTitle ? (
+                                <span className="truncate text-micro text-muted-foreground">
+                                  {candidate.projectTitle}
+                                </span>
+                              ) : null}
+                            </span>
+                            {active ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
+                          </button>
+                        );
+                      }
+                      const node = candidate.node;
+                      const active = value.cockpitNodeId === node.id;
+                      const breadcrumb = node.ancestors.join(" / ");
+                      const Icon = node.isWorkItem
+                        ? ListTree
+                        : node.level === 1
+                          ? FolderKanban
+                          : node.level === 2
+                            ? Blocks
+                            : Layers;
                       return (
                         <button
-                          key={project.id}
+                          key={candidate.key}
                           type="button"
-                          onClick={() => commit({ projectId: project.id, moduleId: null, workItemId: null })}
+                          data-scope-node-option={node.id}
+                          onClick={() => commitCandidate(candidate)}
                           className={cn(
                             "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-caption transition-colors hover:bg-accent",
                             active && "bg-accent/70 font-medium",
                           )}
                         >
-                          <FolderKanban aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                          <span className="min-w-0 flex-1 truncate text-foreground">{project.title}</span>
-                          {active ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : null}
-
-                {filteredModules.length > 0 ? (
-                  <div className={cn(filteredProjects.length > 0 && "border-t border-border/60 pt-1")}>
-                    <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
-                      {t(($) => $.scope.modules)}
-                    </div>
-                    {filteredModules.map((mod) => {
-                      const active = value.moduleId === mod.id && !value.workItemId;
-                      const proj = projectById.get(mod.project_id);
-                      return (
-                        <button
-                          key={mod.id}
-                          type="button"
-                          onClick={() =>
-                            commit({
-                              projectId: mod.project_id,
-                              moduleId: mod.id,
-                              workItemId: null,
-                              moduleTitle: mod.title,
-                            })}
-                          className={cn(
-                            "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-caption transition-colors hover:bg-accent",
-                            active && "bg-accent/70 font-medium",
-                          )}
-                        >
-                          <Blocks aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                          <span className="flex min-w-0 flex-1 flex-col">
-                            <span className="truncate text-foreground">{mod.title}</span>
-                            {proj ? <span className="truncate text-micro text-muted-foreground">{proj.title}</span> : null}
+                          <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                          <span className="shrink-0 rounded-xs bg-muted px-1 font-mono text-micro text-muted-foreground">
+                            {t(($) => $.cockpit.level_tag, { level: node.level })}
                           </span>
-                          {active ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : null}
-
-                {filteredWorkItems.length > 0 ? (
-                  <div className={cn((filteredProjects.length > 0 || filteredModules.length > 0) && "border-t border-border/60 pt-1")}>
-                    <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
-                      {t(($) => $.scope.work_items)}
-                    </div>
-                    {filteredWorkItems.map((wi) => {
-                      const active = value.workItemId === wi.id;
-                      const breadcrumb = wi.ancestors.join(" / ");
-                      return (
-                        <button
-                          key={wi.id}
-                          type="button"
-                          onClick={() =>
-                            commit({
-                              projectId: wi.resolvedProjectId,
-                              moduleId: wi.resolvedModuleId,
-                              workItemId: wi.id,
-                              workItemCode: wi.code,
-                              workItemName: wi.name,
-                            })}
-                          className={cn(
-                            "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-caption transition-colors hover:bg-accent",
-                            active && "bg-accent/70 font-medium",
-                          )}
-                        >
-                          <ListTree aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                           <span className="flex min-w-0 flex-1 flex-col">
                             <span className="truncate text-foreground">
-                              {formatCockpitNodeLabel(wi.code, wi.name)}
+                              {formatCockpitNodeLabel(node.code, node.name)}
                             </span>
                             {breadcrumb ? (
                               <span className="truncate text-micro text-muted-foreground">{breadcrumb}</span>
@@ -1044,7 +1233,7 @@ export function TodoScopePicker({
                       );
                     })}
                   </div>
-                ) : null}
+                ))}
               </div>
             ) : (
               <div className="px-2 py-4 text-center text-caption text-muted-foreground">
@@ -1055,17 +1244,25 @@ export function TodoScopePicker({
             <div className="flex flex-col gap-0.5">
               {projects.map((project) => {
                 const projectModules = modulesByProject.get(project.id) ?? EMPTY_MODULES;
+                const l1 = l1ByProject.get(project.id);
+                const l1Children = l1 ? (childrenByParent.get(l1.id) ?? EMPTY_FLAT_NODES) : EMPTY_FLAT_NODES;
+                const legacyChildren = l1Children.filter((child) => !child.directModuleId);
+                const expandable = projectModules.length > 0 || legacyChildren.length > 0;
                 const expanded = expandedProjectIds.has(project.id);
-                const selected = value.projectId === project.id && !value.moduleId && !value.workItemId;
+                const selected =
+                  value.projectId === project.id &&
+                  !value.moduleId &&
+                  !value.workItemId &&
+                  (!value.cockpitNodeId || value.cockpitNodeId === l1?.id);
                 return (
                   <div key={project.id} className="flex flex-col">
                     <div className="flex items-center gap-0.5">
-                      {projectModules.length > 0 ? (
+                      {expandable ? (
                         <button
                           type="button"
                           aria-label={project.title}
                           aria-expanded={expanded}
-                          onClick={() => toggleProjectExpand(project.id)}
+                          onClick={() => toggle(setExpandedProjectIds, project.id)}
                           className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
                         >
                           <ChevronRight
@@ -1078,13 +1275,22 @@ export function TodoScopePicker({
                       )}
                       <button
                         type="button"
-                        onClick={() => commit({ projectId: project.id, moduleId: null, workItemId: null })}
+                        data-scope-project-option={project.id}
+                        onClick={() => commit(scopeFromProject(project.id, cockpitNodes))}
                         className={cn(
-                          "flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-caption transition-colors hover:bg-accent",
+                          "flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1.5 text-left text-caption transition-colors hover:bg-accent",
                           selected && "bg-accent/70 font-medium",
                         )}
                       >
                         <FolderKanban aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                        {l1 ? (
+                          <>
+                            <span className="shrink-0 rounded-xs bg-muted px-1 font-mono text-micro text-muted-foreground">
+                              {t(($) => $.cockpit.level_tag, { level: 1 })}
+                            </span>
+                            <span className="shrink-0 font-mono text-micro text-muted-foreground">{l1.code}</span>
+                          </>
+                        ) : null}
                         <span className="min-w-0 flex-1 truncate text-foreground">{project.title}</span>
                         {selected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
                       </button>
@@ -1093,18 +1299,22 @@ export function TodoScopePicker({
                     {expanded ? (
                       <div className="ml-4 flex flex-col gap-0.5 border-l border-border/60 pl-1.5">
                         {projectModules.map((mod) => {
-                          const modWorkItems = workItemsByModule.get(mod.id) ?? EMPTY_FLAT_NODES;
+                          const l2 = l2ByModule.get(mod.id);
+                          const l2Children = l2 ? (childrenByParent.get(l2.id) ?? EMPTY_FLAT_NODES) : EMPTY_FLAT_NODES;
                           const modExpanded = expandedModuleIds.has(mod.id);
-                          const modSelected = value.moduleId === mod.id && !value.workItemId;
+                          const modSelected =
+                            value.moduleId === mod.id &&
+                            !value.workItemId &&
+                            (!value.cockpitNodeId || value.cockpitNodeId === l2?.id);
                           return (
                             <div key={mod.id} className="flex flex-col">
                               <div className="flex items-center gap-0.5">
-                                {modWorkItems.length > 0 ? (
+                                {l2Children.length > 0 ? (
                                   <button
                                     type="button"
                                     aria-label={mod.title}
                                     aria-expanded={modExpanded}
-                                    onClick={() => toggleModuleExpand(mod.id)}
+                                    onClick={() => toggle(setExpandedModuleIds, mod.id)}
                                     className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
                                   >
                                     <ChevronRight
@@ -1117,19 +1327,22 @@ export function TodoScopePicker({
                                 )}
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    commit({
-                                      projectId: mod.project_id,
-                                      moduleId: mod.id,
-                                      workItemId: null,
-                                      moduleTitle: mod.title,
-                                    })}
+                                  data-scope-module-option={mod.id}
+                                  onClick={() => commit(scopeFromModule(mod, cockpitNodes))}
                                   className={cn(
-                                    "flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-caption transition-colors hover:bg-accent",
+                                    "flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1.5 text-left text-caption transition-colors hover:bg-accent",
                                     modSelected && "bg-accent/70 font-medium",
                                   )}
                                 >
                                   <Blocks aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                                  {l2 ? (
+                                    <>
+                                      <span className="shrink-0 rounded-xs bg-muted px-1 font-mono text-micro text-muted-foreground">
+                                        {t(($) => $.cockpit.level_tag, { level: 2 })}
+                                      </span>
+                                      <span className="shrink-0 font-mono text-micro text-muted-foreground">{l2.code}</span>
+                                    </>
+                                  ) : null}
                                   <span className="min-w-0 flex-1 truncate text-foreground">{mod.title}</span>
                                   {modSelected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
                                 </button>
@@ -1137,248 +1350,35 @@ export function TodoScopePicker({
 
                               {modExpanded ? (
                                 <div className="ml-4 flex flex-col gap-0.5 border-l border-border/60 pl-1.5">
-                                  {modWorkItems.map((wi) => {
-                                    const wiSelected = value.workItemId === wi.id;
-                                    return (
-                                      <button
-                                        key={wi.id}
-                                        type="button"
-                                        onClick={() =>
-                                          commit({
-                                            projectId: mod.project_id,
-                                            moduleId: mod.id,
-                                            workItemId: wi.id,
-                                            moduleTitle: mod.title,
-                                            workItemCode: wi.code,
-                                            workItemName: wi.name,
-                                          })}
-                                        className={cn(
-                                          "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-caption transition-colors hover:bg-accent",
-                                          wiSelected && "bg-accent/70 font-medium",
-                                        )}
-                                      >
-                                        <ListTree aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                                        <span className="shrink-0 font-mono text-micro text-muted-foreground">{wi.code}</span>
-                                        <span className="min-w-0 flex-1 truncate text-foreground">{wi.name}</span>
-                                        {wiSelected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
-                                      </button>
-                                    );
-                                  })}
+                                  {l2Children.map((child) => renderCockpitBranch(child))}
                                 </div>
                               ) : null}
                             </div>
                           );
                         })}
+                        {legacyChildren.map((child) => renderCockpitBranch(child))}
                       </div>
                     ) : null}
                   </div>
                 );
               })}
 
-              {unboundWorkItems.length > 0 ? (
+              {unboundRoots.length > 0 ? (
                 <div className={cn(projects.length > 0 && "mt-1 border-t border-border/60 pt-1")}>
                   <div className="px-2 py-1 text-micro font-medium text-muted-foreground">
-                    {t(($) => $.scope.work_items)}
+                    {t(($) => $.scope.cockpit)}
                   </div>
-                  {unboundWorkItems.map((wi) => {
-                    const wiSelected = value.workItemId === wi.id;
-                    return (
-                      <button
-                        key={wi.id}
-                        type="button"
-                        onClick={() =>
-                          commit({
-                            projectId: wi.resolvedProjectId,
-                            moduleId: wi.resolvedModuleId,
-                            workItemId: wi.id,
-                            workItemCode: wi.code,
-                            workItemName: wi.name,
-                          })}
-                        className={cn(
-                          "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-caption transition-colors hover:bg-accent",
-                          wiSelected && "bg-accent/70 font-medium",
-                        )}
-                      >
-                        <ListTree aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="shrink-0 font-mono text-micro text-muted-foreground">{wi.code}</span>
-                        <span className="min-w-0 flex-1 truncate text-foreground">{wi.name}</span>
-                        {wiSelected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
-                      </button>
-                    );
-                  })}
+                  {unboundRoots.map((root) => renderCockpitBranch(root))}
                 </div>
               ) : null}
 
-              {projects.length === 0 && unboundWorkItems.length === 0 ? (
+              {projects.length === 0 && unboundRoots.length === 0 ? (
                 <div className="px-2 py-4 text-center text-caption text-muted-foreground">
                   {t(($) => $.scope.empty)}
                 </div>
               ) : null}
             </div>
           )}
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-/**
- * Project Cockpit category picker supporting ANY depth in the plan tree
- * (L1, L2, L3, L4+). Shows an indented tree when browsing and ancestor
- * breadcrumbs while searching by code, name, or Pinyin.
- */
-export function TodoCockpitNodePicker({
-  cockpitNodes = EMPTY_FLAT_NODES,
-  value,
-  onChange,
-  disabled,
-  align = "start",
-  ariaLabel,
-  className,
-}: {
-  cockpitNodes?: FlatCockpitNodeOption[];
-  value: LinkedCockpitNodeRef | null;
-  onChange: (next: LinkedCockpitNodeRef | null) => void;
-  disabled?: boolean;
-  align?: "start" | "center" | "end";
-  ariaLabel?: string;
-  className?: string;
-}) {
-  const { t } = useT("todos");
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const q = query.trim().toLowerCase();
-
-  const filtered = useMemo(() => {
-    if (!q) return cockpitNodes;
-    return cockpitNodes.filter(
-      (node) =>
-        matchesQuery(node.code, q) ||
-        matchesQuery(node.name, q) ||
-        matchesQuery(formatCockpitNodeLabel(node.code, node.name), q) ||
-        node.ancestors.some((anc) => matchesQuery(anc, q)),
-    );
-  }, [cockpitNodes, q]);
-
-  const currentNode = value ? cockpitNodes.find((node) => node.id === value.id) : undefined;
-  const resolvedLevel = currentNode?.level ?? value?.level ?? null;
-  const resolvedLabel = currentNode
-    ? formatCockpitNodeLabel(currentNode.code, currentNode.name)
-    : value
-      ? formatCockpitNodeLabel(value.code, value.name)
-      : "";
-
-  return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        if (!disabled) setOpen(next);
-        if (!next) setQuery("");
-      }}
-    >
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            disabled={disabled}
-            aria-label={ariaLabel ?? t(($) => $.cockpit.trigger_empty)}
-            title={currentNode?.ancestors.length ? `${currentNode.ancestors.join(" / ")} / ${resolvedLabel}` : resolvedLabel || undefined}
-            onClick={(event) => event.stopPropagation()}
-            className={cn(
-              TODO_PILL_CLASS,
-              value && "border-brand/30 bg-brand/5 text-brand",
-              className,
-            )}
-          >
-            <Layers aria-hidden className="size-3.5 shrink-0" />
-            {resolvedLevel ? (
-              <span className="shrink-0 rounded-xs bg-brand/10 px-1 font-mono text-micro text-brand">
-                {t(($) => $.cockpit.level_tag, { level: resolvedLevel })}
-              </span>
-            ) : null}
-            <span className="truncate">{resolvedLabel || t(($) => $.cockpit.trigger_empty)}</span>
-          </button>
-        }
-      />
-      <PopoverContent
-        align={align}
-        className="w-80 p-0"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="relative border-b border-border/70 p-2">
-          <Search aria-hidden className="pointer-events-none absolute left-4 top-4 size-3.5 text-muted-foreground" />
-          <Input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t(($) => $.cockpit.search_placeholder)}
-            aria-label={t(($) => $.cockpit.search_placeholder)}
-            autoFocus
-            className="h-7 pl-6 text-caption"
-          />
-        </div>
-        <div className="max-h-72 overflow-y-auto p-1">
-          {value ? (
-            <button
-              type="button"
-              onClick={() => {
-                onChange(null);
-                setOpen(false);
-              }}
-              className="mb-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-caption text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            >
-              <X aria-hidden className="size-3.5 shrink-0" />
-              <span>{t(($) => $.cockpit.clear)}</span>
-            </button>
-          ) : null}
-
-          {filtered.map((node) => {
-            const selected = value?.id === node.id;
-            const indentPx = q ? 0 : Math.min(node.level - 1, 5) * 14;
-            const breadcrumb = q && node.ancestors.length > 0 ? node.ancestors.join(" / ") : "";
-            return (
-              <button
-                key={node.id}
-                type="button"
-                data-cockpit-node-option={node.id}
-                onClick={() => {
-                  onChange({
-                    id: node.id,
-                    code: node.code,
-                    name: node.name,
-                    level: node.level,
-                  });
-                  setOpen(false);
-                }}
-                style={indentPx > 0 ? { paddingLeft: `${indentPx + 8}px` } : undefined}
-                className={cn(
-                  "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-caption transition-colors hover:bg-accent",
-                  selected && "bg-accent/70 font-medium",
-                )}
-              >
-                <span className="shrink-0 rounded-xs bg-muted px-1 font-mono text-micro text-muted-foreground">
-                  {t(($) => $.cockpit.level_tag, { level: node.level })}
-                </span>
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    {node.code ? (
-                      <span className="shrink-0 font-mono text-micro text-muted-foreground">{node.code}</span>
-                    ) : null}
-                    <span className="min-w-0 truncate text-foreground">{node.name}</span>
-                  </span>
-                  {breadcrumb ? (
-                    <span className="truncate text-micro text-muted-foreground">{breadcrumb}</span>
-                  ) : null}
-                </span>
-                {selected ? <Check aria-hidden className="size-3.5 shrink-0 text-brand" /> : null}
-              </button>
-            );
-          })}
-
-          {filtered.length === 0 ? (
-            <div className="px-2 py-4 text-center text-caption text-muted-foreground">
-              {t(($) => $.cockpit.empty)}
-            </div>
-          ) : null}
         </div>
       </PopoverContent>
     </Popover>

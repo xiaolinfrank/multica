@@ -67,6 +67,25 @@ retried.
 Creating a todo for someone else sends them one `todo_assigned` inbox
 notification. Creating one for yourself sends none.
 
+### Linked ownership is bidirectional
+
+A todo stores one linked ownership tuple: `project_id`, `module_id`,
+`linked_work_item_id` (the L3 work item) and `linked_cockpit_node_id` (the
+cockpit node). The platform side and the cockpit side stay in sync: setting any
+one of `--project`, `--module`, `--work-item` or `--cockpit-node` fills the
+others from the target's ancestry. An L3 work item also fills the project and
+module; an L4+ node also fills its L3 ancestor; selecting an L1 project clears a
+stale module/work-item link. Supplying conflicting targets is rejected.
+
+Passing `--issue` without an explicit scope inherits the issue's complete
+ownership (work item, else module, else project) and resolves the matching
+cockpit node. An explicit `--project`/`--module`/`--work-item`/`--cockpit-node`
+always wins over that inheritance. `todo update --issue` inherits the same way
+only while the todo has no ownership yet; an already-owned todo keeps its scope.
+
+`todo list --cockpit-node <L1 or any level>` also returns todos linked to that
+node's descendants, so listing an L1 branch includes its L2/L3/L4 todos.
+
 ## Updating
 
     multica todo update <todo-id> --title "New title"

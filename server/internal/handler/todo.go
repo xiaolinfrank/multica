@@ -523,6 +523,131 @@ func effectiveTodoProject(candidates ...pgtype.UUID) pgtype.UUID {
 	return pgtype.UUID{}
 }
 
+// resolvedTodoOwnership is the single linked-ownership tuple a todo carries:
+// platform Project/Module, the L3 work item, and the cockpit node it points at.
+// Selecting any one target syncs the rest so the platform and cockpit sides
+// never drift apart (see the spec's bidirectional ownership table).
+type resolvedTodoOwnership struct {
+	projectID     pgtype.UUID
+	moduleID      pgtype.UUID
+	workItemID    pgtype.UUID
+	cockpitNodeID pgtype.UUID
+}
+
+func firstValidTodoUUID(candidates ...pgtype.UUID) pgtype.UUID {
+	for _, id := range candidates {
+		if id.Valid {
+			return id
+		}
+	}
+	return pgtype.UUID{}
+}
+
+// resolveCockpitNodeForProject finds the L1 cockpit row bound to a project,
+// answering the zero UUID when the project has no cockpit branch.
+func (h *Handler) resolveCockpitNodeForProject(ctx context.Context, wsUUID, projectID pgtype.UUID) pgtype.UUID {
+	if !projectID.Valid {
+		return pgtype.UUID{}
+	}
+	nodeID, err := h.Queries.GetCockpitNodeByProjectIDForTodo(ctx, db.GetCockpitNodeByProjectIDForTodoParams{
+		WorkspaceID: wsUUID, ProjectID: projectID,
+	})
+	if err != nil {
+		return pgtype.UUID{}
+	}
+	return nodeID
+}
+
+// resolveCockpitNodeForModule finds the L2 cockpit row bound to a module,
+// answering the zero UUID when the module has no cockpit branch.
+func (h *Handler) resolveCockpitNodeForModule(ctx context.Context, wsUUID, moduleID pgtype.UUID) pgtype.UUID {
+	if !moduleID.Valid {
+		return pgtype.UUID{}
+	}
+	node, err := h.Queries.GetCockpitNodeByModuleID(ctx, db.GetCockpitNodeByModuleIDParams{
+		WorkspaceID: wsUUID, ModuleID: moduleID,
+	})
+	if err != nil {
+		return pgtype.UUID{}
+	}
+	return node.ID
+}
+
+// ownershipFromCockpitNode maps a resolved cockpit node onto the 4-field tuple.
+func (h *Handler) ownershipFromCockpitNode(node db.ResolveCockpitNodeForTodoByIDRow) resolvedTodoOwnership {
+	return resolvedTodoOwnership{
+		projectID:     node.ResolvedProjectID,
+		moduleID:      node.ResolvedModuleID,
+		workItemID:    node.ResolvedWorkItemID,
+		cockpitNodeID: node.ID,
+	}
+}
+
+// ownershipFromIssue inherits a todo's linked ownership from its issue, using
+// the finest target the issue carries (work item -> module -> project) and
+// resolving the matching cockpit node.
+func (h *Handler) ownershipFromIssue(ctx context.Context, wsUUID pgtype.UUID, issue db.Issue) resolvedTodoOwnership {
+	if issue.WorkItemID.Valid {
+		node, err := h.Queries.ResolveCockpitNodeForTodoByID(ctx, db.ResolveCockpitNodeForTodoByIDParams{
+			WorkspaceID: wsUUID, ID: issue.WorkItemID,
+		})
+		if err == nil {
+			return resolvedTodoOwnership{
+				projectID:     firstValidTodoUUID(node.ResolvedProjectID, issue.ProjectID),
+				moduleID:      firstValidTodoUUID(node.ResolvedModuleID, issue.ModuleID),
+				workItemID:    node.ID,
+				cockpitNodeID: node.ID,
+			}
+		}
+		return resolvedTodoOwnership{
+			projectID:     issue.ProjectID,
+			moduleID:      issue.ModuleID,
+			workItemID:    issue.WorkItemID,
+			cockpitNodeID: issue.WorkItemID,
+		}
+	}
+	if issue.ModuleID.Valid {
+		return resolvedTodoOwnership{
+			projectID:     issue.ProjectID,
+			moduleID:      issue.ModuleID,
+			cockpitNodeID: h.resolveCockpitNodeForModule(ctx, wsUUID, issue.ModuleID),
+		}
+	}
+	if issue.ProjectID.Valid {
+		return resolvedTodoOwnership{
+			projectID:     issue.ProjectID,
+			cockpitNodeID: h.resolveCockpitNodeForProject(ctx, wsUUID, issue.ProjectID),
+		}
+	}
+	return resolvedTodoOwnership{}
+}
+
+// ownershipProject resolves the project that gates access for an ownership
+// tuple, filling legacy rows that store only a module/work item/cockpit node.
+func (h *Handler) ownershipProject(ctx context.Context, wsUUID pgtype.UUID, ownership resolvedTodoOwnership) pgtype.UUID {
+	if ownership.projectID.Valid {
+		return ownership.projectID
+	}
+	if ownership.moduleID.Valid {
+		if mod, err := h.Queries.GetModuleInWorkspace(ctx, db.GetModuleInWorkspaceParams{
+			ID: ownership.moduleID, WorkspaceID: wsUUID,
+		}); err == nil {
+			return mod.ProjectID
+		}
+	}
+	for _, nodeID := range []pgtype.UUID{ownership.cockpitNodeID, ownership.workItemID} {
+		if !nodeID.Valid {
+			continue
+		}
+		if node, err := h.Queries.ResolveCockpitNodeForTodoByID(ctx, db.ResolveCockpitNodeForTodoByIDParams{
+			WorkspaceID: wsUUID, ID: nodeID,
+		}); err == nil && node.ResolvedProjectID.Valid {
+			return node.ResolvedProjectID
+		}
+	}
+	return pgtype.UUID{}
+}
+
 // resolveTodoModule loads a workspace module and verifies the caller can see its project.
 func (h *Handler) resolveTodoModule(w http.ResponseWriter, r *http.Request, ctx todoRequestContext, rawID string) (db.Module, bool) {
 	modUUID, ok := parseUUIDOrBadRequest(w, rawID, "module_id")
@@ -581,7 +706,7 @@ func (h *Handler) resolveTodoCockpitNode(w http.ResponseWriter, r *http.Request,
 		resolved = db.ResolveCockpitNodeForTodoByIDRow{
 			ID: row.ID, Code: row.Code, Name: row.Name,
 			ResolvedProjectID: row.ResolvedProjectID, ResolvedModuleID: row.ResolvedModuleID,
-			Level: row.Level,
+			ResolvedWorkItemID: row.ResolvedWorkItemID, Level: row.Level,
 		}
 	}
 	if resolved.ResolvedProjectID.Valid {
@@ -983,8 +1108,13 @@ func (h *Handler) CreateTodo(w http.ResponseWriter, r *http.Request) {
 		linkedIssue = &issue
 		linkedIssueProject = issue.ProjectID
 	}
+	hasProject := req.ProjectID != nil && *req.ProjectID != ""
+	hasModule := req.ModuleID != nil && *req.ModuleID != ""
+	hasWorkItem := req.LinkedWorkItemID != nil && *req.LinkedWorkItemID != ""
+	hasCockpitNode := req.LinkedCockpitNodeID != nil && *req.LinkedCockpitNodeID != ""
+
 	var projectUUID pgtype.UUID
-	if req.ProjectID != nil && *req.ProjectID != "" {
+	if hasProject {
 		projectUUID, ok = parseUUIDOrBadRequest(w, *req.ProjectID, "project_id")
 		if !ok {
 			return
@@ -1000,47 +1130,100 @@ func (h *Handler) CreateTodo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var moduleUUID, moduleProject pgtype.UUID
-	if req.ModuleID != nil && *req.ModuleID != "" {
-		mod, ok := h.resolveTodoModule(w, r, ctx, *req.ModuleID)
-		if !ok {
+	var moduleUUID pgtype.UUID
+	var module db.Module
+	if hasModule {
+		mod, resolved := h.resolveTodoModule(w, r, ctx, *req.ModuleID)
+		if !resolved {
 			return
 		}
-		if projectUUID.Valid && projectUUID != mod.ProjectID {
+		if hasProject && projectUUID != mod.ProjectID {
 			writeError(w, http.StatusBadRequest, "module does not belong to the specified project")
 			return
 		}
 		moduleUUID = mod.ID
-		moduleProject = mod.ProjectID
-		if !projectUUID.Valid {
-			projectUUID = mod.ProjectID
-		}
+		module = mod
 	}
-	var workItemID, workItemProject pgtype.UUID
-	if req.LinkedWorkItemID != nil && *req.LinkedWorkItemID != "" {
-		node, ok := h.resolveTodoCockpitNode(w, r, ctx, *req.LinkedWorkItemID, "linked_work_item_id")
-		if !ok {
+	var workItemID pgtype.UUID
+	var workItemNode db.ResolveCockpitNodeForTodoByIDRow
+	if hasWorkItem {
+		node, resolved := h.resolveTodoCockpitNode(w, r, ctx, *req.LinkedWorkItemID, "linked_work_item_id")
+		if !resolved {
+			return
+		}
+		if hasProject && node.ResolvedProjectID.Valid && node.ResolvedProjectID != projectUUID {
+			writeError(w, http.StatusBadRequest, "work item does not belong to the specified project")
+			return
+		}
+		if hasModule && node.ResolvedModuleID.Valid && node.ResolvedModuleID != moduleUUID {
+			writeError(w, http.StatusBadRequest, "work item does not belong to the specified module")
 			return
 		}
 		workItemID = node.ID
-		workItemProject = node.ResolvedProjectID
-		if node.ResolvedProjectID.Valid && !projectUUID.Valid {
-			projectUUID = node.ResolvedProjectID
-		}
-		if node.ResolvedModuleID.Valid && !moduleUUID.Valid && (!projectUUID.Valid || projectUUID == node.ResolvedProjectID) {
-			moduleUUID = node.ResolvedModuleID
-		}
+		workItemNode = node
 	}
-	var cockpitNodeID, cockpitNodeProject pgtype.UUID
-	if req.LinkedCockpitNodeID != nil && *req.LinkedCockpitNodeID != "" {
-		node, ok := h.resolveTodoCockpitNode(w, r, ctx, *req.LinkedCockpitNodeID, "linked_cockpit_node_id")
-		if !ok {
+	var cockpitNode db.ResolveCockpitNodeForTodoByIDRow
+	if hasCockpitNode {
+		node, resolved := h.resolveTodoCockpitNode(w, r, ctx, *req.LinkedCockpitNodeID, "linked_cockpit_node_id")
+		if !resolved {
 			return
 		}
-		cockpitNodeID = node.ID
-		cockpitNodeProject = node.ResolvedProjectID
+		if hasProject && node.ResolvedProjectID.Valid && node.ResolvedProjectID != projectUUID {
+			writeError(w, http.StatusBadRequest, "cockpit category does not belong to the specified project")
+			return
+		}
+		if hasModule && node.ResolvedModuleID.Valid && node.ResolvedModuleID != moduleUUID {
+			writeError(w, http.StatusBadRequest, "cockpit category does not belong to the specified module")
+			return
+		}
+		if hasWorkItem && node.ResolvedWorkItemID.Valid && node.ResolvedWorkItemID != workItemID {
+			writeError(w, http.StatusBadRequest, "cockpit category does not belong to the specified work item")
+			return
+		}
+		cockpitNode = node
 	}
-	effectiveProject := effectiveTodoProject(linkedIssueProject, moduleProject, workItemProject, cockpitNodeProject, projectUUID)
+
+	// Derive the whole linked ownership tuple from the finest explicit target,
+	// falling back to the linked issue's own scope. An explicit target always
+	// wins over issue inheritance.
+	var ownership resolvedTodoOwnership
+	switch {
+	case hasCockpitNode:
+		ownership = h.ownershipFromCockpitNode(cockpitNode)
+		if !ownership.projectID.Valid {
+			ownership.projectID = projectUUID
+		}
+		if !ownership.moduleID.Valid {
+			ownership.moduleID = moduleUUID
+		}
+		if !ownership.workItemID.Valid {
+			ownership.workItemID = workItemID
+		}
+	case hasWorkItem:
+		ownership = h.ownershipFromCockpitNode(workItemNode)
+		ownership.workItemID = workItemID
+		ownership.cockpitNodeID = workItemID
+		if !ownership.projectID.Valid {
+			ownership.projectID = projectUUID
+		}
+		if !ownership.moduleID.Valid {
+			ownership.moduleID = moduleUUID
+		}
+	case hasModule:
+		ownership = resolvedTodoOwnership{
+			projectID:     module.ProjectID,
+			moduleID:      module.ID,
+			cockpitNodeID: h.resolveCockpitNodeForModule(r.Context(), ctx.wsUUID, module.ID),
+		}
+	case hasProject:
+		ownership = resolvedTodoOwnership{
+			projectID:     projectUUID,
+			cockpitNodeID: h.resolveCockpitNodeForProject(r.Context(), ctx.wsUUID, projectUUID),
+		}
+	case linkedIssue != nil:
+		ownership = h.ownershipFromIssue(r.Context(), ctx.wsUUID, *linkedIssue)
+	}
+	effectiveProject := effectiveTodoProject(linkedIssueProject, ownership.projectID)
 
 	// The assignee defaults to the acting human. Agents must name one.
 	assigneeID := ctx.viewerUUID
@@ -1143,12 +1326,12 @@ func (h *Handler) CreateTodo(w http.ResponseWriter, r *http.Request) {
 		CreatorType:         ctx.actorType,
 		CreatorID:           parseUUID(ctx.actorID),
 		SourceType:          strToText(sourceType),
-		ProjectID:           projectUUID,
-		ModuleID:            moduleUUID,
+		ProjectID:           ownership.projectID,
+		ModuleID:            ownership.moduleID,
 		SourceCommentID:     sourceCommentID,
 		LinkedMeetingID:     meetingID,
-		LinkedWorkItemID:    workItemID,
-		LinkedCockpitNodeID: cockpitNodeID,
+		LinkedWorkItemID:    ownership.workItemID,
+		LinkedCockpitNodeID: ownership.cockpitNodeID,
 	}
 	if linkedIssue != nil {
 		params.LinkedIssueID = linkedIssue.ID
@@ -1322,57 +1505,6 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	nextProject := item.ProjectID
-	if req.ClearProjectID {
-		nextProject = pgtype.UUID{}
-	} else if req.ProjectID != nil {
-		nextProject, ok = parseUUIDOrBadRequest(w, *req.ProjectID, "project_id")
-		if !ok {
-			return
-		}
-		if !h.requireProjectVisible(w, r, ctx.workspaceID, nextProject, http.StatusNotFound, "project not found") {
-			return
-		}
-	}
-	nextModule := item.ModuleID
-	var moduleProject pgtype.UUID
-	if req.ClearModuleID {
-		nextModule = pgtype.UUID{}
-	} else if req.ModuleID != nil {
-		mod, ok := h.resolveTodoModule(w, r, ctx, *req.ModuleID)
-		if !ok {
-			return
-		}
-		if req.ProjectID != nil && !req.ClearProjectID && nextProject != mod.ProjectID {
-			writeError(w, http.StatusBadRequest, "module does not belong to the specified project")
-			return
-		}
-		nextModule = mod.ID
-		moduleProject = mod.ProjectID
-		nextProject = mod.ProjectID
-		params.ClearProjectID = false
-		params.ProjectID = mod.ProjectID
-	} else if req.ClearProjectID {
-		nextModule = pgtype.UUID{}
-		params.ClearModuleID = true
-	} else if req.ProjectID != nil && nextModule.Valid {
-		// Changing project clears an old module from a different project.
-		if existingMod, err := h.Queries.GetModuleInWorkspace(r.Context(), db.GetModuleInWorkspaceParams{
-			ID: nextModule, WorkspaceID: ctx.wsUUID,
-		}); err != nil || existingMod.ProjectID != nextProject {
-			nextModule = pgtype.UUID{}
-			params.ClearModuleID = true
-		} else {
-			moduleProject = existingMod.ProjectID
-		}
-	} else if nextModule.Valid {
-		if existingMod, err := h.Queries.GetModuleInWorkspace(r.Context(), db.GetModuleInWorkspaceParams{
-			ID: nextModule, WorkspaceID: ctx.wsUUID,
-		}); err == nil {
-			moduleProject = existingMod.ProjectID
-		}
-	}
-
 	nextIssue := item.LinkedIssueID
 	if req.ClearLinkedIssueID {
 		nextIssue = pgtype.UUID{}
@@ -1384,51 +1516,158 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 		nextIssue = issue.ID
 	}
 
-	nextWorkItem := item.LinkedWorkItemID
-	var workItemProject pgtype.UUID
-	if req.ClearLinkedWorkItemID {
-		nextWorkItem = pgtype.UUID{}
-	} else if req.LinkedWorkItemID != nil {
-		node, ok := h.resolveTodoCockpitNode(w, r, ctx, *req.LinkedWorkItemID, "linked_work_item_id")
-		if !ok {
-			return
+	hasOwnershipChange := req.ProjectID != nil || req.ClearProjectID ||
+		req.ModuleID != nil || req.ClearModuleID ||
+		req.LinkedWorkItemID != nil || req.ClearLinkedWorkItemID ||
+		req.LinkedCockpitNodeID != nil || req.ClearLinkedCockpitNodeID
+
+	next := resolvedTodoOwnership{
+		projectID:     item.ProjectID,
+		moduleID:      item.ModuleID,
+		workItemID:    item.LinkedWorkItemID,
+		cockpitNodeID: item.LinkedCockpitNodeID,
+	}
+
+	if hasOwnershipChange {
+		newProject := req.ProjectID != nil && !req.ClearProjectID
+		newModule := req.ModuleID != nil && !req.ClearModuleID
+		newWorkItem := req.LinkedWorkItemID != nil && !req.ClearLinkedWorkItemID
+		newCockpitNode := req.LinkedCockpitNodeID != nil && !req.ClearLinkedCockpitNodeID
+
+		var projectUUID pgtype.UUID
+		if newProject {
+			projectUUID, ok = parseUUIDOrBadRequest(w, *req.ProjectID, "project_id")
+			if !ok {
+				return
+			}
+			if !h.requireProjectVisible(w, r, ctx.workspaceID, projectUUID, http.StatusNotFound, "project not found") {
+				return
+			}
 		}
-		nextWorkItem = node.ID
-		workItemProject = node.ResolvedProjectID
-		if node.ResolvedProjectID.Valid && req.ProjectID == nil && !req.ClearProjectID && !nextProject.Valid {
-			nextProject = node.ResolvedProjectID
-			params.ProjectID = node.ResolvedProjectID
+		var module db.Module
+		if newModule {
+			mod, resolved := h.resolveTodoModule(w, r, ctx, *req.ModuleID)
+			if !resolved {
+				return
+			}
+			if newProject && projectUUID != mod.ProjectID {
+				writeError(w, http.StatusBadRequest, "module does not belong to the specified project")
+				return
+			}
+			module = mod
 		}
-		if node.ResolvedModuleID.Valid && req.ModuleID == nil && !req.ClearModuleID && !nextModule.Valid && (!nextProject.Valid || nextProject == node.ResolvedProjectID) {
-			nextModule = node.ResolvedModuleID
-			params.ModuleID = node.ResolvedModuleID
-			params.ClearModuleID = false
+		var workItemNode db.ResolveCockpitNodeForTodoByIDRow
+		if newWorkItem {
+			node, resolved := h.resolveTodoCockpitNode(w, r, ctx, *req.LinkedWorkItemID, "linked_work_item_id")
+			if !resolved {
+				return
+			}
+			if newProject && node.ResolvedProjectID.Valid && node.ResolvedProjectID != projectUUID {
+				writeError(w, http.StatusBadRequest, "work item does not belong to the specified project")
+				return
+			}
+			if newModule && node.ResolvedModuleID.Valid && node.ResolvedModuleID != module.ID {
+				writeError(w, http.StatusBadRequest, "work item does not belong to the specified module")
+				return
+			}
+			workItemNode = node
 		}
-	} else if nextWorkItem.Valid {
-		if node, err := h.Queries.ResolveCockpitNodeForTodoByID(r.Context(), db.ResolveCockpitNodeForTodoByIDParams{
-			WorkspaceID: ctx.wsUUID, ID: nextWorkItem,
-		}); err == nil {
-			workItemProject = node.ResolvedProjectID
+		var cockpitNode db.ResolveCockpitNodeForTodoByIDRow
+		if newCockpitNode {
+			node, resolved := h.resolveTodoCockpitNode(w, r, ctx, *req.LinkedCockpitNodeID, "linked_cockpit_node_id")
+			if !resolved {
+				return
+			}
+			if newProject && node.ResolvedProjectID.Valid && node.ResolvedProjectID != projectUUID {
+				writeError(w, http.StatusBadRequest, "cockpit category does not belong to the specified project")
+				return
+			}
+			if newModule && node.ResolvedModuleID.Valid && node.ResolvedModuleID != module.ID {
+				writeError(w, http.StatusBadRequest, "cockpit category does not belong to the specified module")
+				return
+			}
+			if newWorkItem && node.ResolvedWorkItemID.Valid && node.ResolvedWorkItemID != workItemNode.ID {
+				writeError(w, http.StatusBadRequest, "cockpit category does not belong to the specified work item")
+				return
+			}
+			cockpitNode = node
+		}
+
+		switch {
+		case newCockpitNode:
+			// Selecting any cockpit node replaces the whole tuple, so switching
+			// from L4 to L1 clears stale module/work-item links.
+			next = h.ownershipFromCockpitNode(cockpitNode)
+			if !next.projectID.Valid {
+				next.projectID = projectUUID
+			}
+			if !next.moduleID.Valid && newModule {
+				next.moduleID = module.ID
+			}
+			if !next.workItemID.Valid && newWorkItem {
+				next.workItemID = workItemNode.ID
+			}
+		case newWorkItem:
+			next = h.ownershipFromCockpitNode(workItemNode)
+			next.workItemID = workItemNode.ID
+			next.cockpitNodeID = workItemNode.ID
+			if !next.projectID.Valid {
+				next.projectID = projectUUID
+			}
+			if !next.moduleID.Valid && newModule {
+				next.moduleID = module.ID
+			}
+		case newModule:
+			next = resolvedTodoOwnership{
+				projectID:     module.ProjectID,
+				moduleID:      module.ID,
+				cockpitNodeID: h.resolveCockpitNodeForModule(r.Context(), ctx.wsUUID, module.ID),
+			}
+		case newProject:
+			next = resolvedTodoOwnership{
+				projectID:     projectUUID,
+				cockpitNodeID: h.resolveCockpitNodeForProject(r.Context(), ctx.wsUUID, projectUUID),
+			}
+		case req.ClearLinkedCockpitNodeID || req.ClearProjectID:
+			next = resolvedTodoOwnership{}
+		case req.ClearModuleID:
+			next.moduleID = pgtype.UUID{}
+			next.workItemID = pgtype.UUID{}
+			if next.projectID.Valid {
+				next.cockpitNodeID = h.resolveCockpitNodeForProject(r.Context(), ctx.wsUUID, next.projectID)
+			} else {
+				next.cockpitNodeID = pgtype.UUID{}
+			}
+		case req.ClearLinkedWorkItemID:
+			next.workItemID = pgtype.UUID{}
+			if next.moduleID.Valid {
+				next.cockpitNodeID = h.resolveCockpitNodeForModule(r.Context(), ctx.wsUUID, next.moduleID)
+			} else if next.projectID.Valid {
+				next.cockpitNodeID = h.resolveCockpitNodeForProject(r.Context(), ctx.wsUUID, next.projectID)
+			} else {
+				next.cockpitNodeID = pgtype.UUID{}
+			}
+		}
+	} else if req.LinkedIssueID != nil && !req.ClearLinkedIssueID &&
+		!item.ProjectID.Valid && !item.ModuleID.Valid &&
+		!item.LinkedWorkItemID.Valid && !item.LinkedCockpitNodeID.Valid {
+		// Linking an issue onto an unowned todo inherits the issue's full scope.
+		if issue, err := h.Queries.GetIssue(r.Context(), nextIssue); err == nil {
+			next = h.ownershipFromIssue(r.Context(), ctx.wsUUID, issue)
 		}
 	}
 
-	nextCockpitNode := item.LinkedCockpitNodeID
-	var cockpitNodeProject pgtype.UUID
-	if req.ClearLinkedCockpitNodeID {
-		nextCockpitNode = pgtype.UUID{}
-	} else if req.LinkedCockpitNodeID != nil {
-		node, ok := h.resolveTodoCockpitNode(w, r, ctx, *req.LinkedCockpitNodeID, "linked_cockpit_node_id")
-		if !ok {
-			return
-		}
-		nextCockpitNode = node.ID
-		cockpitNodeProject = node.ResolvedProjectID
-	} else if nextCockpitNode.Valid {
-		if node, err := h.Queries.ResolveCockpitNodeForTodoByID(r.Context(), db.ResolveCockpitNodeForTodoByIDParams{
-			WorkspaceID: ctx.wsUUID, ID: nextCockpitNode,
-		}); err == nil {
-			cockpitNodeProject = node.ResolvedProjectID
-		}
+	if hasOwnershipChange ||
+		next.projectID != item.ProjectID || next.moduleID != item.ModuleID ||
+		next.workItemID != item.LinkedWorkItemID || next.cockpitNodeID != item.LinkedCockpitNodeID {
+		params.ProjectID = next.projectID
+		params.ClearProjectID = !next.projectID.Valid
+		params.ModuleID = next.moduleID
+		params.ClearModuleID = !next.moduleID.Valid
+		params.LinkedWorkItemID = next.workItemID
+		params.ClearLinkedWorkItemID = !next.workItemID.Valid
+		params.LinkedCockpitNodeID = next.cockpitNodeID
+		params.ClearLinkedCockpitNodeID = !next.cockpitNodeID.Valid
 	}
 
 	var issueProject pgtype.UUID
@@ -1437,7 +1676,7 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 			issueProject = issue.ProjectID
 		}
 	}
-	effectiveProject := effectiveTodoProject(issueProject, moduleProject, workItemProject, cockpitNodeProject, nextProject)
+	effectiveProject := effectiveTodoProject(issueProject, h.ownershipProject(r.Context(), ctx.wsUUID, next))
 	if req.AssigneeUserID != nil || req.ProjectID != nil || req.ClearProjectID ||
 		req.ModuleID != nil || req.ClearModuleID ||
 		req.LinkedIssueID != nil || req.ClearLinkedIssueID ||
@@ -1461,20 +1700,8 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 	if req.Visibility != nil {
 		params.Visibility = strToText(nextVisibility)
 	}
-	if req.ProjectID != nil && !params.ClearProjectID {
-		params.ProjectID = nextProject
-	}
-	if req.ModuleID != nil && !params.ClearModuleID {
-		params.ModuleID = nextModule
-	}
 	if req.LinkedIssueID != nil && !params.ClearLinkedIssueID {
 		params.LinkedIssueID = nextIssue
-	}
-	if req.LinkedWorkItemID != nil && !params.ClearLinkedWorkItemID {
-		params.LinkedWorkItemID = nextWorkItem
-	}
-	if req.LinkedCockpitNodeID != nil && !params.ClearLinkedCockpitNodeID {
-		params.LinkedCockpitNodeID = nextCockpitNode
 	}
 
 	updated, err := h.Queries.UpdateTodoItem(r.Context(), params)
@@ -1962,6 +2189,9 @@ func (h *Handler) createTodosForCommentMentions(
 		slog.Warn("comment todo positioning failed", "issue_id", uuidToString(issue.ID), "error", err)
 		position = 0
 	}
+	// A comment mention todo inherits the issue's complete Project + Module +
+	// Work Item + Cockpit Node ownership.
+	issueOwnership := h.ownershipFromIssue(ctx, issue.WorkspaceID, issue)
 	var created []TodoItemResponse
 	var notified []string
 	for _, assigneeID := range candidates {
@@ -1990,20 +2220,23 @@ func (h *Handler) createTodosForCommentMentions(
 		}
 		position += 1000
 		item, err := h.Queries.CreateTodoItem(ctx, db.CreateTodoItemParams{
-			ID:              dbid.NewV7(),
-			WorkspaceID:     issue.WorkspaceID,
-			Title:           commentTodoTitle(comment.Content, assigneeName, identifier),
-			Priority:        strToText("none"),
-			Position:        position,
-			Visibility:      strToText(todoVisibilityWorkspace),
-			AssigneeUserID:  assigneeID,
-			CreatorType:     authorType,
-			CreatorID:       parseUUID(authorID),
-			SourceTaskID:    sourceTaskID,
-			SourceType:      strToText(todoSourceCommentMention),
-			ProjectID:       issue.ProjectID,
-			LinkedIssueID:   issue.ID,
-			SourceCommentID: comment.ID,
+			ID:                  dbid.NewV7(),
+			WorkspaceID:         issue.WorkspaceID,
+			Title:               commentTodoTitle(comment.Content, assigneeName, identifier),
+			Priority:            strToText("none"),
+			Position:            position,
+			Visibility:          strToText(todoVisibilityWorkspace),
+			AssigneeUserID:      assigneeID,
+			CreatorType:         authorType,
+			CreatorID:           parseUUID(authorID),
+			SourceTaskID:        sourceTaskID,
+			SourceType:          strToText(todoSourceCommentMention),
+			ProjectID:           issueOwnership.projectID,
+			ModuleID:            issueOwnership.moduleID,
+			LinkedWorkItemID:    issueOwnership.workItemID,
+			LinkedCockpitNodeID: issueOwnership.cockpitNodeID,
+			LinkedIssueID:       issue.ID,
+			SourceCommentID:     comment.ID,
 		})
 		if err != nil {
 			if isUniqueViolation(err) {

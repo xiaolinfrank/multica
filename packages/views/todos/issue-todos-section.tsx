@@ -28,11 +28,11 @@ const EMPTY_TODOS: TodoItem[] = [];
 export function IssueTodosSection({
   wsId,
   issueId,
-  projectId,
   className,
 }: {
   wsId: string;
   issueId: string;
+  /** Kept for callers; the backend inherits scope from the linked issue. */
   projectId?: string | null;
   className?: string;
 }) {
@@ -65,7 +65,6 @@ export function IssueTodosSection({
         linked_issue_id: issueId,
         source_type: "issue_action",
         ...(dueDate ? { due_date: dueDate } : {}),
-        ...(projectId ? { project_id: projectId } : {}),
       },
       {
         onSuccess: () => {

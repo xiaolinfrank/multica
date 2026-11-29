@@ -35,7 +35,8 @@
     "mention_cockpit": "コックピット分類・作業項目",
     "remove_module": "モジュール連携を解除",
     "remove_work_item": "作業項目連携を解除",
-    "remove_cockpit_node": "コックピット分類を解除"
+    "remove_cockpit_node": "コックピット分類を解除",
+    "mention_scope": "プロジェクト・モジュール・コックピット分類"
   },
   "filters": {
     "search": "ToDo を検索",
@@ -90,7 +91,8 @@
     "dismiss_pinned": "閉じる",
     "open_module": "モジュール {{name}} を開く",
     "open_work_item": "作業項目 {{name}} を開く",
-    "open_cockpit_node": "コックピット分類 {{name}} を開く"
+    "open_cockpit_node": "コックピット分類 {{name}} を開く",
+    "open_project": "プロジェクト {{name}} を開く"
   },
   "delete": {
     "title": "この ToDo を削除しますか？",
@@ -185,13 +187,14 @@
     "set_due": "期限"
   },
   "scope": {
-    "trigger_empty": "プロジェクト / モジュール",
-    "search_placeholder": "プロジェクト・モジュール・作業項目を検索...",
+    "trigger_empty": "所属 / コックピット",
+    "search_placeholder": "プロジェクト・モジュール・作業項目・コックピット分類を検索...",
     "clear": "所属をクリア",
     "projects": "プロジェクト",
     "modules": "モジュール",
     "work_items": "作業項目",
-    "empty": "一致するプロジェクト・モジュール・作業項目がありません"
+    "empty": "一致するプロジェクト・モジュール・作業項目・コックピット分類がありません",
+    "cockpit": "コックピット分類"
   },
   "cockpit": {
     "trigger_empty": "コックピット分類",
