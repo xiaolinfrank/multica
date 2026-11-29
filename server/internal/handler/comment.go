@@ -54,6 +54,9 @@ type CommentResponse struct {
 	QuickActionID *string              `json:"quick_action_id,omitempty"`
 	Reactions     []ReactionResponse   `json:"reactions"`
 	Attachments   []AttachmentResponse `json:"attachments"`
+	// CreatedTodos are the todos this comment created from @member mentions.
+	// Present only on create/edit responses, never on reads.
+	CreatedTodos []TodoItemResponse `json:"created_todos,omitempty"`
 	// Orientation stats — populated only on the roots_only path and omitted in
 	// every other mode, so the default response shape stays byte-identical for
 	// existing callers. ReplyCount is the number of descendants in the thread;
@@ -1452,6 +1455,17 @@ type CreateCommentRequest struct {
 	// Steer adds the comment to the current running turn of every recipient
 	// that has no turn in SteerTaskIDs, with the same fallback.
 	Steer bool `json:"steer"`
+	// SuppressTodoMemberIDs are members whose mention must not create a todo
+	// (the author clicked "don't create" on the composer chip).
+	SuppressTodoMemberIDs []string `json:"suppress_todo_member_ids"`
+	// CreateTodoMemberIDs names members an agent explicitly wants a todo for.
+	CreateTodoMemberIDs []string `json:"create_todo_member_ids"`
+	// CreateTodos makes an agent-created comment create todos for every
+	// non-self @member it mentions. Humans default to creating them already.
+	CreateTodos bool `json:"create_todos"`
+	// NoTodo skips todo creation for this comment entirely (the CLI's
+	// --no-todo), including the human default.
+	NoTodo bool `json:"no_todo"`
 }
 
 type CommentTriggerPreviewRequest struct {
@@ -1730,6 +1744,14 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	suppressTodoMemberIDs, ok := parseUUIDSliceOrBadRequest(w, req.SuppressTodoMemberIDs, "suppress_todo_member_ids")
+	if !ok {
+		return
+	}
+	createTodoMemberIDs, ok := parseUUIDSliceOrBadRequest(w, req.CreateTodoMemberIDs, "create_todo_member_ids")
+	if !ok {
+		return
+	}
 	steerTaskIDs, ok := parseUUIDSliceOrBadRequest(w, req.SteerTaskIDs, "steer_task_ids")
 	if !ok {
 		return
@@ -1963,18 +1985,24 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	}
 	comment := created.Comment()
 
+	// Todos go in BEFORE the comment:created event so the notification listener
+	// can skip `mentioned` for members who already received `todo_assigned`.
+	createdTodos, todoAssignedIDs := h.createTodosForCommentMentions(r.Context(), issue, comment, authorType, authorID, sourceTaskID, suppressTodoMemberIDs, createTodoMemberIDs, req.CreateTodos, req.NoTodo)
+
 	// Fetch linked attachments so the response includes them.
 	groupedAtt := h.groupAttachments(r, []pgtype.UUID{comment.ID})
 	resp := commentToResponse(comment, nil, groupedAtt[uuidToString(comment.ID)])
 	resp.IssueRevision = created.IssueRevision
+	resp.CreatedTodos = createdTodos
 	slog.Info("comment created", append(logger.RequestAttrs(r), "comment_id", uuidToString(comment.ID), "issue_id", issueID)...)
 	h.publish(protocol.EventCommentCreated, uuidToString(issue.WorkspaceID), authorType, authorID, map[string]any{
-		"comment":             resp,
-		"issue_title":         issue.Title,
-		"issue_assignee_type": textToPtr(issue.AssigneeType),
-		"issue_assignee_id":   uuidToPtr(issue.AssigneeID),
-		"issue_status":        issue.Status,
-		"issue_revision":      created.IssueRevision,
+		"comment":                  resp,
+		"issue_title":              issue.Title,
+		"issue_assignee_type":      textToPtr(issue.AssigneeType),
+		"issue_assignee_id":        uuidToPtr(issue.AssigneeID),
+		"issue_status":             issue.Status,
+		"issue_revision":           created.IssueRevision,
+		"todo_assigned_member_ids": todoAssignedIDs,
 	})
 
 	// A reply in a resolved thread re-opens it. Done after CreateComment commits
@@ -3515,11 +3543,15 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Content          string    `json:"content"`
-		ContentBase      *string   `json:"content_base,omitempty"`
-		AttachmentIDs    *[]string `json:"attachment_ids"`
-		SuppressAgentIDs []string  `json:"suppress_agent_ids"`
-		ExpectedRevision *int64    `json:"expected_revision,omitempty"`
+		Content               string    `json:"content"`
+		ContentBase           *string   `json:"content_base,omitempty"`
+		AttachmentIDs         *[]string `json:"attachment_ids"`
+		SuppressAgentIDs      []string  `json:"suppress_agent_ids"`
+		SuppressTodoMemberIDs []string  `json:"suppress_todo_member_ids"`
+		CreateTodoMemberIDs   []string  `json:"create_todo_member_ids"`
+		CreateTodos           bool      `json:"create_todos"`
+		NoTodo                bool      `json:"no_todo"`
+		ExpectedRevision      *int64    `json:"expected_revision,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -3564,6 +3596,14 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	suppressAgentIDs, ok := parseUUIDSliceOrBadRequest(w, req.SuppressAgentIDs, "suppress_agent_ids")
+	if !ok {
+		return
+	}
+	suppressTodoMemberIDs, ok := parseUUIDSliceOrBadRequest(w, req.SuppressTodoMemberIDs, "suppress_todo_member_ids")
+	if !ok {
+		return
+	}
+	createTodoMemberIDs, ok := parseUUIDSliceOrBadRequest(w, req.CreateTodoMemberIDs, "create_todo_member_ids")
 	if !ok {
 		return
 	}
@@ -3784,12 +3824,20 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 		return h.triggerTasksForComment(r.Context(), issue, comment, parentComment, actorType, actorID, h.invokeOriginatorFromRequest(r, actorType, actorID), suppressAgentIDs, commentSteerRequest{})
 	}
 
+	// An edit that introduces a new @member gets that member a todo; existing
+	// (source_comment_id, assignee_user_id) rows are left untouched.
+	var createdTodos []TodoItemResponse
+	if triggerIssue != nil {
+		createdTodos, _ = h.createTodosForCommentMentions(r.Context(), *triggerIssue, comment, actorType, actorID, comment.SourceTaskID, suppressTodoMemberIDs, createTodoMemberIDs, req.CreateTodos, req.NoTodo)
+	}
+
 	// Fetch reactions and attachments for the updated comment.
 	grouped := h.groupReactions(r, []pgtype.UUID{comment.ID})
 	groupedAtt := h.groupAttachments(r, []pgtype.UUID{comment.ID})
 	cid := uuidToString(comment.ID)
 	resp := commentToResponse(comment, grouped[cid], groupedAtt[cid])
 	resp.IssueRevision = issueRevision
+	resp.CreatedTodos = createdTodos
 	slog.Info("comment updated", append(logger.RequestAttrs(r), "comment_id", commentId)...)
 	eventPayload := map[string]any{"comment": resp}
 	if issueRevision > 0 {

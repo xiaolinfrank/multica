@@ -22,6 +22,12 @@ const (
 	EventIssueReactionAdded   = "issue_reaction:added"
 	EventIssueReactionRemoved = "issue_reaction:removed"
 
+	// Todo events. `todo:updated` also covers complete/reopen; private todos
+	// (visibility=private) are published with MemberPrivateUserID set.
+	EventTodoCreated = "todo:created"
+	EventTodoUpdated = "todo:updated"
+	EventTodoDeleted = "todo:deleted"
+
 	// Agent events
 	EventAgentStatus   = "agent:status"
 	EventAgentCreated  = "agent:created"

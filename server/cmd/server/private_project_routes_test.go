@@ -41,6 +41,7 @@ var projectScopedRouteParams = map[string]privateRouteResolver{
 	"resources/{resourceId}":           func(f *privateRouteFixture, _ string) string { return f.projectResource() },
 	"issue-views/{id}":                 func(f *privateRouteFixture, _ string) string { return f.projectView() },
 	"issues/{id}":                      func(f *privateRouteFixture, _ string) string { return f.issue() },
+	"todos/{id}":                       func(f *privateRouteFixture, _ string) string { return f.todo() },
 	"comments/{commentId}":             func(f *privateRouteFixture, _ string) string { return f.comment() },
 	"supplements/{commentId}":          func(f *privateRouteFixture, _ string) string { return f.supplement() },
 	"attachments/{id}":                 func(f *privateRouteFixture, _ string) string { return f.attachment() },
@@ -208,6 +209,18 @@ func (f *privateRouteFixture) issue() string {
 
 func (f *privateRouteFixture) comment() string {
 	return f.once("comment", func() string { return f.fx.Comment(f.t, f.issue(), "Private route probe comment") })
+}
+
+// todo is a workspace-visible todo linked to the private project's issue, so
+// only project members may load it.
+func (f *privateRouteFixture) todo() string {
+	return f.once("todo", func() string {
+		return f.fx.Insert(f.t, "todo_item", dbfx.Cols{
+			"workspace_id": f.fx.WorkspaceID, "title": "Private route probe todo",
+			"assignee_user_id": f.shared.insiderID, "creator_type": "member",
+			"creator_id": f.shared.insiderID, "linked_issue_id": f.issue(),
+		})
+	})
 }
 
 func (f *privateRouteFixture) issueRun() string {

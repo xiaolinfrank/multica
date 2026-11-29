@@ -2336,6 +2336,23 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			// Assignee frequency
 			r.Get("/api/assignee-frequency", h.GetAssigneeFrequency)
 
+			// Team todos (BayClaw fork). Agents use the same routes through a
+			// task token; complete/reopen/promote gate the actor in the handler.
+			r.Route("/api/todos", func(r chi.Router) {
+				r.Get("/", h.ListTodos)
+				r.Post("/", h.CreateTodo)
+				r.Get("/summary", h.GetTodoSummary)
+				r.Post("/reorder", h.ReorderTodos)
+				r.Route("/{id}", func(r chi.Router) {
+					r.Get("/", h.GetTodo)
+					r.Patch("/", h.UpdateTodo)
+					r.Delete("/", h.DeleteTodo)
+					r.Post("/complete", h.CompleteTodo)
+					r.Post("/reopen", h.ReopenTodo)
+					r.Post("/promote", h.PromoteTodo)
+				})
+			})
+
 			// Compute pool (fleet) live status — global infra data, any member may view
 			r.Get("/api/fleet/status", h.GetFleetStatus)
 			// Local search index sync for Web/Desktop (MUL-7754). Human clients

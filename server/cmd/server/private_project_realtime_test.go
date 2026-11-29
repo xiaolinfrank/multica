@@ -182,6 +182,11 @@ func TestRegisterListeners_PrivateProjectEventsReachOnlyItsAudience(t *testing.T
 		{Type: protocol.EventTaskMessage, TaskID: ppAutopilotTask, Payload: map[string]any{"task_id": ppAutopilotTask}},
 		{Type: protocol.EventTaskProgress, TaskID: ppAutopilotTask, Payload: map[string]any{"task_id": ppAutopilotTask}},
 		{Type: protocol.EventTaskMessage, TaskID: ppQuickCreateTask, Payload: map[string]any{"task_id": ppQuickCreateTask}},
+		// Todos state their effective project outright; a deleted todo may only
+		// carry the linked issue.
+		{Type: protocol.EventTodoCreated, Payload: map[string]any{"todo_id": "t1", "project_id": ppPrivate, "todo": map[string]any{"id": "t1", "effective_project_id": ppPrivate}}},
+		{Type: protocol.EventTodoUpdated, Payload: map[string]any{"todo_id": "t1", "todo": map[string]any{"id": "t1", "effective_project_id": ppPrivate}}},
+		{Type: protocol.EventTodoDeleted, Payload: map[string]any{"todo_id": "t2", "linked_issue_id": ppSecretIssue}},
 	}
 	for _, e := range private {
 		bus := events.New()
@@ -205,6 +210,8 @@ func TestRegisterListeners_PrivateProjectEventsReachOnlyItsAudience(t *testing.T
 		{Type: protocol.EventAgentStatus, Payload: map[string]any{"agent_id": "a"}},
 		{Type: protocol.EventAutopilotUpdated, Payload: map[string]any{"autopilot": map[string]any{"id": "x", "project_id": nil}}},
 		{Type: protocol.EventAutopilotDeleted, Payload: map[string]any{"autopilot_id": "00000000-0000-0000-0000-00000000dead"}},
+		{Type: protocol.EventTodoCreated, Payload: map[string]any{"todo_id": "t3", "project_id": nil, "todo": map[string]any{"id": "t3", "effective_project_id": nil}}},
+		{Type: protocol.EventTodoUpdated, Payload: map[string]any{"todo_id": "t3", "project_id": nil, "todo": map[string]any{"id": "t3", "effective_project_id": nil}}},
 	}
 	for _, e := range public {
 		bus := events.New()
