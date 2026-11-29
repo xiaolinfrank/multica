@@ -1,0 +1,145 @@
+{
+  "page": {
+    "title": "待辦清單"
+  },
+  "tabs": {
+    "my": "我的待辦",
+    "assigned_by_me": "我分派的",
+    "from_agents": "智能體給我的",
+    "all": "團隊全部"
+  },
+  "quick": {
+    "placeholder": "新增待辦，按 Enter 立即建立",
+    "assignee": "負責人",
+    "due": "截止日期",
+    "priority": "優先順序",
+    "project": "專案",
+    "no_project": "不關聯專案",
+    "private": "僅自己可見",
+    "private_hint": "只有你能看到這筆待辦",
+    "workspace_hint": "工作區所有成員都能看到這筆待辦",
+    "private_locked": "只有自己的待辦可以設為私密",
+    "add": "新增待辦",
+    "added": "已新增待辦",
+    "failed": "待辦新增失敗"
+  },
+  "filters": {
+    "search": "搜尋待辦",
+    "status": "狀態",
+    "assignee": "負責人",
+    "anyone": "全部成員",
+    "creator": "建立者",
+    "creator_anyone": "全部",
+    "creator_people": "成員",
+    "creator_agents": "智能體",
+    "project": "專案",
+    "any_project": "全部專案",
+    "group": "分組",
+    "group_none": "不分組",
+    "group_assignee": "依負責人",
+    "group_due_date": "依截止日期"
+  },
+  "status": {
+    "open": "未完成",
+    "done": "已完成",
+    "cancelled": "已取消",
+    "all": "全部"
+  },
+  "row": {
+    "complete": "標記完成",
+    "reopen": "重新開啟",
+    "cannot_complete": "只有負責人、建立者或工作區管理員可以修改",
+    "private": "私密",
+    "assigned_by": "由 {{name}} 分派",
+    "overdue": "已逾期",
+    "due_on": "{{date}} 到期",
+    "open_issue": "開啟 {{identifier}}",
+    "promoted_issue": "任務 {{identifier}}",
+    "edit": "編輯詳情",
+    "promote": "轉為正式任務",
+    "delete": "刪除",
+    "load_more": "載入更多",
+    "empty_title": "這裡還沒有待辦"
+  },
+  "delete": {
+    "title": "刪除這筆待辦？",
+    "description": "它會從所有清單中消失，關聯的任務、留言和專案不受影響。",
+    "confirm": "刪除",
+    "cancel": "取消",
+    "done": "已刪除待辦",
+    "failed": "待辦刪除失敗"
+  },
+  "priority": {
+    "none": "無優先順序",
+    "low": "低",
+    "medium": "中",
+    "high": "高",
+    "urgent": "緊急"
+  },
+  "group": {
+    "unassigned": "未指派",
+    "no_due": "無截止日期",
+    "overdue": "已逾期",
+    "today": "今天",
+    "this_week": "本週",
+    "later": "以後"
+  },
+  "edit": {
+    "title": "編輯待辦",
+    "title_label": "標題",
+    "notes_label": "備註",
+    "notes_placeholder": "背景、連結、下一步",
+    "assignee": "負責人",
+    "due": "截止日期",
+    "priority": "優先順序",
+    "visibility": "可見範圍",
+    "private": "僅自己可見",
+    "workspace": "工作區所有成員",
+    "private_locked": "只有自己的待辦可以設為私密",
+    "linked_issue": "關聯任務",
+    "unlink_issue": "取消關聯",
+    "project": "專案",
+    "no_project": "不關聯專案",
+    "save": "儲存",
+    "cancel": "取消",
+    "saved": "待辦已更新",
+    "failed": "待辦更新失敗"
+  },
+  "promote": {
+    "title": "轉為正式任務",
+    "project": "專案",
+    "assignee": "負責人",
+    "priority": "優先順序",
+    "mark_done": "建立任務後把原待辦標記為已完成",
+    "submit": "建立任務",
+    "cancel": "取消",
+    "created": "已建立 {{identifier}}",
+    "open": "開啟任務",
+    "failed": "任務建立失敗"
+  },
+  "comment": {
+    "create": "同時為 @{{name}} 建立待辦",
+    "suppressed": "不為 @{{name}} 建待辦",
+    "create_hint": "點擊可略過建立待辦",
+    "suppressed_hint": "點擊可重新建立待辦",
+    "menu_action": "轉為待辦",
+    "created": "已建立待辦",
+    "create_failed": "待辦建立失敗",
+    "linked_open": "待辦",
+    "linked_done": "已完成",
+    "linked_cancelled": "已取消",
+    "linked_complete": "標記完成",
+    "linked_reopen": "重新開啟"
+  },
+  "issue": {
+    "title": "相關待辦",
+    "count": "{{open}} / {{total}} 未完成",
+    "add": "新增待辦",
+    "placeholder": "為這個任務新增待辦",
+    "add_failed": "待辦新增失敗",
+    "view_all": "開啟待辦清單"
+  },
+  "list": {
+    "total": "共 {{count}} 筆"
+  }
+}

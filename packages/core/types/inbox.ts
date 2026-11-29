@@ -52,7 +52,11 @@ export type InboxItemType =
   | "app_action_requested"
   | "app_action_reminder"
   | "app_connect_requested"
-  | "app_action_result";
+  | "app_action_result"
+  // Team todos: someone handed the recipient a todo, or completed one the
+  // recipient created. `details.todo_id` addresses the todo.
+  | "todo_assigned"
+  | "todo_completed";
 
 /**
  * One workspace's unread inbox count in the cross-workspace summary

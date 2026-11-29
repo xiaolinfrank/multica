@@ -42,6 +42,7 @@
     "./gallery": "./gallery/index.ts",
     "./graph": "./graph/index.ts",
     "./cockpit": "./cockpit/index.ts",
+    "./todos": "./todos/index.ts",
     "./agents/agent-detail-page": "./agents/components/agent-detail-page.tsx",
     "./agents/agents-page": "./agents/components/agents-page.tsx",
     "./agents/ai-builder-session-page": "./agents/create/ai-builder-session-page.tsx",

@@ -9,6 +9,7 @@ import {
 import { api } from "../api";
 import { invalidateCockpitArtifactSourceAttachments } from "../cockpit/artifact-queries";
 import { issueKeys } from "./queries";
+import { todoKeys } from "../todos/queries";
 import { directoryKeys } from "../directory/queries";
 import { invalidateIssueOperationBasis } from "./operation-basis";
 import { issueBatchAppliedIds, issueBatchErrorReceipt } from "./batch-receipt";
@@ -805,6 +806,7 @@ export function useCreateComment(issueId: string) {
       attachmentIds,
       suppressAgentIds,
       steerTaskIds,
+      suppressTodoMemberIds,
     }: {
       content: string;
       type?: string;
@@ -813,8 +815,23 @@ export function useCreateComment(issueId: string) {
       suppressAgentIds?: string[];
       /** Running turns this comment goes into instead of a follow-up run. */
       steerTaskIds?: string[];
-    }) => api.createComment(issueId, content, type, parentId, attachmentIds, suppressAgentIds, steerTaskIds),
+      // Members the author unticked in the "create a todo" chips.
+      suppressTodoMemberIds?: string[];
+    }) => {
+      // The suppression list is appended only when it has members, so every
+      // existing call keeps its exact positional shape.
+      const args: [string, string, string?, string?, string[]?, string[]?, string[]?, string[]?] = [
+        issueId, content, type, parentId, attachmentIds, suppressAgentIds, steerTaskIds,
+      ];
+      if (suppressTodoMemberIds?.length) args.push(suppressTodoMemberIds);
+      return api.createComment(...args);
+    },
     onSuccess: (comment, variables) => {
+      if (variables.suppressTodoMemberIds?.length || comment.created_todos?.length) {
+        // The comment created (or deliberately skipped) follow-up todos; the
+        // issue's todo list and the page's counts both moved.
+        qc.invalidateQueries({ queryKey: todoKeys.all(wsId) });
+      }
       if (variables.attachmentIds?.length) invalidateCockpitArtifactSourceAttachments(qc, wsId, issueId);
       if (comment.issue_revision) {
         onIssueAuxiliaryRevision(qc, wsId, issueId, comment.issue_revision);
@@ -878,6 +895,7 @@ export function useUpdateComment(issueId: string) {
       suppressAgentIds,
       contentBase,
       expectedRevision,
+      suppressTodoMemberIds,
     }: {
       commentId: string;
       content: string;
@@ -885,7 +903,14 @@ export function useUpdateComment(issueId: string) {
       suppressAgentIds?: string[];
       contentBase?: string;
       expectedRevision?: number;
-    }) => api.updateComment(commentId, content, attachmentIds, suppressAgentIds, contentBase, expectedRevision),
+      suppressTodoMemberIds?: string[];
+    }) => {
+      const args: [string, string, string[]?, string[]?, string?, number?, string[]?] = [
+        commentId, content, attachmentIds, suppressAgentIds, contentBase, expectedRevision,
+      ];
+      if (suppressTodoMemberIds?.length) args.push(suppressTodoMemberIds);
+      return api.updateComment(...args);
+    },
     onMutate: async ({ commentId, content, attachmentIds }) => {
       await qc.cancelQueries({ queryKey: issueKeys.timeline(issueId) });
       const prev = qc.getQueryData<TimelineCache>(issueKeys.timeline(issueId));
@@ -913,6 +938,11 @@ export function useUpdateComment(issueId: string) {
         invalidateIssueOwnerProjections(qc, wsId, issueId);
       }
       invalidateLastActivitySortedIssueLists(qc, wsId);
+      if (comment.created_todos?.length) {
+        // An edit can add a member mentioned later in the thread; their new
+        // todo must appear without waiting for the socket.
+        qc.invalidateQueries({ queryKey: todoKeys.all(wsId) });
+      }
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });

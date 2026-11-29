@@ -1,0 +1,255 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useTodoViewStore } from "@multica/core/todos";
+import type { TodoItem } from "@multica/core/types";
+import { renderWithI18n } from "../test/i18n";
+import { NavigationProvider, type NavigationAdapter } from "../navigation";
+import { TodosPage } from "./todos-page";
+
+const ME = "user-1";
+const COLLEAGUE = "user-2";
+
+const todo = (overrides: Partial<TodoItem> = {}): TodoItem => ({
+  id: "todo-1",
+  workspace_id: "ws-1",
+  title: "Confirm CRO quote ceiling",
+  notes: "",
+  status: "open",
+  priority: "high",
+  due_date: null,
+  position: 1000,
+  visibility: "workspace",
+  assignee_user_id: ME,
+  creator_type: "member",
+  creator_id: ME,
+  source_task_id: null,
+  completed_by_type: null,
+  completed_by_id: null,
+  completed_at: null,
+  source_type: "manual",
+  project_id: null,
+  effective_project_id: null,
+  linked_issue_id: null,
+  linked_issue_identifier: null,
+  linked_issue_title: null,
+  source_comment_id: null,
+  linked_meeting_id: null,
+  linked_work_item_id: null,
+  promoted_issue_id: null,
+  promoted_issue_identifier: null,
+  promoted_issue_title: null,
+  revision: 1,
+  created_at: "2026-11-29T09:00:00Z",
+  updated_at: "2026-11-29T09:00:00Z",
+  ...overrides,
+});
+
+const SUMMARY = {
+  my_open: 3,
+  my_overdue: 1,
+  from_agents_open: 2,
+  assigned_by_me_open: 4,
+  workspace_open: 9,
+};
+
+const apiMock = vi.hoisted(() => ({
+  getBaseUrl: () => "http://localhost",
+  listTodos: vi.fn(),
+  getTodoSummary: vi.fn(),
+  getTodo: vi.fn(),
+  createTodo: vi.fn(),
+  updateTodo: vi.fn(),
+  completeTodo: vi.fn(),
+  reopenTodo: vi.fn(),
+  reorderTodos: vi.fn(),
+  promoteTodo: vi.fn(),
+  deleteTodo: vi.fn(),
+  listProjects: vi.fn(),
+  listMembers: vi.fn(),
+  listAgents: vi.fn(),
+}));
+
+vi.mock("@multica/core/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@multica/core/api")>()),
+  api: apiMock,
+}));
+
+vi.mock("@multica/core/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@multica/core/hooks")>()),
+  useWorkspaceId: () => "ws-1",
+}));
+
+vi.mock("@multica/core/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multica/core/paths")>();
+  return {
+    ...actual,
+    useWorkspacePaths: () => actual.paths.workspace("acme"),
+    useCurrentWorkspace: () => ({ id: "ws-1" }),
+  };
+});
+
+vi.mock("@multica/core/auth", async (importOriginal) => {
+  const state = { user: { id: "user-1" } };
+  return {
+    ...(await importOriginal<typeof import("@multica/core/auth")>()),
+    useAuthStore: Object.assign(
+      (selector: (s: typeof state) => unknown) => selector(state),
+      { getState: () => state },
+    ),
+  };
+});
+
+const nav: NavigationAdapter = {
+  push: vi.fn(),
+  replace: vi.fn(),
+  back: vi.fn(),
+  pathname: "/acme/todos",
+  searchParams: new URLSearchParams(),
+  hash: "",
+  getShareableUrl: (path) => path,
+};
+
+function renderPage(searchParams = new URLSearchParams()) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } },
+  });
+  return renderWithI18n(
+    <QueryClientProvider client={qc}>
+      <NavigationProvider value={{ ...nav, searchParams }}>
+        <TodosPage />
+      </NavigationProvider>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  for (const fn of Object.values(apiMock)) {
+    if (typeof fn === "function" && "mockReset" in fn) fn.mockReset();
+  }
+  useTodoViewStore.setState({ preferencesByWorkspace: {} });
+  apiMock.getTodoSummary.mockResolvedValue(SUMMARY);
+  apiMock.listTodos.mockResolvedValue({
+    todos: [todo()],
+    total: 1,
+    has_more: false,
+    counts: SUMMARY,
+  });
+  apiMock.createTodo.mockResolvedValue(todo({ id: "todo-2", title: "Follow up with CRO" }));
+  apiMock.completeTodo.mockResolvedValue(todo({ status: "done" }));
+  apiMock.reopenTodo.mockResolvedValue(todo());
+  apiMock.listProjects.mockResolvedValue({ projects: [] });
+  apiMock.listMembers.mockResolvedValue([
+    {
+      id: "member-1",
+      workspace_id: "ws-1",
+      user_id: ME,
+      role: "member",
+      created_at: "2026-11-01T00:00:00Z",
+      name: "Me",
+      email: "me@example.com",
+      avatar_url: null,
+    },
+    {
+      id: "member-2",
+      workspace_id: "ws-1",
+      user_id: COLLEAGUE,
+      role: "member",
+      created_at: "2026-11-01T00:00:00Z",
+      name: "Colleague",
+      email: "colleague@example.com",
+      avatar_url: null,
+    },
+  ]);
+  apiMock.listAgents.mockResolvedValue([]);
+});
+
+describe("TodosPage", () => {
+  it("renders the four quick views with their counts", async () => {
+    renderPage();
+    expect(screen.getByRole("tab", { name: /My todos/ })).toBeDefined();
+    expect(screen.getByRole("tab", { name: /Assigned by me/ })).toBeDefined();
+    expect(screen.getByRole("tab", { name: /From agents/ })).toBeDefined();
+    expect(screen.getByRole("tab", { name: /All todos/ })).toBeDefined();
+    await screen.findByText("Confirm CRO quote ceiling");
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "My todos3",
+      "Assigned by me4",
+      "From agents2",
+      "All todos9",
+    ]);
+  });
+
+  it("creates a todo from the quick-create bar on Enter", async () => {
+    renderPage();
+    const bar = screen.getByTestId("todo-quick-create");
+    const title = within(bar).getByPlaceholderText("Add a todo and press Enter");
+    fireEvent.change(title, { target: { value: "Follow up with CRO" } });
+    fireEvent.keyDown(title, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(apiMock.createTodo).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Follow up with CRO", assignee_user_id: ME }),
+      ),
+    );
+  });
+
+  it("toggles completion from a row checkbox", async () => {
+    renderPage();
+    await screen.findByText("Confirm CRO quote ceiling");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mark done" }));
+    await waitFor(() => expect(apiMock.completeTodo).toHaveBeenCalledWith("todo-1"));
+  });
+
+  it("disables the private toggle once the todo is assigned to someone else", async () => {
+    renderPage();
+    const bar = screen.getByTestId("todo-quick-create");
+    const assignee = within(bar).getByLabelText("Assignee") as HTMLSelectElement;
+    // The picker is populated from the member directory; the toggle only has a
+    // choice to make once that directory is there.
+    await waitFor(() => expect(assignee.options.length).toBe(2));
+    const privacy = within(bar).getByRole("button", { name: "Only me" });
+    expect(privacy.hasAttribute("disabled")).toBe(false);
+    expect(privacy.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.change(assignee, { target: { value: COLLEAGUE } });
+
+    const locked = within(bar).getByRole("button", { name: "Only your own todos can be private" });
+    expect(locked.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("filters the list by creator type", async () => {
+    renderPage();
+    await screen.findByText("Confirm CRO quote ceiling");
+    fireEvent.change(screen.getByLabelText("Created by"), { target: { value: "agent" } });
+    await waitFor(() =>
+      expect(apiMock.listTodos).toHaveBeenCalledWith(expect.objectContaining({ creator_type: "agent" })),
+    );
+  });
+
+  it("fetches and opens a deep-linked ?todo= outside the current list, and does not reopen on close", async () => {
+    const deep = todo({
+      id: "todo-completed-99",
+      title: "Completed colleague ask",
+      status: "done",
+      creator_id: COLLEAGUE,
+      assignee_user_id: ME,
+    });
+    apiMock.getTodo.mockResolvedValue(deep);
+    (nav.replace as ReturnType<typeof vi.fn>).mockClear();
+
+    renderPage(new URLSearchParams("todo=todo-completed-99"));
+
+    await waitFor(() => expect(apiMock.getTodo).toHaveBeenCalledWith("todo-completed-99"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByDisplayValue("Completed colleague ask")).toBeDefined();
+    // Created by someone else: even though assigned to viewer, privacy toggle must stay locked.
+    const privacy = within(dialog).getByRole("button", { name: "Only your own todos can be private" });
+    expect(privacy.hasAttribute("disabled")).toBe(true);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(nav.replace).toHaveBeenCalledWith("/acme/todos");
+  });
+});

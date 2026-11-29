@@ -33,6 +33,7 @@ describe("paths.workspace() shape", () => {
       ["office", "office"],
       ["gallery", "gallery"],
       ["cockpit", "cockpit"],
+      ["todos", "todos"],
       ["graph", "graph"],
       ["env", "env"],
       ["fleet", "fleet"],

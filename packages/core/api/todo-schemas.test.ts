@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+import { parseWithFallback } from "./schema";
+import {
+  EMPTY_TODO,
+  EMPTY_TODO_LIST,
+  EMPTY_TODO_SUMMARY,
+  ListTodosResponseSchema,
+  PromoteTodoResponseSchema,
+  TodoItemSchema,
+  TodoSummarySchema,
+} from "./todo-schemas";
+
+const TODO = {
+  id: "todo-1",
+  workspace_id: "ws-1",
+  title: "Confirm CRO quote ceiling",
+  notes: "Comparison sheet in the comment attachment",
+  status: "open",
+  priority: "high",
+  due_date: "2026-12-01",
+  position: 1000,
+  visibility: "workspace",
+  assignee_user_id: "user-2",
+  creator_type: "agent",
+  creator_id: "agent-1",
+  source_task_id: "task-1",
+  completed_by_type: null,
+  completed_by_id: null,
+  completed_at: null,
+  source_type: "agent_cli",
+  project_id: "project-1",
+  effective_project_id: "project-1",
+  linked_issue_id: "issue-1",
+  linked_issue_identifier: "BIO-1157",
+  linked_issue_title: "CRO selection review",
+  source_comment_id: "comment-1",
+  linked_meeting_id: null,
+  linked_work_item_id: null,
+  promoted_issue_id: null,
+  promoted_issue_identifier: null,
+  promoted_issue_title: null,
+  revision: 1,
+  created_at: "2026-11-29T09:00:00Z",
+  updated_at: "2026-11-29T09:00:00Z",
+};
+
+describe("TodoItemSchema", () => {
+  it("parses a full todo", () => {
+    const parsed = parseWithFallback(TODO, TodoItemSchema, EMPTY_TODO, { endpoint: "test" });
+    expect(parsed.id).toBe("todo-1");
+    expect(parsed.linked_issue_identifier).toBe("BIO-1157");
+    expect(parsed.creator_type).toBe("agent");
+    expect(parsed.due_date).toBe("2026-12-01");
+  });
+
+  it("keeps an unknown enum value parseable instead of failing the row", () => {
+    const parsed = parseWithFallback(
+      { ...TODO, status: "archived", priority: "someday" },
+      TodoItemSchema,
+      EMPTY_TODO,
+      { endpoint: "test" },
+    );
+    // Lenient on purpose: a backend value this client has not learned yet must
+    // not blank the row. The UI renders it as its neutral default.
+    expect(parsed.status).toBe("archived");
+    expect(parsed.priority).toBe("someday");
+    expect(parsed.id).toBe("todo-1");
+  });
+
+  it("defaults the optional fields an older backend omits", () => {
+    const { notes, due_date, project_id, effective_project_id, revision, linked_issue_id, ...minimal } = TODO;
+    const parsed = parseWithFallback(minimal, TodoItemSchema, EMPTY_TODO, { endpoint: "test" });
+    expect(notes).toBeDefined();
+    expect(due_date).toBeDefined();
+    expect(project_id).toBeDefined();
+    expect(effective_project_id).toBeDefined();
+    expect(revision).toBeDefined();
+    expect(linked_issue_id).toBeDefined();
+    expect(parsed.notes).toBe("");
+    expect(parsed.due_date).toBeNull();
+    expect(parsed.effective_project_id).toBeNull();
+    expect(parsed.revision).toBe(1);
+  });
+
+  it("falls back when the payload is not an object", () => {
+    const parsed = parseWithFallback("nope", TodoItemSchema, EMPTY_TODO, { endpoint: "test" });
+    expect(parsed).toEqual(EMPTY_TODO);
+  });
+});
+
+describe("TodoSummarySchema", () => {
+  it("fills missing counters with zero", () => {
+    const parsed = parseWithFallback({ my_open: 3 }, TodoSummarySchema, EMPTY_TODO_SUMMARY, { endpoint: "test" });
+    expect(parsed).toMatchObject({ my_open: 3, my_overdue: 0, from_agents_open: 0, assigned_by_me_open: 0, workspace_open: 0 });
+  });
+});
+
+describe("ListTodosResponseSchema", () => {
+  it("parses the list envelope", () => {
+    const parsed = parseWithFallback(
+      { todos: [TODO], total: 12, has_more: true, counts: { my_open: 4 } },
+      ListTodosResponseSchema,
+      EMPTY_TODO_LIST,
+      { endpoint: "test" },
+    );
+    expect(parsed.todos).toHaveLength(1);
+    expect(parsed.total).toBe(12);
+    expect(parsed.has_more).toBe(true);
+    expect(parsed.counts.my_open).toBe(4);
+    expect(parsed.counts.workspace_open).toBe(0);
+  });
+
+  it("falls back to an empty page for a malformed envelope", () => {
+    const parsed = parseWithFallback({ todos: "nope" }, ListTodosResponseSchema, EMPTY_TODO_LIST, { endpoint: "test" });
+    expect(parsed).toEqual(EMPTY_TODO_LIST);
+  });
+});
+
+describe("PromoteTodoResponseSchema", () => {
+  it("parses the todo and the promoted issue identity", () => {
+    const parsed = parseWithFallback(
+      { todo: { ...TODO, status: "done" }, issue: { id: "issue-9", identifier: "BIO-1200", title: "New issue" } },
+      PromoteTodoResponseSchema,
+      { todo: EMPTY_TODO, issue: { id: "", identifier: "", title: "" } },
+      { endpoint: "test" },
+    );
+    expect(parsed.todo.status).toBe("done");
+    expect(parsed.issue.identifier).toBe("BIO-1200");
+  });
+});

@@ -28,6 +28,7 @@ import { FleetPage } from "@multica/views/fleet";
 import { OfficePage } from "@multica/views/office";
 import { GalleryPage } from "@multica/views/gallery";
 import { CockpitPage } from "@multica/views/cockpit";
+import { TodosPage } from "@multica/views/todos";
 import { GraphPage } from "@multica/views/graph";
 import { DesktopRuntimesPage } from "./components/desktop-runtimes-page";
 import { DesktopAgentsPage } from "./components/desktop-agents-page";
@@ -181,6 +182,7 @@ export const appRoutes: RouteObject[] = [
           { path: "graph", element: <GraphPage /> },
           { path: "gallery", element: <GalleryPage /> },
           { path: "cockpit", element: <CockpitPage /> },
+          { path: "todos", element: <TodosPage /> },
           { path: "skills", element: <SkillsPage /> },
           { path: "skills/:id", element: <SkillDetailPage /> },
           { path: "apps", element: <AppsPage /> },

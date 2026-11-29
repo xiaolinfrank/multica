@@ -24,6 +24,7 @@ import {
   VoiceSetupDialog,
 } from "../../voice";
 import { CommentTriggerChips } from "./comment-trigger-chips";
+import { CommentTodoChips, useCommentTodoChips } from "../../todos/comment-todo-chips";
 import {
   ComposerToolbar,
   ComposerTools,
@@ -41,10 +42,12 @@ import { registerComposerFocus } from "./composer-focus";
 
 interface CommentInputProps {
   issueId: string;
+  /** The viewing member; used to leave their own mentions out of todo chips. */
+  currentUserId?: string | null;
   /** Resolves true on success, false on failure. The composer keeps the text
    *  (editor locked + button spinning) until this settles, then clears only on
    *  success — a failed send must not silently discard the user's draft. */
-  onSubmit: (content: string, attachmentIds?: string[], suppressAgentIds?: string[], steerTaskIds?: string[]) => Promise<string | boolean>;
+  onSubmit: (content: string, attachmentIds?: string[], suppressAgentIds?: string[], steerTaskIds?: string[], suppressTodoMemberIds?: string[]) => Promise<string | boolean>;
   /** Called after the server accepts the comment and the composer is cleared. */
   onAccepted?: (commentId: string) => void;
   onEditAnnotation?: (id: string) => boolean;
@@ -57,13 +60,14 @@ function steerTopLevelByDefault(task: AgentTask): boolean {
   return !task.trigger_comment_id;
 }
 
-function CommentInput({ issueId, onSubmit, onAccepted, onEditAnnotation, annotationComposer }: CommentInputProps) {
+function CommentInput({ issueId, currentUserId, onSubmit, onAccepted, onEditAnnotation, annotationComposer }: CommentInputProps) {
   const { t } = useT("issues");
   const { t: tEditor } = useT("editor");
   const sendShortcut = useShortcut("send");
   const editorRef = useRef<ContentEditorRef>(null);
   // A guest (MUL-9420) comments and mentions people, nothing that runs agents.
-  const guest = useIsGuest(useCurrentWorkspace()?.id);
+  const wsId = useCurrentWorkspace()?.id;
+  const guest = useIsGuest(wsId);
   const placeholder = guest ? t(($) => $.comment.guest_placeholder) : t(($) => $.comment.leave_comment_placeholder);
   // Sending mid-upload would strip the pending image's blob URL out of the
   // markdown and bind no attachment id — the comment posts without the file.
@@ -83,6 +87,9 @@ function CommentInput({ issueId, onSubmit, onAccepted, onEditAnnotation, annotat
   const canSend = annotations.length ? hasReplyIntent(content, annotations) : !isEmpty;
   const previewContent = canSend || annotationComposer?.pending.note.trim() ? composedContent : "";
   const triggerPreview = useCommentTriggerPreview({ issueId, content: previewContent });
+  // A human @member mention creates a todo by default; the chips are how the
+  // author sees that and can untick a colleague before sending.
+  const todoChips = useCommentTodoChips(composedContent, wsId, !guest, currentUserId);
   // Uploads for this composer session (MUL-5181). Owned by the module-level
   // coordinator and persisted in the draft store, so closing/scrolling the
   // composer away no longer drops an in-flight upload — its result lands in the
@@ -213,12 +220,16 @@ function CommentInput({ issueId, onSubmit, onAccepted, onEditAnnotation, annotat
       const activeIds = pendingAttachments
         .filter((a) => contentReferencesAttachment(content, a))
         .map((a) => a.id);
-      return onSubmit(
+      // The 5th argument is only sent when there is something to suppress, so
+      // an ordinary comment's submit call stays exactly as it was.
+      const submitArgs: [string, string[] | undefined, string[] | undefined, string[] | undefined, string[]?] = [
         content,
         activeIds.length > 0 ? activeIds : undefined,
         suppressAgentIds.length > 0 ? suppressAgentIds : undefined,
         steerTaskIds.length > 0 ? steerTaskIds : undefined,
-      ).then((commentId) => {
+      ];
+      if (todoChips.suppressedMemberIds.length > 0) submitArgs.push(todoChips.suppressedMemberIds);
+      return onSubmit(...submitArgs).then((commentId) => {
         acceptedCommentIdRef.current = typeof commentId === "string" ? commentId : null;
         return !!commentId;
       });
@@ -240,6 +251,7 @@ function CommentInput({ issueId, onSubmit, onAccepted, onEditAnnotation, annotat
       setContent("");
       setIsEmpty(true);
       resetRecipients();
+      todoChips.clear();
       editorScrubbedRef.current = true;
       if (acceptedCommentIdRef.current) onAccepted?.(acceptedCommentIdRef.current);
     },
@@ -359,19 +371,30 @@ function CommentInput({ issueId, onSubmit, onAccepted, onEditAnnotation, annotat
       <ComposerToolbar
         className="px-1.5 pb-1"
         voice={voice}
-        hasRecipients={guest || showsTriggerChips}
+        hasRecipients={guest || showsTriggerChips || todoChips.hasTodoChips}
         recipients={guest ? (
           <p className="flex items-center gap-1.5 px-1.5 text-caption text-muted-foreground">
             <Info className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="truncate">{t(($) => $.comment.guest_hint)}</span>
           </p>
-        ) : <CommentTriggerChips
-          recipients={recipients}
-          blocked={triggerPreview.blocked}
-          hasAllMembersMention={triggerPreview.hasAllMembersMention}
-          draftContent={composedContent}
-          onActionChange={setAction}
-        />}
+        ) : <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <CommentTriggerChips
+            recipients={recipients}
+            blocked={triggerPreview.blocked}
+            hasAllMembersMention={triggerPreview.hasAllMembersMention}
+            draftContent={composedContent}
+            onActionChange={setAction}
+          />
+          {!guest ? (
+            <CommentTodoChips
+              draftContent={composedContent}
+              currentUserId={todoChips.userId}
+              members={todoChips.members}
+              suppressedMemberIds={todoChips.suppressedMemberIds}
+              onToggleMember={todoChips.toggleMember}
+            />
+          ) : null}
+        </div>}
         tools={guest ? null : <ComposerTools voice={voice} onAttach={(file) => lazy.uploadOrQueue([file])} />}
         send={routing.restartTaskIds.length > 0 ? (
           <Button

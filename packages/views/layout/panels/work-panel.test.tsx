@@ -20,7 +20,18 @@ import { renderWithI18n } from "../../test/i18n";
 import { NavigationProvider, type NavigationAdapter } from "../../navigation";
 import { KeptRowsRelease, WorkPanel } from "./work-panel";
 
-const apiMock = vi.hoisted(() => ({ listIssueTableRows: vi.fn(), getIssue: vi.fn() }));
+const apiMock = vi.hoisted(() => ({
+  listIssueTableRows: vi.fn(),
+  getIssue: vi.fn(),
+  listMembers: vi.fn(async () => []),
+  getTodoSummary: vi.fn(async () => ({
+    my_open: 0,
+    my_overdue: 0,
+    from_agents_open: 0,
+    assigned_by_me_open: 0,
+    workspace_open: 0,
+  })),
+}));
 const actions = vi.hoisted(() => ({
   sidebar: {
     items: [

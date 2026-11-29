@@ -3,7 +3,7 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { UI_MOTION_DURATION } from "@multica/ui/lib/motion";
 import { revealElement } from "./use-run-comment-motion";
-import { CheckCircle2, ChevronRight, CornerUpLeft, ListChevronsDownUp, Copy, Link2, Loader2, MessageSquare, MessageSquarePlus, MoreHorizontal, Pencil, Plus, RotateCcw, SmilePlus, Trash2 } from "@multica/ui/icons";
+import { CheckCircle2, ChevronRight, CornerUpLeft, ListChecks, ListChevronsDownUp, Copy, Link2, Loader2, MessageSquare, MessageSquarePlus, MoreHorizontal, Pencil, Plus, RotateCcw, SmilePlus, Trash2 } from "@multica/ui/icons";
 import { toast } from "sonner";
 import { Card } from "@multica/ui/components/ui/card";
 import { Button, buttonVariants } from "@multica/ui/components/ui/button";
@@ -34,6 +34,8 @@ import { QuickEmojiPicker } from "@multica/ui/components/common/quick-emoji-pick
 import { cn } from "@multica/ui/lib/utils";
 import { copyText } from "@multica/ui/lib/clipboard";
 import { useActorName } from "@multica/core/workspace/hooks";
+import { useCurrentWorkspace } from "@multica/core/paths";
+import { useIsGuest } from "@multica/core/permissions";
 import { useLocale, useTimeAgo } from "../../i18n";
 import { StorageLimitNotice } from "../../billing/storage-limit-notice";
 import { ContentEditor, type ContentEditorRef, ReadonlyContent, useFileDropZone, FileDropOverlay, Attachment as AttachmentRenderer, AttachmentDownloadProvider, useUploadGate, useComposerSubmit } from "../../editor";
@@ -43,11 +45,13 @@ import { api, dispatchReasonCode, errorCode } from "@multica/core/api";
 import { ReplyInput, type ReplyInputHandle } from "./reply-input";
 import { VirtualThreadRow, shouldVirtualizeThreadRows } from "./virtual-thread-row";
 import { CommentTriggerChips } from "./comment-trigger-chips";
+import { CommentLinkedTodos, useCommentTodoAction } from "../../todos/comment-linked-todos";
+import { CommentTodoChips, useCommentTodoChips } from "../../todos/comment-todo-chips";
 import { AppCallChips } from "./app-call-chips";
 import { useCommentTriggerPreview } from "../hooks/use-comment-trigger-preview";
 import { useRecipientActions } from "../hooks/use-recipient-actions";
 import { SteerBadge, SteerReceipts } from "./steer-receipts";
-import type { AgentTask, TimelineEntry, Attachment } from "@multica/core/types";
+import type { AgentTask, TimelineEntry, Attachment, TodoItem } from "@multica/core/types";
 import { contentReferencesAttachment } from "@multica/core/types";
 import { isDeletedComment } from "@multica/core/issues/comment-deletion";
 import { commentSupplementReceipts, isSupplementInFlight } from "@multica/core/issues/run-steering";
@@ -132,6 +136,8 @@ interface CommentCardProps {
    * memo. Passing the full Map here used to do exactly that.
    */
   replies: TimelineEntry[];
+  /** Todos whose `source_comment_id` is a comment in this card. */
+  linkedTodos?: TodoItem[];
   currentUserId?: string;
   /**
    * True when the current user is a workspace owner/admin and can therefore
@@ -141,9 +147,9 @@ interface CommentCardProps {
    * `CommentRow` has to rerun the rule per row.
    */
   canModerate?: boolean;
-  onReply: (parentId: string, content: string, attachmentIds?: string[], suppressAgentIds?: string[], steerTaskIds?: string[]) => Promise<string | boolean>;
+  onReply: (parentId: string, content: string, attachmentIds?: string[], suppressAgentIds?: string[], steerTaskIds?: string[], suppressTodoMemberIds?: string[]) => Promise<string | boolean>;
   onReplyAccepted?: (commentId: string) => void;
-  onEdit: (commentId: string, content: string, attachmentIds: string[], suppressAgentIds?: string[], contentBase?: string) => Promise<void>;
+  onEdit: (commentId: string, content: string, attachmentIds: string[], suppressAgentIds?: string[], contentBase?: string, suppressTodoMemberIds?: string[]) => Promise<void>;
   onDelete: (commentId: string) => void;
   onToggleReaction: (commentId: string, emoji: string) => void;
   onCreateSubIssue?: (commentId: string, prompt?: string) => void;
@@ -370,10 +376,13 @@ const NEVER_STEER = () => false;
 function useEditAttachmentState(
   issueId: string,
   entry: TimelineEntry,
-  onEdit: (commentId: string, content: string, attachmentIds: string[], suppressAgentIds?: string[], contentBase?: string) => Promise<void>,
+  onEdit: (commentId: string, content: string, attachmentIds: string[], suppressAgentIds?: string[], contentBase?: string, suppressTodoMemberIds?: string[]) => Promise<void>,
+  currentUserId?: string | null,
 ) {
   const { t } = useT("issues");
   const { t: tEditor } = useT("editor");
+  const wsId = useCurrentWorkspace()?.id;
+  const guest = useIsGuest(wsId);
   const [editing, setEditing] = useState(false);
   const [initialValue, setInitialValue] = useState(entry.content ?? "");
   const [initialContentBase, setInitialContentBase] = useState(entry.content ?? "");
@@ -399,6 +408,9 @@ function useEditAttachmentState(
     editingCommentId: entry.id,
     content: editing ? content : "",
   });
+  // Editing a comment can introduce a colleague the original @ did not carry,
+  // so the same "this also creates a todo" chips apply here.
+  const todoChips = useCommentTodoChips(content, wsId, editing && !guest, currentUserId);
   // An edit neither steers nor stops a run: it can only skip a recipient.
   const { recipients, routing, setAction: setRecipientAction, reset: resetRecipients } = useRecipientActions({
     issueId,
@@ -434,6 +446,7 @@ function useEditAttachmentState(
     setRevisionConflict(false);
     setContent(entry.content ?? "");
     resetRecipients();
+    todoChips.clear();
     setRetainedStandaloneIds(null);
     // clearDraft drops both the edit text and its pending attachments.
     clearDraft(draftKey);
@@ -441,6 +454,7 @@ function useEditAttachmentState(
 
   const startEdit = () => {
     cancelledRef.current = false;
+    todoChips.clear();
     const draft = getDraft(draftKey) ?? entry.content ?? "";
     setInitialValue(draft);
     setInitialContentBase(entry.content ?? "");
@@ -509,14 +523,16 @@ function useEditAttachmentState(
         return true;
       }
       const { suppressAgentIds } = routing;
+      const editArgs: [string, string, string[], string[] | undefined, string, string[]?] = [
+        entry.id,
+        trimmed,
+        activeIds,
+        suppressAgentIds.length > 0 ? suppressAgentIds : undefined,
+        initialContentBase,
+      ];
+      if (todoChips.suppressedMemberIds.length > 0) editArgs.push(todoChips.suppressedMemberIds);
       try {
-        await onEdit(
-          entry.id,
-          trimmed,
-          activeIds,
-          suppressAgentIds.length > 0 ? suppressAgentIds : undefined,
-          initialContentBase,
-        );
+        await onEdit(...editArgs);
         setRevisionConflict(false);
         return true;
       } catch (err) {
@@ -569,6 +585,8 @@ function useEditAttachmentState(
     content,
     recipients,
     setRecipientAction,
+    todoChips,
+    guest,
     draftKey,
     setDraft,
     setContent,
@@ -639,6 +657,10 @@ function CommentRevisionConflict({
  * the "Comment actions" submenu of content inside it: answer it, change it,
  * take it elsewhere, then delete alone.
  */
+// Serialized once: the menu is rebuilt on every render, and inline SVG would
+// be a new element each time anyway.
+const TODO_MENU_ICON = <ListChecks className="h-3.5 w-3.5" aria-hidden />;
+
 function useCommentMenuGroups({
   entry,
   editing,
@@ -650,6 +672,7 @@ function useCommentMenuGroups({
   onAddReaction,
   onCopyLink,
   onCreateSubIssue,
+  onCreateTodo,
   onDelete,
 }: {
   entry: TimelineEntry;
@@ -662,9 +685,11 @@ function useCommentMenuGroups({
   onAddReaction: () => void;
   onCopyLink?: (commentId: string) => void;
   onCreateSubIssue?: (commentId: string, prompt?: string) => void;
+  onCreateTodo?: () => void;
   onDelete: () => void;
 }): RowActionItem[][] {
   const { t } = useT("issues");
+  const { t: tTodos } = useT("todos");
   const respond: RowActionItem[] = [];
   if (onReply) {
     respond.push({ key: "reply", icon: <CornerUpLeft className="h-3.5 w-3.5" />, label: t(($) => $.comment.reply_action), onSelect: onReply });
@@ -683,6 +708,14 @@ function useCommentMenuGroups({
       icon: <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden />,
       label: t(($) => $.source_context.create_action),
       onSelect: () => onCreateSubIssue(entry.id),
+    });
+  }
+  if (onCreateTodo && entry.comment_type === "comment") {
+    act.push({
+      key: "todo",
+      icon: TODO_MENU_ICON,
+      label: tTodos(($) => $.comment.menu_action),
+      onSelect: onCreateTodo,
     });
   }
   const share: RowActionItem[] = [{
@@ -760,6 +793,7 @@ function CommentRow({
   isResolution = false,
   isHighlighted = false,
   hasReplies = false,
+  linkedTodos,
   onEdit,
   onDelete,
   onToggleReaction,
@@ -772,6 +806,8 @@ function CommentRow({
   runMetadata?: ReactNode;
   replyTo?: ReactNode;
   issueId: string;
+  /** Todos whose `source_comment_id` is a comment in this card. */
+  linkedTodos?: TodoItem[];
   entry: TimelineEntry;
   currentUserId?: string;
   canModerate?: boolean;
@@ -781,7 +817,7 @@ function CommentRow({
   hasReplies?: boolean;
   /** True when this row is the deep-link target currently being highlighted. */
   isHighlighted?: boolean;
-  onEdit: (commentId: string, content: string, attachmentIds: string[], suppressAgentIds?: string[], contentBase?: string) => Promise<void>;
+  onEdit: (commentId: string, content: string, attachmentIds: string[], suppressAgentIds?: string[], contentBase?: string, suppressTodoMemberIds?: string[]) => Promise<void>;
   onDelete: (commentId: string) => void;
   onToggleReaction: (commentId: string, emoji: string) => void;
   onCreateSubIssue?: (commentId: string, prompt?: string) => void;
@@ -795,7 +831,9 @@ function CommentRow({
   const timeAgo = useTimeAgo();
   const { getActorName } = useActorName();
 
-  const edit = useEditAttachmentState(issueId, entry, onEdit);
+  const edit = useEditAttachmentState(issueId, entry, onEdit, currentUserId);
+  const commentTodo = useCommentTodoAction(issueId, currentUserId);
+  const rowTodos = linkedTodos?.filter((todo) => todo.source_comment_id === entry.id) ?? [];
 
   const isOwn = entry.actor_type === "member" && entry.actor_id === currentUserId;
   // A message that steered a run is part of that run's input: it cannot be
@@ -822,6 +860,7 @@ function CommentRow({
     onAddReaction: afterClose.schedule(() => setReactionOpen(true)),
     onCopyLink,
     onCreateSubIssue,
+    onCreateTodo: edit.guest ? undefined : () => commentTodo.createFromComment(entry.id, entry.content),
     onDelete: () => setConfirmDelete(true),
   });
   const scopeRef = useCommentScope(entry, edit.editing ? null : menuGroups, onCreateSubIssue);
@@ -989,7 +1028,7 @@ function CommentRow({
             />
           )}
           <div className="flex items-center justify-between gap-2 mt-2">
-            <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
               <CommentTriggerChips
                 recipients={edit.recipients}
                 blocked={edit.triggerPreview.blocked}
@@ -997,6 +1036,15 @@ function CommentRow({
                 draftContent={edit.content}
                 onActionChange={edit.setRecipientAction}
               />
+              {!edit.guest ? (
+                <CommentTodoChips
+                  draftContent={edit.content}
+                  currentUserId={edit.todoChips.userId}
+                  members={edit.todoChips.members}
+                  suppressedMemberIds={edit.todoChips.suppressedMemberIds}
+                  onToggleMember={edit.todoChips.toggleMember}
+                />
+              ) : null}
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <FileUploadButton
@@ -1028,6 +1076,9 @@ function CommentRow({
             <ReadonlyContent content={entry.content ?? ""} attachments={entry.attachments} />
           </div>
           <AttachmentList attachments={entry.attachments} content={entry.content} className="mt-1.5 pl-12 pr-4 max-md:pl-3 max-md:pr-3" />
+          {rowTodos.length > 0 ? (
+            <CommentLinkedTodos todos={rowTodos} className="pl-12 pr-4 max-md:pl-3 max-md:pr-3" />
+          ) : null}
           <div className="pl-12 pr-4 max-md:pl-3 max-md:pr-3">
             <SteerReceipts issueId={issueId} entry={entry} />
             {entry.actor_type === "agent" && entry.source_task_id && (
@@ -1167,6 +1218,7 @@ function CommentCardImpl({
   enteringRunIds,
   entry,
   replies,
+  linkedTodos,
   currentUserId,
   canModerate = false,
   onReply,
@@ -1228,7 +1280,9 @@ function CommentCardImpl({
     return () => { anim?.cancel(); };
   }, [open]);
 
-  const edit = useEditAttachmentState(issueId, entry, onEdit);
+  const edit = useEditAttachmentState(issueId, entry, onEdit, currentUserId);
+  const commentTodo = useCommentTodoAction(issueId, currentUserId);
+  const rootTodos = linkedTodos?.filter((todo) => todo.source_comment_id === entry.id) ?? [];
 
   const isOwn = entry.actor_type === "member" && entry.actor_id === currentUserId;
   const receipts = commentSupplementReceipts(entry);
@@ -1260,6 +1314,7 @@ function CommentCardImpl({
     onAddReaction: afterClose.schedule(() => setReactionOpen(true)),
     onCopyLink,
     onCreateSubIssue,
+    onCreateTodo: edit.guest ? undefined : () => commentTodo.createFromComment(entry.id, entry.content),
     onDelete: () => setConfirmDelete(true),
   });
   const rootScopeRef = useCommentScope(entry, !open || isDeletedComment(entry) || edit.editing ? null : menuGroups, onCreateSubIssue);
@@ -1302,7 +1357,7 @@ function CommentCardImpl({
       highlightedId={highlightedCommentId}
       replyTo={row.replyTo && <ReplyToQuote entry={row.replyTo} onJump={onJumpToComment} />}
       commentProps={row.reply ? {
-        issueId, entry: row.reply, replies: [], currentUserId, canModerate, onReply, onEdit, onDelete,
+        issueId, entry: row.reply, replies: [], linkedTodos, currentUserId, canModerate, onReply, onEdit, onDelete,
         onToggleReaction, onCreateSubIssue, onResolveToggle, onCopyLink, highlightedCommentId, enteringRunIds,
       } : undefined} />
   ) : renderReply(row, managedAnchor);
@@ -1324,6 +1379,7 @@ function CommentCardImpl({
           <CommentRow
             issueId={issueId}
             entry={reply}
+            linkedTodos={linkedTodos}
             runHeader={renderRuns(reply.id, "header")}
             runMetadata={renderRuns(reply.id)}
             currentUserId={currentUserId}
@@ -1644,6 +1700,15 @@ function CommentCardImpl({
                       draftContent={edit.content}
                       onActionChange={edit.setRecipientAction}
                     />
+                    {!edit.guest ? (
+                      <CommentTodoChips
+                        draftContent={edit.content}
+                        currentUserId={edit.todoChips.userId}
+                        members={edit.todoChips.members}
+                        suppressedMemberIds={edit.todoChips.suppressedMemberIds}
+                        onToggleMember={edit.todoChips.toggleMember}
+                      />
+                    ) : null}
                     <FileUploadButton
                       size="sm"
                       multiple
@@ -1675,6 +1740,9 @@ function CommentCardImpl({
                   <ReadonlyContent content={entry.content ?? ""} attachments={entry.attachments} />
                 </div>
                 <AttachmentList attachments={entry.attachments} content={entry.content} className="mt-1.5 pl-8 max-md:pl-0" />
+                {rootTodos.length > 0 ? (
+                  <CommentLinkedTodos todos={rootTodos} className="pl-8 max-md:pl-0" />
+                ) : null}
                 <div className="pl-8 max-md:pl-0">
                   <SteerReceipts issueId={issueId} entry={entry} />
                   {entry.actor_type === "agent" && entry.source_task_id && (
@@ -1747,6 +1815,7 @@ function CommentCardImpl({
                 <ReplyInput
                   handleRef={replyBoxRef}
                   issueId={issueId}
+                  currentUserId={currentUserId}
                   parentId={replyTargetId}
                   targetMissing={replyTargetMissing}
                   annotationComposer={annotation.composer}
@@ -1757,10 +1826,12 @@ function CommentCardImpl({
                   draftKey={`reply:${issueId}:${entry.id}`}
                   onEditAnnotation={(id) => annotation.editAnnotation(id, true)}
                   steerByDefault={steerThreadRunByDefault}
-                  onSubmit={(content, attachmentIds, suppressAgentIds, steerTaskIds) => {
+                  onSubmit={(content, attachmentIds, suppressAgentIds, steerTaskIds, suppressTodoMemberIds) => {
                     // The popup can save the first annotation and submit in the same event.
                     const targetId = useCommentDraftStore.getState().drafts[`reply:${issueId}:${entry.id}`]?.replyTarget?.commentId ?? entry.id;
-                    return isReplyTargetMissing(targetId) ? Promise.resolve(false)
+                    if (isReplyTargetMissing(targetId)) return Promise.resolve(false);
+                    return suppressTodoMemberIds?.length
+                      ? onReply(targetId, content, attachmentIds, suppressAgentIds, steerTaskIds, suppressTodoMemberIds)
                       : onReply(targetId, content, attachmentIds, suppressAgentIds, steerTaskIds);
                   }}
                   onAccepted={onReplyAccepted}

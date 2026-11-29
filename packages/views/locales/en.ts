@@ -31,6 +31,7 @@ import enSquads from "./en/squads.json";
 import enUi from "./en/ui.json";
 import enUsage from "./en/usage.json";
 import enWorkspace from "./en/workspace.json";
+import enTodos from "./en/todos.json";
 
 const resources: LocaleResources = {
   agents: enAgents,
@@ -65,6 +66,7 @@ const resources: LocaleResources = {
   ui: enUi,
   usage: enUsage,
   workspace: enWorkspace,
+  todos: enTodos,
 };
 
 export default resources;

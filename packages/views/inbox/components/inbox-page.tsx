@@ -1208,6 +1208,17 @@ export function InboxPage() {
         </div>
       )}
       <div className="mt-4 flex gap-2">
+        {(detailItem.type === "todo_assigned" || detailItem.type === "todo_completed") &&
+          detailItem.details?.todo_id && (
+            <Button
+              size="sm"
+              variant="outline"
+              render={<AppLink href={wsPaths.todoDetail(detailItem.details.todo_id)} />}
+              nativeButton={false}
+            >
+              {t(($) => $.detail.open_todo)}
+            </Button>
+          )}
         {(detailItem.type === "doc_comment" || detailItem.type === "doc_mentioned") &&
           detailItem.details?.doc_id && (
             <Button

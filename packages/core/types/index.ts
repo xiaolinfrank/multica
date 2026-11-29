@@ -580,6 +580,26 @@ export type * from "./cockpit-meeting-lifecycle";
 export * from "./cockpit-meeting-preparation";
 export * from "./cockpit-meeting-directory";
 
+export type {
+  TodoItem,
+  TodoSummary,
+  TodoStatus,
+  TodoPriority,
+  TodoVisibility,
+  TodoSourceType,
+  TodoViewPreset,
+  TodoCreatorType,
+  TodoGrouping,
+  ListTodosResponse,
+  ListTodosParams,
+  CreateTodoRequest,
+  UpdateTodoRequest,
+  PromoteTodoRequest,
+  PromoteTodoResponse,
+  ReorderTodosRequest,
+} from "./todo";
+export { EMPTY_TODO, EMPTY_TODO_LIST, EMPTY_TODO_SUMMARY } from "./todo";
+
 export type { WeixinInstallation, ListWeixinInstallationsResponse, WeixinLogin } from "./weixin";
 
 export * from "./doc";

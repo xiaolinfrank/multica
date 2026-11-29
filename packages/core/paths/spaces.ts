@@ -36,6 +36,7 @@ const SPACE_BY_SEGMENT: Record<string, AppSpaceId> = {
   // BayClaw cockpit and its satellite pages: cockpit is the work entry point,
   // and graph/gallery/fleet are its work surfaces.
   cockpit: "work",
+  todos: "work",
   graph: "work",
   gallery: "work",
   fleet: "work",

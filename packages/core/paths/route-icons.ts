@@ -24,6 +24,7 @@ export type RouteIconName =
   | "MessageSquare"
   | "CircleUser"
   | "ListTodo"
+  | "ListChecks"
   | "FolderKanban"
   | "Layers"
   | "Zap"
@@ -64,6 +65,7 @@ export type NavLabelKey =
   | "graph"
   | "gallery"
   | "cockpit"
+  | "todos"
   | "usage"
   | "runtimes"
   | "fleet"
@@ -88,6 +90,7 @@ export type WorkspacePageKey =
   | "graph"
   | "gallery"
   | "cockpit"
+  | "todos"
   | "usage"
   | "runtimes"
   | "fleet"
@@ -124,6 +127,7 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   graph: { segment: "graph", icon: "Network", navKey: "graph" },
   gallery: { segment: "gallery", icon: "Images", navKey: "gallery" },
   cockpit: { segment: "cockpit", icon: "Gauge", navKey: "cockpit" },
+  todos: { segment: "todos", icon: "ListChecks", navKey: "todos" },
   usage: { segment: "usage", icon: "BarChart3", navKey: "usage" },
   runtimes: { segment: "runtimes", icon: "Monitor", navKey: "runtimes" },
   // BayClaw-only pages. They must be registered here, not just routed: this

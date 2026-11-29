@@ -14,6 +14,8 @@ import { contentReferencesAttachment, type AgentTask } from "@multica/core/types
 import { useShortcut } from "@multica/core/shortcuts";
 import { ShortcutKeycaps } from "../../common/shortcut-keycaps";
 import { useCommentDraftStore, type CommentDraftKey } from "@multica/core/issues/stores";
+import { useCurrentWorkspace } from "@multica/core/paths";
+import { useIsGuest } from "@multica/core/permissions";
 import { cn } from "@multica/ui/lib/utils";
 import type { AvatarSize } from "@multica/ui/lib/avatar-size";
 import { useT } from "../../i18n";
@@ -24,6 +26,7 @@ import {
   VoiceSetupDialog,
 } from "../../voice";
 import { CommentTriggerChips } from "./comment-trigger-chips";
+import { CommentTodoChips, useCommentTodoChips } from "../../todos/comment-todo-chips";
 import {
   ComposerIdleTools,
   ComposerToolbar,
@@ -49,13 +52,15 @@ interface ReplyInputHandle {
 interface ReplyInputProps {
   handleRef?: Ref<ReplyInputHandle>;
   issueId: string;
+  /** The viewing member; used to leave their own mentions out of todo chips. */
+  currentUserId?: string | null;
   parentId: string;
   placeholder?: string;
   avatarType: string;
   avatarId: string;
   /** Resolves true on success, false on failure — the reply box keeps its text
    *  (locked + spinning) until then, clearing only on success. */
-  onSubmit: (content: string, attachmentIds?: string[], suppressAgentIds?: string[], steerTaskIds?: string[]) => Promise<string | boolean>;
+  onSubmit: (content: string, attachmentIds?: string[], suppressAgentIds?: string[], steerTaskIds?: string[], suppressTodoMemberIds?: string[]) => Promise<string | boolean>;
   /** Called after the server accepts the reply and the composer is cleared. */
   onAccepted?: (commentId: string) => void;
   size?: "sm" | "default";
@@ -78,6 +83,7 @@ const NEVER_STEER_BY_DEFAULT = () => false;
 function ReplyInput({
   handleRef,
   issueId,
+  currentUserId,
   parentId,
   placeholder,
   avatarType,
@@ -94,6 +100,8 @@ function ReplyInput({
   const { t } = useT("issues");
   const { t: tEditor } = useT("editor");
   const sendShortcut = useShortcut("send");
+  const wsId = useCurrentWorkspace()?.id;
+  const guest = useIsGuest(wsId);
   const placeholderText = placeholder ?? t(($) => $.reply.placeholder);
   const editorRef = useRef<ContentEditorRef>(null);
   const composerRef = useRef<HTMLDivElement>(null);
@@ -115,6 +123,7 @@ function ReplyInput({
   const previewParentId = annotations.length === 0 ? annotationComposer?.pending.sourceCommentId ?? parentId : parentId;
   const previewContent = !targetMissing && (canSend || annotationComposer?.pending.note.trim()) ? composedContent : "";
   const triggerPreview = useCommentTriggerPreview({ issueId, parentId: previewParentId, content: previewContent });
+  const todoChips = useCommentTodoChips(composedContent, wsId, !guest, currentUserId);
   // Uploads for this reply session (MUL-5181) — owned by the coordinator. With
   // a draftKey they persist in the draft store so scroll-out/close no longer
   // drops an in-flight upload; without one (no persistence context) they fall
@@ -232,12 +241,16 @@ function ReplyInput({
       const activeIds = pendingAttachments
         .filter((a) => contentReferencesAttachment(content, a))
         .map((a) => a.id);
-      return onSubmit(
+      // See CommentInput: the suppression list is optional and only appended
+      // when non-empty, so a plain reply keeps the original call shape.
+      const submitArgs: [string, string[] | undefined, string[] | undefined, string[] | undefined, string[]?] = [
         content,
         activeIds.length > 0 ? activeIds : undefined,
         suppressAgentIds.length > 0 ? suppressAgentIds : undefined,
         steerTaskIds.length > 0 ? steerTaskIds : undefined,
-      ).then((commentId) => {
+      ];
+      if (todoChips.suppressedMemberIds.length > 0) submitArgs.push(todoChips.suppressedMemberIds);
+      return onSubmit(...submitArgs).then((commentId) => {
         acceptedCommentIdRef.current = typeof commentId === "string" ? commentId : null;
         return !!commentId;
       });
@@ -260,6 +273,7 @@ function ReplyInput({
       setContent("");
       setIsEmpty(true);
       resetRecipients();
+      todoChips.clear();
       editorScrubbedRef.current = true;
       if (acceptedCommentIdRef.current) onAccepted?.(acceptedCommentIdRef.current);
     },
@@ -276,7 +290,7 @@ function ReplyInput({
   const { focused, focusProps } = useComposerFocus();
   // One line at rest, like the comment box — see CommentInput.
   const expanded = useComposerExpanded(
-    focused || !isEmpty || annotations.length > 0 || showsTriggerChips || voice.showStrip || submitting || gate.uploading,
+    focused || !isEmpty || annotations.length > 0 || showsTriggerChips || todoChips.hasTodoChips || voice.showStrip || submitting || gate.uploading,
     voice,
   );
   const voiceRootRef = voice.rootRef;
@@ -380,14 +394,25 @@ function ReplyInput({
         {expanded && <ComposerToolbar
           className="mt-1 animate-in fade-in slide-in-from-top-1 duration-150"
           voice={voice}
-          hasRecipients={showsTriggerChips}
-          recipients={<CommentTriggerChips
-            recipients={recipients}
-            blocked={triggerPreview.blocked}
-            hasAllMembersMention={triggerPreview.hasAllMembersMention}
-            draftContent={composedContent}
-            onActionChange={setAction}
-          />}
+          hasRecipients={showsTriggerChips || todoChips.hasTodoChips}
+          recipients={<div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <CommentTriggerChips
+              recipients={recipients}
+              blocked={triggerPreview.blocked}
+              hasAllMembersMention={triggerPreview.hasAllMembersMention}
+              draftContent={composedContent}
+              onActionChange={setAction}
+            />
+            {!guest ? (
+              <CommentTodoChips
+                draftContent={composedContent}
+                currentUserId={todoChips.userId}
+                members={todoChips.members}
+                suppressedMemberIds={todoChips.suppressedMemberIds}
+                onToggleMember={todoChips.toggleMember}
+              />
+            ) : null}
+          </div>}
           tools={<ComposerTools voice={voice} onAttach={(file) => lazy.uploadOrQueue([file])} />}
           send={routing.restartTaskIds.length > 0 ? (
             <Button

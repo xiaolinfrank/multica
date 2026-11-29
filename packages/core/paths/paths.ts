@@ -101,6 +101,12 @@ function workspaceScoped(slug: string, startPage: WorkspaceStartPage = "cockpit"
     office: () => `${ws}/office`,
     gallery: () => `${ws}/gallery`,
     cockpit: () => `${ws}/cockpit`,
+    todos: () => `${ws}/todos`,
+    /**
+     * Opens the Todos page on one todo. The page reads `?todo=` as its address
+     * for the edit dialog, so an Inbox notification can deep-link a row.
+     */
+    todoDetail: (id: string) => `${ws}/todos?todo=${encode(id)}`,
     squadDetail: (id: string) => `${ws}/squads/${encode(id)}`,
     inbox: () => `${ws}/inbox`,
     chat: () => `${ws}/chat`,

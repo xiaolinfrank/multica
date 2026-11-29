@@ -1,0 +1,145 @@
+{
+  "page": {
+    "title": "Pendientes"
+  },
+  "tabs": {
+    "my": "Mis pendientes",
+    "assigned_by_me": "Asignados por mí",
+    "from_agents": "De agentes",
+    "all": "Todo el equipo"
+  },
+  "quick": {
+    "placeholder": "Añade un pendiente y pulsa Intro",
+    "assignee": "Responsable",
+    "due": "Fecha límite",
+    "priority": "Prioridad",
+    "project": "Proyecto",
+    "no_project": "Sin proyecto",
+    "private": "Solo yo",
+    "private_hint": "Solo tú puedes ver este pendiente",
+    "workspace_hint": "Todo el espacio de trabajo puede ver este pendiente",
+    "private_locked": "Solo tus propios pendientes pueden ser privados",
+    "add": "Añadir pendiente",
+    "added": "Pendiente añadido",
+    "failed": "No se pudo añadir el pendiente"
+  },
+  "filters": {
+    "search": "Buscar pendientes",
+    "status": "Estado",
+    "assignee": "Responsable",
+    "anyone": "Cualquiera",
+    "creator": "Creado por",
+    "creator_anyone": "Cualquiera",
+    "creator_people": "Personas",
+    "creator_agents": "Agentes",
+    "project": "Proyecto",
+    "any_project": "Todos los proyectos",
+    "group": "Agrupar por",
+    "group_none": "Sin agrupar",
+    "group_assignee": "Responsable",
+    "group_due_date": "Fecha límite"
+  },
+  "status": {
+    "open": "Abiertos",
+    "done": "Completados",
+    "cancelled": "Cancelados",
+    "all": "Todos"
+  },
+  "row": {
+    "complete": "Marcar como hecho",
+    "reopen": "Reabrir",
+    "cannot_complete": "Solo el responsable, quien lo creó o un administrador pueden cambiarlo",
+    "private": "Privado",
+    "assigned_by": "Asignado por {{name}}",
+    "overdue": "Atrasado",
+    "due_on": "Vence el {{date}}",
+    "open_issue": "Abrir {{identifier}}",
+    "promoted_issue": "Tarea {{identifier}}",
+    "edit": "Editar detalles",
+    "promote": "Convertir en tarea",
+    "delete": "Eliminar",
+    "load_more": "Cargar más",
+    "empty_title": "Aquí no hay pendientes"
+  },
+  "delete": {
+    "title": "¿Eliminar este pendiente?",
+    "description": "Desaparece de todas las listas. La tarea, el comentario y el proyecto vinculados se mantienen.",
+    "confirm": "Eliminar",
+    "cancel": "Cancelar",
+    "done": "Pendiente eliminado",
+    "failed": "No se pudo eliminar el pendiente"
+  },
+  "priority": {
+    "none": "Sin prioridad",
+    "low": "Baja",
+    "medium": "Media",
+    "high": "Alta",
+    "urgent": "Urgente"
+  },
+  "group": {
+    "unassigned": "Sin responsable",
+    "no_due": "Sin fecha límite",
+    "overdue": "Atrasados",
+    "today": "Hoy",
+    "this_week": "Esta semana",
+    "later": "Más adelante"
+  },
+  "edit": {
+    "title": "Editar pendiente",
+    "title_label": "Título",
+    "notes_label": "Notas",
+    "notes_placeholder": "Contexto, enlaces, siguiente paso",
+    "assignee": "Responsable",
+    "due": "Fecha límite",
+    "priority": "Prioridad",
+    "visibility": "Visibilidad",
+    "private": "Solo yo",
+    "workspace": "Todo el espacio de trabajo",
+    "private_locked": "Solo tus propios pendientes pueden ser privados",
+    "linked_issue": "Tarea vinculada",
+    "unlink_issue": "Desvincular",
+    "project": "Proyecto",
+    "no_project": "Sin proyecto",
+    "save": "Guardar",
+    "cancel": "Cancelar",
+    "saved": "Pendiente actualizado",
+    "failed": "No se pudo actualizar el pendiente"
+  },
+  "promote": {
+    "title": "Convertir en tarea",
+    "project": "Proyecto",
+    "assignee": "Responsable",
+    "priority": "Prioridad",
+    "mark_done": "Marcar el pendiente como hecho al crear la tarea",
+    "submit": "Crear tarea",
+    "cancel": "Cancelar",
+    "created": "Se creó {{identifier}}",
+    "open": "Abrir tarea",
+    "failed": "No se pudo crear la tarea"
+  },
+  "comment": {
+    "create": "Crear también un pendiente para @{{name}}",
+    "suppressed": "Sin pendiente para @{{name}}",
+    "create_hint": "Haz clic para no crear un pendiente",
+    "suppressed_hint": "Haz clic para crear el pendiente otra vez",
+    "menu_action": "Convertir en pendiente",
+    "created": "Pendiente creado",
+    "create_failed": "No se pudo crear el pendiente",
+    "linked_open": "Pendiente",
+    "linked_done": "Hecho",
+    "linked_cancelled": "Cancelado",
+    "linked_complete": "Marcar como hecho",
+    "linked_reopen": "Reabrir"
+  },
+  "issue": {
+    "title": "Pendientes relacionados",
+    "count": "{{open}} de {{total}} abiertos",
+    "add": "Añadir pendiente",
+    "placeholder": "Añade un pendiente para esta tarea",
+    "add_failed": "No se pudo añadir el pendiente",
+    "view_all": "Abrir pendientes"
+  },
+  "list": {
+    "total": "{{count}} en total"
+  }
+}

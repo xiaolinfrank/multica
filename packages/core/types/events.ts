@@ -115,7 +115,10 @@ export type WSEventType =
   | "pull_request:linked"
   | "pull_request:updated"
   | "pull_request:unlinked"
-  | "environment:changed";
+  | "environment:changed"
+  | "todo:created"
+  | "todo:updated"
+  | "todo:deleted";
 
 export interface WSMessage<T = unknown> {
   type: WSEventType;
@@ -308,11 +311,31 @@ export interface InboxBatchArchivedPayload {
   trigger?: string;
 }
 
+/**
+ * A todo was created, edited, completed or reopened. `todo` is the full row so
+ * a client can patch without re-reading; `project_id` carries the *effective*
+ * project (the linked issue's project when there is one), which is what the
+ * private-project realtime router keys on.
+ */
+export interface TodoCreatedPayload {
+  todo: import("./todo").TodoItem;
+  project_id?: string | null;
+}
+
+export interface TodoUpdatedPayload {
+  todo: import("./todo").TodoItem;
+  project_id?: string | null;
+}
+
+export interface TodoDeletedPayload {
+  todo_id: string;
+  project_id?: string | null;
+}
+
 export interface CommentCreatedPayload {
   comment: Comment;
   issue_revision?: number;
 }
-
 export interface CommentUpdatedPayload {
   comment: Comment;
   issue_revision?: number;
@@ -729,6 +752,9 @@ export interface WSEventPayloadMap {
   "comment:deleted": CommentDeletedPayload;
   "comment:resolved": CommentResolvedPayload;
   "comment:unresolved": CommentUnresolvedPayload;
+  "todo:created": TodoCreatedPayload;
+  "todo:updated": TodoUpdatedPayload;
+  "todo:deleted": TodoDeletedPayload;
   "reaction:added": ReactionAddedPayload;
   "reaction:removed": ReactionRemovedPayload;
   "agent:status": AgentStatusPayload;

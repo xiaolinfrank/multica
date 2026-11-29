@@ -11,12 +11,14 @@ import { useSidebarProjectPrefs } from "@multica/core/issues/sidebar-project-pre
 import { useSidebarKeptStore } from "@multica/core/issues/stores/sidebar-kept-store";
 import { useSidebarTreeStore } from "@multica/core/issues/stores/sidebar-tree-store";
 import { projectListOptions } from "@multica/core/projects/queries";
+import { useIsGuest } from "@multica/core/permissions";
+import { todoSummaryOptions } from "@multica/core/todos";
 import type { Project } from "@multica/core/types";
-import { Gauge, Image as Images, Network } from "@multica/ui/icons";
+import { Gauge, Image as Images, ListChecks, Network } from "@multica/ui/icons";
 import { useNavigation } from "../../navigation";
 import { IssueContextMenuProvider } from "../../issues/actions";
 import { useT } from "../../i18n";
-import { PanelBody, PanelHeader, PanelLink, PanelList, PanelSection, isPathWithin } from "../panel-nav";
+import { PanelBody, PanelCount, PanelHeader, PanelLink, PanelList, PanelSection, isPathWithin } from "../panel-nav";
 import { PinnedSection, usePanelPins } from "./pinned-section";
 import { useKeptActiveItem } from "./sidebar-tree";
 import { ProjectsSection, useIssueInTree } from "./work-tree";
@@ -71,10 +73,17 @@ export function WorkPanel() {
   const { pathname } = useNavigation();
   const wsId = useCurrentWorkspace()?.id;
   const userId = useAuthStore((s) => s.user?.id);
+  const guest = useIsGuest(wsId);
 
   const { data: projects = EMPTY_PROJECTS } = useQuery({
     ...projectListOptions(wsId ?? ""),
     enabled: !!wsId,
+  });
+  // The viewer's own open todos badge the entry point. Read through the same
+  // summary the page's tabs use, so both always agree. Guests cannot access /api/todos.
+  const { data: todoSummary } = useQuery({
+    ...todoSummaryOptions(wsId ?? ""),
+    enabled: !!wsId && !guest,
   });
   // Cache read only: the detail page owns resolving the route's issue.
   const issueSegment = routeSegment(pathname, p.issues());
@@ -177,6 +186,19 @@ export function WorkPanel() {
                 label={t(($) => $.nav.gallery)}
                 active={isPathWithin(pathname, p.gallery())}
               />
+              {!guest ? (
+                <PanelLink
+                  href={p.todos()}
+                  icon={<ListChecks />}
+                  label={t(($) => $.nav.todos)}
+                  active={isPathWithin(pathname, p.todos())}
+                  trailing={
+                    todoSummary && todoSummary.my_open > 0
+                      ? <PanelCount value={todoSummary.my_open} />
+                      : undefined
+                  }
+                />
+              ) : null}
             </PanelList>
           </PanelSection>
           {wsId && (

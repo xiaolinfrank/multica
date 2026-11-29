@@ -1,0 +1,145 @@
+{
+  "page": {
+    "title": "待办清单"
+  },
+  "tabs": {
+    "my": "我的待办",
+    "assigned_by_me": "我分配的",
+    "from_agents": "智能体给我的",
+    "all": "团队全部"
+  },
+  "quick": {
+    "placeholder": "添加待办，回车立即创建",
+    "assignee": "负责人",
+    "due": "截止日期",
+    "priority": "优先级",
+    "project": "项目",
+    "no_project": "不关联项目",
+    "private": "仅自己可见",
+    "private_hint": "只有你能看到这条待办",
+    "workspace_hint": "工作区所有成员都能看到这条待办",
+    "private_locked": "只有自己的待办可以设为私密",
+    "add": "添加待办",
+    "added": "已添加待办",
+    "failed": "待办添加失败"
+  },
+  "filters": {
+    "search": "搜索待办",
+    "status": "状态",
+    "assignee": "负责人",
+    "anyone": "全部成员",
+    "creator": "创建者",
+    "creator_anyone": "全部",
+    "creator_people": "成员",
+    "creator_agents": "智能体",
+    "project": "项目",
+    "any_project": "全部项目",
+    "group": "分组",
+    "group_none": "不分组",
+    "group_assignee": "按负责人",
+    "group_due_date": "按截止日期"
+  },
+  "status": {
+    "open": "未完成",
+    "done": "已完成",
+    "cancelled": "已取消",
+    "all": "全部"
+  },
+  "row": {
+    "complete": "标记完成",
+    "reopen": "重新打开",
+    "cannot_complete": "只有负责人、创建者或工作区管理员可以修改",
+    "private": "私密",
+    "assigned_by": "由 {{name}} 分配",
+    "overdue": "已逾期",
+    "due_on": "{{date}} 到期",
+    "open_issue": "打开 {{identifier}}",
+    "promoted_issue": "任务 {{identifier}}",
+    "edit": "编辑详情",
+    "promote": "转为正式任务",
+    "delete": "删除",
+    "load_more": "加载更多",
+    "empty_title": "这里还没有待办"
+  },
+  "delete": {
+    "title": "删除这条待办？",
+    "description": "它会从所有列表中消失，关联的任务、评论和项目不受影响。",
+    "confirm": "删除",
+    "cancel": "取消",
+    "done": "已删除待办",
+    "failed": "待办删除失败"
+  },
+  "priority": {
+    "none": "无优先级",
+    "low": "低",
+    "medium": "中",
+    "high": "高",
+    "urgent": "紧急"
+  },
+  "group": {
+    "unassigned": "未指派",
+    "no_due": "无截止日期",
+    "overdue": "已逾期",
+    "today": "今天",
+    "this_week": "本周",
+    "later": "以后"
+  },
+  "edit": {
+    "title": "编辑待办",
+    "title_label": "标题",
+    "notes_label": "备注",
+    "notes_placeholder": "背景、链接、下一步",
+    "assignee": "负责人",
+    "due": "截止日期",
+    "priority": "优先级",
+    "visibility": "可见范围",
+    "private": "仅自己可见",
+    "workspace": "工作区所有成员",
+    "private_locked": "只有自己的待办可以设为私密",
+    "linked_issue": "关联任务",
+    "unlink_issue": "取消关联",
+    "project": "项目",
+    "no_project": "不关联项目",
+    "save": "保存",
+    "cancel": "取消",
+    "saved": "待办已更新",
+    "failed": "待办更新失败"
+  },
+  "promote": {
+    "title": "转为正式任务",
+    "project": "项目",
+    "assignee": "负责人",
+    "priority": "优先级",
+    "mark_done": "创建任务后把原待办标记为已完成",
+    "submit": "创建任务",
+    "cancel": "取消",
+    "created": "已创建 {{identifier}}",
+    "open": "打开任务",
+    "failed": "任务创建失败"
+  },
+  "comment": {
+    "create": "同时为 @{{name}} 创建待办",
+    "suppressed": "不为 @{{name}} 建待办",
+    "create_hint": "点击可跳过创建待办",
+    "suppressed_hint": "点击可重新创建待办",
+    "menu_action": "转为待办",
+    "created": "已创建待办",
+    "create_failed": "待办创建失败",
+    "linked_open": "待办",
+    "linked_done": "已完成",
+    "linked_cancelled": "已取消",
+    "linked_complete": "标记完成",
+    "linked_reopen": "重新打开"
+  },
+  "issue": {
+    "title": "相关待办",
+    "count": "{{open}} / {{total}} 未完成",
+    "add": "添加待办",
+    "placeholder": "为这个任务添加待办",
+    "add_failed": "待办添加失败",
+    "view_all": "打开待办清单"
+  },
+  "list": {
+    "total": "共 {{count}} 条"
+  }
+}

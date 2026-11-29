@@ -1,0 +1,220 @@
+/**
+ * Workspace-shared team todos: a lightweight "until it is ticked off"
+ * responsibility ledger for human-to-human and agent-to-human asks.
+ *
+ * The domain boundary is deliberate: a todo's assignee is always a human
+ * member. Work handed to an agent still goes through an issue (promote) or an
+ * `@agent` comment, so there is exactly one agent dispatch mechanism.
+ */
+import type { Issue } from "./issue";
+
+export type TodoStatus = "open" | "done" | "cancelled";
+
+export type TodoPriority = "none" | "low" | "medium" | "high" | "urgent";
+
+export type TodoVisibility = "workspace" | "private";
+
+export type TodoSourceType =
+  | "manual"
+  | "comment_mention"
+  | "issue_action"
+  | "meeting"
+  | "chat"
+  | "agent_cli";
+
+/** The four quick-view tabs of the Todos page. */
+export type TodoViewPreset = "my" | "assigned_by_me" | "from_agents" | "all";
+
+/** Who created the todo. Agents and members are the only sources. */
+export type TodoCreatorType = "member" | "agent";
+
+/** How the list is grouped in the Todos page. */
+export type TodoGrouping = "none" | "assignee" | "due_date";
+
+export interface TodoItem {
+  id: string;
+  workspace_id: string;
+  title: string;
+  notes: string;
+  status: TodoStatus;
+  priority: TodoPriority;
+  /** `YYYY-MM-DD`, or null when the todo has no deadline. */
+  due_date: string | null;
+  position: number;
+  visibility: TodoVisibility;
+  /** Always a human member; todos are never assigned to agents. */
+  assignee_user_id: string;
+  creator_type: TodoCreatorType;
+  creator_id: string;
+  source_task_id: string | null;
+  completed_by_type: TodoCreatorType | null;
+  completed_by_id: string | null;
+  completed_at: string | null;
+  source_type: TodoSourceType;
+  project_id: string | null;
+  /**
+   * The project whose access rules gate the todo: the linked issue's project
+   * when there is one, otherwise the todo's own project.
+   */
+  effective_project_id: string | null;
+  linked_issue_id: string | null;
+  linked_issue_identifier: string | null;
+  linked_issue_title: string | null;
+  source_comment_id: string | null;
+  linked_meeting_id: string | null;
+  linked_work_item_id: string | null;
+  promoted_issue_id: string | null;
+  promoted_issue_identifier: string | null;
+  promoted_issue_title: string | null;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Counts that drive the page's tab badges and the Work panel badge. */
+export interface TodoSummary {
+  my_open: number;
+  my_overdue: number;
+  from_agents_open: number;
+  assigned_by_me_open: number;
+  workspace_open: number;
+}
+
+export interface ListTodosResponse {
+  todos: TodoItem[];
+  /** Everything matching the filters, not just this page. */
+  total: number;
+  has_more: boolean;
+  counts: TodoSummary;
+}
+
+export interface ListTodosParams {
+  view?: TodoViewPreset;
+  /** Defaults to `open` on the server. */
+  status?: TodoStatus | "all";
+  /** A user id, or `me`. */
+  assignee_user_id?: string;
+  creator_type?: TodoCreatorType;
+  /** A user or agent id, or `me`. */
+  creator_id?: string;
+  project_id?: string;
+  /** A UUID, or an issue identifier such as `BIO-1157`. */
+  linked_issue_id?: string;
+  source_comment_id?: string;
+  source_type?: TodoSourceType;
+  priority?: TodoPriority;
+  visibility?: TodoVisibility | "all";
+  q?: string;
+  /** Server default 50, ceiling 200. */
+  limit?: number;
+  offset?: number;
+}
+
+export interface CreateTodoRequest {
+  title: string;
+  notes?: string;
+  /** Humans default to themselves; agents must name the assignee. */
+  assignee_user_id?: string;
+  priority?: TodoPriority;
+  due_date?: string;
+  visibility?: TodoVisibility;
+  project_id?: string;
+  linked_issue_id?: string;
+  source_comment_id?: string;
+  linked_meeting_id?: string;
+  linked_work_item_id?: string;
+  source_type?: TodoSourceType;
+  idempotency_key?: string;
+}
+
+export interface UpdateTodoRequest {
+  title?: string;
+  notes?: string;
+  priority?: TodoPriority;
+  due_date?: string;
+  clear_due_date?: boolean;
+  assignee_user_id?: string;
+  visibility?: TodoVisibility;
+  project_id?: string;
+  clear_project_id?: boolean;
+  linked_issue_id?: string;
+  clear_linked_issue_id?: boolean;
+  position?: number;
+  expected_revision?: number;
+}
+
+export interface PromoteTodoRequest {
+  project_id?: string;
+  module_id?: string;
+  work_item_id?: string;
+  assignee_type?: string;
+  assignee_id?: string;
+  status?: string;
+  priority?: string;
+  /** Mark the source todo done once the issue exists. */
+  mark_done?: boolean;
+}
+
+export interface PromoteTodoResponse {
+  todo: TodoItem;
+  /**
+   * The created issue, narrowed to the fields callers need to link to it. The
+   * server sends the full issue; reading only the identity keeps a promote
+   * response from failing as a whole over an unrelated field.
+   */
+  issue: Pick<Issue, "id" | "identifier" | "title">;
+}
+
+export interface ReorderTodosRequest {
+  items: Array<{ id: string; position: number }>;
+}
+
+/** The empty todo a malformed response degrades to (see `todo-schemas`). */
+export const EMPTY_TODO: TodoItem = {
+  id: "",
+  workspace_id: "",
+  title: "",
+  notes: "",
+  status: "open",
+  priority: "none",
+  due_date: null,
+  position: 0,
+  visibility: "workspace",
+  assignee_user_id: "",
+  creator_type: "member",
+  creator_id: "",
+  source_task_id: null,
+  completed_by_type: null,
+  completed_by_id: null,
+  completed_at: null,
+  source_type: "manual",
+  project_id: null,
+  effective_project_id: null,
+  linked_issue_id: null,
+  linked_issue_identifier: null,
+  linked_issue_title: null,
+  source_comment_id: null,
+  linked_meeting_id: null,
+  linked_work_item_id: null,
+  promoted_issue_id: null,
+  promoted_issue_identifier: null,
+  promoted_issue_title: null,
+  revision: 1,
+  created_at: "",
+  updated_at: "",
+};
+
+export const EMPTY_TODO_SUMMARY: TodoSummary = {
+  my_open: 0,
+  my_overdue: 0,
+  from_agents_open: 0,
+  assigned_by_me_open: 0,
+  workspace_open: 0,
+};
+
+export const EMPTY_TODO_LIST: ListTodosResponse = {
+  todos: [],
+  total: 0,
+  has_more: false,
+  counts: EMPTY_TODO_SUMMARY,
+};

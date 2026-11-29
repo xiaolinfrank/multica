@@ -85,7 +85,8 @@
     "autopilot_quota_portal_action": "Gestionar facturación",
     "autopilot_quota_contact_upgrade": "Pide a un propietario o administrador del espacio de trabajo que mejore el plan.",
     "autopilot_quota_contact_addon": "Pide a un propietario o administrador del espacio de trabajo que compre más ejecuciones.",
-    "autopilot_quota_contact_addon_or_upgrade": "Pide a un propietario o administrador del espacio de trabajo que compre más ejecuciones o mejore el plan."
+    "autopilot_quota_contact_addon_or_upgrade": "Pide a un propietario o administrador del espacio de trabajo que compre más ejecuciones o mejore el plan.",
+    "open_todo": "Abrir pendiente"
   },
   "types": {
     "issue_assigned": "Asignada",
@@ -119,7 +120,9 @@
     "app_action_result": "Resultado de la acción de la aplicación",
     "doc_comment": "Nuevo comentario en un documento",
     "doc_mentioned": "Te mencionaron en un documento",
-    "blockers_done": "Las tareas en espera terminaron"
+    "blockers_done": "Las tareas en espera terminaron",
+    "todo_assigned": "Nuevo pendiente",
+    "todo_completed": "Pendiente completado"
   },
   "labels": {
     "set_status_to": "Establecer estado en",

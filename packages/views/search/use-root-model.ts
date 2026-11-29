@@ -52,6 +52,7 @@ const PAGE_KEYWORDS: Record<WorkspacePageKey, string[]> = {
   graph: ["graph", "network", "relations", "图谱", "关系"],
   gallery: ["gallery", "images", "assets", "图库", "素材"],
   cockpit: ["cockpit", "board", "planning", "驾驶舱", "看板", "驾驶"],
+  todos: ["todos", "tasks", "checklist", "待办", "清单"],
   usage: ["usage", "analytics", "stats", "metrics", "统计", "分析", "用量"],
   runtimes: ["runtimes", "environments", "machines", "运行时"],
   docs: ["docs", "knowledge", "知识库"],

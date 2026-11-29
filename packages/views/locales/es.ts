@@ -25,6 +25,7 @@ import esSquads from "./es/squads.json";
 import esUi from "./es/ui.json";
 import esUsage from "./es/usage.json";
 import esWorkspace from "./es/workspace.json";
+import esTodos from "./es/todos.json";
 
 const resources: LocaleResources = {
   agents: esAgents,
@@ -53,6 +54,7 @@ const resources: LocaleResources = {
   ui: esUi,
   usage: esUsage,
   workspace: esWorkspace,
+  todos: esTodos,
 };
 
 export default resources;

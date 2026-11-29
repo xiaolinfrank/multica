@@ -850,6 +850,27 @@ import {
   type CreateIssueViewRequest,
 } from "./schemas";
 
+import {
+  ListTodosResponseSchema,
+  PromoteTodoResponseSchema,
+  TodoItemSchema,
+  TodoSummarySchema,
+  EMPTY_TODO,
+  EMPTY_TODO_LIST,
+  EMPTY_TODO_SUMMARY,
+} from "./todo-schemas";
+
+import type {
+  CreateTodoRequest,
+  ListTodosParams,
+  ListTodosResponse,
+  PromoteTodoRequest,
+  PromoteTodoResponse,
+  TodoItem,
+  TodoSummary,
+  UpdateTodoRequest,
+} from "../types/todo";
+
 /** Identifies the calling client to the server.
  *  Sent on every HTTP request as X-Client-Platform / X-Client-Version /
  *  X-Client-OS so the backend can log, gate, or split metrics by client.
@@ -4289,6 +4310,107 @@ export class ApiClient {
     return this.writeIssueBatch(wsId, issueIds, "delete", options);
   }
 
+  // Team todos
+
+  async listTodos(params: ListTodosParams = {}): Promise<ListTodosResponse> {
+    const search = new URLSearchParams();
+    const set = (key: string, value: string | number | undefined | null) => {
+      if (value === undefined || value === null || value === "") return;
+      search.set(key, String(value));
+    };
+    set("view", params.view);
+    set("status", params.status);
+    set("assignee_user_id", params.assignee_user_id);
+    set("creator_type", params.creator_type);
+    set("creator_id", params.creator_id);
+    set("project_id", params.project_id);
+    set("linked_issue_id", params.linked_issue_id);
+    set("source_comment_id", params.source_comment_id);
+    set("source_type", params.source_type);
+    set("priority", params.priority);
+    set("visibility", params.visibility);
+    set("q", params.q);
+    set("limit", params.limit);
+    set("offset", params.offset);
+    const suffix = search.size > 0 ? `?${search.toString()}` : "";
+    const raw = await this.fetch<unknown>(`/api/todos${suffix}`);
+    return parseWithFallback(raw, ListTodosResponseSchema, EMPTY_TODO_LIST, {
+      endpoint: "GET /api/todos",
+    });
+  }
+
+  async getTodoSummary(): Promise<TodoSummary> {
+    const raw = await this.fetch<unknown>("/api/todos/summary");
+    return parseWithFallback(raw, TodoSummarySchema, EMPTY_TODO_SUMMARY, {
+      endpoint: "GET /api/todos/summary",
+    });
+  }
+
+  async getTodo(id: string): Promise<TodoItem> {
+    const raw = await this.fetch<unknown>(`/api/todos/${id}`);
+    return parseWithFallback(raw, TodoItemSchema, EMPTY_TODO, {
+      endpoint: "GET /api/todos/:id",
+    });
+  }
+
+  async createTodo(data: CreateTodoRequest): Promise<TodoItem> {
+    const raw = await this.fetch<unknown>("/api/todos", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+    return parseWithFallback(raw, TodoItemSchema, EMPTY_TODO, {
+      endpoint: "POST /api/todos",
+    });
+  }
+
+  async updateTodo(id: string, data: UpdateTodoRequest): Promise<TodoItem> {
+    const raw = await this.fetch<unknown>(`/api/todos/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    });
+    return parseWithFallback(raw, TodoItemSchema, EMPTY_TODO, {
+      endpoint: "PATCH /api/todos/:id",
+    });
+  }
+
+  async completeTodo(id: string): Promise<TodoItem> {
+    const raw = await this.fetch<unknown>(`/api/todos/${id}/complete`, { method: "POST" });
+    return parseWithFallback(raw, TodoItemSchema, EMPTY_TODO, {
+      endpoint: "POST /api/todos/:id/complete",
+    });
+  }
+
+  async reopenTodo(id: string): Promise<TodoItem> {
+    const raw = await this.fetch<unknown>(`/api/todos/${id}/reopen`, { method: "POST" });
+    return parseWithFallback(raw, TodoItemSchema, EMPTY_TODO, {
+      endpoint: "POST /api/todos/:id/reopen",
+    });
+  }
+
+  async reorderTodos(items: Array<{ id: string; position: number }>): Promise<void> {
+    await this.fetch<void>("/api/todos/reorder", {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    });
+  }
+
+  async promoteTodo(id: string, data: PromoteTodoRequest = {}): Promise<PromoteTodoResponse> {
+    const raw = await this.fetch<unknown>(`/api/todos/${id}/promote`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+    return parseWithFallback(
+      raw,
+      PromoteTodoResponseSchema,
+      { todo: EMPTY_TODO, issue: { id: "", identifier: "", title: "" } },
+      { endpoint: "POST /api/todos/:id/promote" },
+    );
+  }
+
+  async deleteTodo(id: string): Promise<void> {
+    await this.fetch<void>(`/api/todos/${id}`, { method: "DELETE" });
+  }
+
   // Comments
   async listComments(issueId: string, options?: { thread: string }): Promise<Comment[]> {
     const query = options ? `?${new URLSearchParams({ thread: options.thread })}` : "";
@@ -4306,6 +4428,7 @@ export class ApiClient {
     attachmentIds?: string[],
     suppressAgentIds?: string[],
     steerTaskIds?: string[],
+    suppressTodoMemberIds?: string[],
   ): Promise<Comment> {
     return this.fetch(`/api/issues/${issueId}/comments`, {
       method: "POST",
@@ -4316,6 +4439,9 @@ export class ApiClient {
         ...(attachmentIds?.length ? { attachment_ids: attachmentIds } : {}),
         ...(suppressAgentIds?.length ? { suppress_agent_ids: suppressAgentIds } : {}),
         ...(steerTaskIds?.length ? { steer_task_ids: steerTaskIds } : {}),
+        ...(suppressTodoMemberIds?.length
+          ? { suppress_todo_member_ids: suppressTodoMemberIds }
+          : {}),
       }),
     });
   }
@@ -4365,7 +4491,7 @@ export class ApiClient {
     });
   }
 
-  async updateComment(commentId: string, content: string, attachmentIds?: string[], suppressAgentIds?: string[], contentBase?: string, expectedRevision?: number): Promise<Comment> {
+  async updateComment(commentId: string, content: string, attachmentIds?: string[], suppressAgentIds?: string[], contentBase?: string, expectedRevision?: number, suppressTodoMemberIds?: string[]): Promise<Comment> {
     return this.fetch(`/api/comments/${commentId}`, {
       method: "PUT",
       body: JSON.stringify({
@@ -4374,6 +4500,9 @@ export class ApiClient {
         ...(suppressAgentIds?.length ? { suppress_agent_ids: suppressAgentIds } : {}),
         ...(contentBase !== undefined ? { content_base: contentBase } : {}),
         ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+        ...(suppressTodoMemberIds?.length
+          ? { suppress_todo_member_ids: suppressTodoMemberIds }
+          : {}),
       }),
     });
   }

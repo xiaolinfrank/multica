@@ -83,7 +83,8 @@
     "autopilot_quota_portal_action": "管理账单",
     "autopilot_quota_contact_upgrade": "请联系工作区所有者或管理员升级套餐。",
     "autopilot_quota_contact_addon": "请联系工作区所有者或管理员加购执行次数。",
-    "autopilot_quota_contact_addon_or_upgrade": "请联系工作区所有者或管理员加购执行次数或升级套餐。"
+    "autopilot_quota_contact_addon_or_upgrade": "请联系工作区所有者或管理员加购执行次数或升级套餐。",
+    "open_todo": "打开待办"
   },
   "types": {
     "issue_assigned": "已分配",
@@ -117,7 +118,9 @@
     "app_action_result": "应用操作结果",
     "doc_comment": "文档有新评论",
     "doc_mentioned": "在文档中提到了你",
-    "blockers_done": "等待的任务已结束"
+    "blockers_done": "等待的任务已结束",
+    "todo_assigned": "新的待办",
+    "todo_completed": "待办已完成"
   },
   "labels": {
     "set_status_to": "状态设为",
