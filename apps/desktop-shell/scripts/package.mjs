@@ -17,6 +17,9 @@ function parseArgs(argv) {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+    // pnpm forwards a standalone "--" when callers pass extra flags to scripts;
+    // drop it so electron-builder still parses subsequent flags.
+    if (arg === "--") continue;
     if (arg.startsWith("--defaults=")) {
       defaultsFile = arg.slice("--defaults=".length).trim();
       continue;
