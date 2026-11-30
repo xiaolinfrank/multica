@@ -23,6 +23,47 @@ interface TestWorkspace {
   slug: string;
 }
 
+export interface TestTodo {
+  id: string;
+  workspace_id: string;
+  title: string;
+  notes: string;
+  status: string;
+  priority: string;
+  due_date: string | null;
+  position: number;
+  visibility: string;
+  assignee_user_id: string;
+  creator_type: string;
+  creator_id: string;
+  source_type: string;
+  project_id: string | null;
+  module_id: string | null;
+  module_title: string | null;
+  linked_issue_id: string | null;
+  linked_issue_identifier: string | null;
+  linked_issue_title: string | null;
+  source_comment_id: string | null;
+  linked_work_item_id: string | null;
+  linked_work_item_code: string | null;
+  linked_work_item_name: string | null;
+  linked_cockpit_node_id: string | null;
+  linked_cockpit_node_code: string | null;
+  linked_cockpit_node_name: string | null;
+  linked_cockpit_node_level: number | null;
+  promoted_issue_id: string | null;
+  promoted_issue_identifier: string | null;
+  promoted_issue_title: string | null;
+  revision: number;
+}
+
+export interface TestTodoList {
+  todos: TestTodo[];
+  total: number;
+  has_more: boolean;
+  counts: Record<string, number>;
+}
+
 export interface TestCockpitNode {
   id: string;
   parent_id: string | null;
@@ -318,6 +359,7 @@ export class TestApiClient {
   private workspaceId: string | null = null;
   private email: string | null = null;
   private createdIssueIds: string[] = [];
+  private createdTodoIds: string[] = [];
   private createdProjectIds: string[] = [];
   private createdModuleIds: string[] = [];
   private createdCockpitNodeIds: string[] = [];
@@ -1123,6 +1165,37 @@ export class TestApiClient {
     return issue;
   }
 
+  async createTodo(body: Record<string, unknown>): Promise<TestTodo> {
+    const res = await this.authedFetch("/api/todos", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`create todo failed: ${res.status} ${await res.text()}`);
+    const todo = (await res.json()) as TestTodo;
+    this.createdTodoIds.push(todo.id);
+    return todo;
+  }
+
+  async listTodos(query: Record<string, string> = {}): Promise<TestTodoList> {
+    const params = new URLSearchParams(query);
+    const res = await this.authedFetch(`/api/todos?${params}`);
+    if (!res.ok) throw new Error(`list todos failed: ${res.status} ${await res.text()}`);
+    return (await res.json()) as TestTodoList;
+  }
+
+  async getTodo(id: string): Promise<TestTodo> {
+    const res = await this.authedFetch(`/api/todos/${encodeURIComponent(id)}`);
+    if (!res.ok) throw new Error(`get todo failed: ${res.status} ${await res.text()}`);
+    return (await res.json()) as TestTodo;
+  }
+
+  async deleteTodo(id: string): Promise<void> {
+    const res = await this.authedFetch(`/api/todos/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!res.ok && res.status !== 404) {
+      throw new Error(`delete todo failed: ${res.status} ${await res.text()}`);
+    }
+  }
+
   /** A small source file belonging only to this client's isolated fixture workspace and issue. */
   async uploadOwnedIssueAttachment(issueId: string, filename: string, content: string): Promise<TestOwnedAttachment> {
     if (!this.token || !this.workspaceId || !this.createdWorkspaceIds.includes(this.workspaceId) || !this.createdIssueIds.includes(issueId)) {
@@ -1444,6 +1517,7 @@ export class TestApiClient {
     this.createdCockpitMeetingIds = [];
     this.createdCockpitNodeIds = [];
     this.createdIssueIds = [];
+    this.createdTodoIds = [];
     this.createdModuleIds = [];
     this.createdProjectIds = [];
     this.seededIssueIds = [];
@@ -1511,6 +1585,10 @@ export class TestApiClient {
         cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
       }
     };
+    for (const id of this.createdTodoIds) {
+      await removeTrackedFixture(`/api/todos/${encodeURIComponent(id)}`, "todo");
+    }
+    this.createdTodoIds = [];
     for (const id of this.createdDocIds) {
       await removeTrackedFixture(`/api/docs/${encodeURIComponent(id)}`, "doc");
     }
