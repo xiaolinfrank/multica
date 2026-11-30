@@ -72,8 +72,14 @@ function initCore({
   );
   // Authoritative override; before this runs (module-eval store hydration)
   // detectShortcutRuntime() reads the preload globals and already agrees.
+  // Explicitly pass "web" when the web app runs inside a remote-loading
+  // Electron shell so its shortcut table stays on the web runtime.
   configureShortcutRuntime(
-    identity?.platform === "desktop" ? "desktop" : null,
+    identity?.platform === "desktop"
+      ? "desktop"
+      : identity?.platform === "web"
+        ? "web"
+        : null,
   );
 
   const api = new ApiClient(apiBaseUrl, {

@@ -53,7 +53,20 @@ export function getShortcutPlatform(): ShortcutPlatform {
  */
 export function detectShortcutRuntime(): ShortcutRuntime {
   if (typeof window === "undefined") return "web";
-  const w = window as unknown as { electron?: unknown; desktopAPI?: unknown };
+  const w = window as unknown as {
+    electron?: unknown;
+    desktopAPI?: { shellKind?: string } | unknown;
+  };
+  // The thin remote-loading Electron shell renders the Next.js web app without
+  // the full desktop tab shell; treat it as "web" even though it exposes a
+  // minimal desktopAPI bridge and carries "Electron" in its userAgent.
+  if (
+    w.desktopAPI &&
+    typeof w.desktopAPI === "object" &&
+    (w.desktopAPI as { shellKind?: string }).shellKind === "thin"
+  ) {
+    return "web";
+  }
   if (w.electron || w.desktopAPI) return "desktop";
   if (
     typeof navigator !== "undefined" &&

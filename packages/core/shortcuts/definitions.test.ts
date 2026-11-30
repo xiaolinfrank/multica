@@ -471,11 +471,19 @@ describe("keyboard shortcut definitions", () => {
     expect(detectShortcutRuntime()).toBe("desktop");
     vi.stubGlobal("window", { electron: {} });
     expect(detectShortcutRuntime()).toBe("desktop");
+    vi.stubGlobal("window", { desktopAPI: { shellKind: "thin" } });
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 Electron/44.9.3 Chrome/136.0.0.0",
+    });
+    expect(detectShortcutRuntime()).toBe("web");
     vi.stubGlobal("window", {});
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 Chrome/136.0.0.0" });
     expect(detectShortcutRuntime()).toBe("web");
     expect(getShortcutRuntime()).toBe("web");
     configureShortcutRuntime("desktop");
     expect(getShortcutRuntime()).toBe("desktop");
+    configureShortcutRuntime("web");
+    expect(getShortcutRuntime()).toBe("web");
   });
 
   it("rejects modifier-only, composition-only, and unidentified key events", () => {

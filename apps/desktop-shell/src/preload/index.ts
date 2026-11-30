@@ -7,6 +7,8 @@ import type { OpenLocalPathResult, ShellInfo } from "../shared/types";
  * no filesystem handle, and no Electron object crosses this boundary.
  */
 const desktopAPI = {
+  /** Distinguishes the remote-loading web shell from the full multi-tab Electron app. */
+  shellKind: "thin" as const,
   openLocalPath: (targetPath: string): Promise<OpenLocalPathResult> =>
     ipcRenderer.invoke("shell:open-local-path", targetPath),
   openExternal: (url: string): Promise<{ ok: boolean }> =>
