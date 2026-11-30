@@ -566,6 +566,7 @@ func newIssueCommentAddTestCmd() *cobra.Command {
 	cmd.Flags().Bool("steer-active", false, "")
 	cmd.Flags().String("idempotency-key", "", "")
 	cmd.Flags().Bool("create-todo", false, "")
+	cmd.Flags().StringSlice("create-todo-member", nil, "")
 	cmd.Flags().Bool("no-todo", false, "")
 	cmd.Flags().StringSlice("suppress-todo-member", nil, "")
 	cmd.Flags().String("output", "json", "")
@@ -913,6 +914,10 @@ func newIssueCommentUpdateTestCmd() *cobra.Command {
 	cmd.Flags().String("content-file", "", "")
 	cmd.Flags().Bool("allow-external-file", false, "")
 	cmd.Flags().Int64("expected-revision", 0, "")
+	cmd.Flags().Bool("create-todo", false, "")
+	cmd.Flags().StringSlice("create-todo-member", nil, "")
+	cmd.Flags().Bool("no-todo", false, "")
+	cmd.Flags().StringSlice("suppress-todo-member", nil, "")
 	cmd.Flags().String("output", "json", "")
 	return cmd
 }

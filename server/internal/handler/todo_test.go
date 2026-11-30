@@ -534,6 +534,61 @@ func TestTodoPromoteIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestTodoPromoteAcceptsCockpitWorkItemCode(t *testing.T) {
+	resetTodos(t)
+	f := newTodoOwnershipFixture(t, "PROMOTE")
+	_, todo := doCreateTodo(t, map[string]any{"title": "Promote a cockpit work item"}, nil)
+
+	// A cockpit code (not a UUID) files the issue on the resolved work item and
+	// fills its module and project without an explicit --project/--module.
+	req := withURLParam(newRequest(http.MethodPost, "/api/todos/"+todo.ID+"/promote", map[string]any{
+		"work_item_id": "PROMOTE-01.01.01",
+	}), "id", todo.ID)
+	rec := httptest.NewRecorder()
+	testHandler.PromoteTodo(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("promote by cockpit code: %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Todo  TodoItemResponse `json:"todo"`
+		Issue IssueResponse    `json:"issue"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	value := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	if got := [3]string{value(out.Issue.ProjectID), value(out.Issue.ModuleID), value(out.Issue.WorkItemID)}; got != [3]string{f.projectID, f.moduleID, f.l3ID} {
+		t.Fatalf("promoted issue scope = %v, want project/module/work item of the cockpit code", got)
+	}
+	if out.Todo.PromotedIssueID == nil || *out.Todo.PromotedIssueID != out.Issue.ID {
+		t.Fatalf("promoted issue not linked: %+v", out.Todo)
+	}
+
+	// A code that resolves to another project is rejected, not silently moved.
+	otherProject := dbfx.Project(t, "other promote project", testutil.Cols{"workspace_id": testWorkspaceID})
+	secondTodo := doCreateTodoOnly(t, "conflicting promote work item")
+	conflictReq := withURLParam(newRequest(http.MethodPost, "/api/todos/"+secondTodo+"/promote", map[string]any{
+		"work_item_id": "PROMOTE-01.01.01",
+		"project_id":   otherProject,
+	}), "id", secondTodo)
+	conflictRec := httptest.NewRecorder()
+	testHandler.PromoteTodo(conflictRec, conflictReq)
+	if conflictRec.Code != http.StatusBadRequest {
+		t.Fatalf("conflicting project = %d, want 400 body=%s", conflictRec.Code, conflictRec.Body.String())
+	}
+}
+
+func doCreateTodoOnly(t *testing.T, title string) string {
+	t.Helper()
+	_, todo := doCreateTodo(t, map[string]any{"title": title}, nil)
+	return todo.ID
+}
+
 func TestTodoRealtimeScoping(t *testing.T) {
 	resetTodos(t)
 	seen := make(chan events.Event, 16)

@@ -113,18 +113,25 @@ comment:
   supports it.
 
 The todo records the issue, the source comment and the assignee, so the
-comment thread shows it and the issue page can list it. Editing a comment adds
-todos only for newly mentioned people; it never duplicates or deletes an
-existing one.
+comment thread shows it and the issue page can list it. It also inherits the
+issue's complete ownership: project, module, work item, and the matching
+cockpit node. Editing a comment adds todos only for newly mentioned people; it
+never duplicates or deletes an existing one.
 
 Skip or narrow creation from the CLI:
 
     multica issue comment add <issue-id> --content "..." --no-todo
     multica issue comment add <issue-id> --content "..." --create-todo
+    multica issue comment add <issue-id> --content "..." --create-todo-member <user-id>
     multica issue comment add <issue-id> --content "..." --suppress-todo-member <user-id>
 
-`--no-todo` suppresses every todo for the comment. `--suppress-todo-member`
-takes the same member user id as the mention and may be repeated. See
+`--no-todo` suppresses every todo for the comment. `--create-todo-member` is
+for an agent that mentions several people in one comment but only wants to
+assign a todo to specific ones; it takes the same member user id as the mention
+and may be repeated. `--suppress-todo-member` takes the same member user id and
+may be repeated. The same four todo flags (`--create-todo`,
+`--create-todo-member`, `--no-todo`, `--suppress-todo-member`) also work on
+`issue comment update` when the edit adds a new `@member` mention. See
 `references/todos.md` for the todo commands themselves.
 
 ## Preview and per-comment suppression

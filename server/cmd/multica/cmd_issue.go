@@ -832,6 +832,7 @@ func init() {
 	issueCommentAddCmd.Flags().Bool("steer-active", false, "Add this comment to the running turn of every agent on this issue you may steer, and of any other recipient that is running")
 	issueCommentAddCmd.Flags().String("idempotency-key", "", "Key that makes resending this comment safe: a retry with the same key returns the comment already posted instead of posting it again. Inside an agent run the CLI derives one from the run, issue, parent, content and attachments")
 	issueCommentAddCmd.Flags().Bool("create-todo", false, "For an agent: create a todo for every non-self @member this comment mentions. Humans create them by default; this flag is their explicit opt-in")
+	issueCommentAddCmd.Flags().StringSlice("create-todo-member", nil, "For an agent: create a todo only for these mentioned member user ids (repeatable)")
 	issueCommentAddCmd.Flags().Bool("no-todo", false, "Do not create todos for @member mentions in this comment")
 	issueCommentAddCmd.Flags().StringSlice("suppress-todo-member", nil, "Member user id whose @mention must not create a todo (repeatable)")
 	issueCommentAddCmd.Flags().String("output", "json", "Output format: table or json")
@@ -842,6 +843,10 @@ func init() {
 	issueCommentUpdateCmd.Flags().String("content-file", "", "Read new comment content from a UTF-8 file (preserves multi-line content verbatim; use this on Windows when stdin piping mangles non-ASCII bytes). The path must be inside the current working directory unless --allow-external-file is set.")
 	issueCommentUpdateCmd.Flags().Bool("allow-external-file", false, "Allow --content-file to read a path outside the current working directory. Off by default so a stale file from another run/environment can't be picked up (MUL-4252).")
 	issueCommentUpdateCmd.Flags().Int64("expected-revision", 0, "Current positive comment revision from issue comment list --output json (required; prevents overwriting a concurrent edit)")
+	issueCommentUpdateCmd.Flags().Bool("create-todo", false, "For an agent: create a todo for every newly mentioned non-self @member. Humans create them by default; this flag is their explicit opt-in")
+	issueCommentUpdateCmd.Flags().StringSlice("create-todo-member", nil, "For an agent: create a todo only for these newly mentioned member user ids (repeatable)")
+	issueCommentUpdateCmd.Flags().Bool("no-todo", false, "Do not create todos for @member mentions this edit adds")
+	issueCommentUpdateCmd.Flags().StringSlice("suppress-todo-member", nil, "Member user id whose newly added @mention must not create a todo (repeatable)")
 	issueCommentUpdateCmd.Flags().String("output", "json", "Output format: table or json")
 
 	// issue comment resolve/unresolve
@@ -3176,6 +3181,9 @@ func runIssueCommentAdd(cmd *cobra.Command, args []string) error {
 	if noTodo, _ := cmd.Flags().GetBool("no-todo"); noTodo {
 		body["no_todo"] = true
 	}
+	if createMembers, _ := cmd.Flags().GetStringSlice("create-todo-member"); len(createMembers) > 0 {
+		body["create_todo_member_ids"] = createMembers
+	}
 	if suppress, _ := cmd.Flags().GetStringSlice("suppress-todo-member"); len(suppress) > 0 {
 		body["suppress_todo_member_ids"] = suppress
 	}
@@ -3335,11 +3343,24 @@ func runIssueCommentUpdate(cmd *cobra.Command, args []string) error {
 	defer cancel()
 
 	commentID := args[0]
-	var result map[string]any
-	if err := client.PutJSON(ctx, "/api/comments/"+url.PathEscape(commentID), map[string]any{
+	body := map[string]any{
 		"content":           content,
 		"expected_revision": expectedRevision,
-	}, &result); err != nil {
+	}
+	if createTodo, _ := cmd.Flags().GetBool("create-todo"); createTodo {
+		body["create_todos"] = true
+	}
+	if createMembers, _ := cmd.Flags().GetStringSlice("create-todo-member"); len(createMembers) > 0 {
+		body["create_todo_member_ids"] = createMembers
+	}
+	if noTodo, _ := cmd.Flags().GetBool("no-todo"); noTodo {
+		body["no_todo"] = true
+	}
+	if suppress, _ := cmd.Flags().GetStringSlice("suppress-todo-member"); len(suppress) > 0 {
+		body["suppress_todo_member_ids"] = suppress
+	}
+	var result map[string]any
+	if err := client.PutJSON(ctx, "/api/comments/"+url.PathEscape(commentID), body, &result); err != nil {
 		return fmt.Errorf("update comment: %w", err)
 	}
 

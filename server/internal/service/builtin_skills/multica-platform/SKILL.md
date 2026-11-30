@@ -24,7 +24,7 @@ Read the invariants below, then open the reference(s) your task actually needs
 | `references/dependencies.md` | Making one issue wait for another (`--blocked-by`, `--remove-blocked-by`), finding waiting work (`issue list --blocked`), blockers vs the `blocked` status |
 | `references/sub-issues.md` | Sub-issues: whether to split an issue at all, `todo` vs `backlog` children, ordering them with stages, and the parent wakeups stages drive |
 | `references/mentions.md` | Writing a `mention://` link: which types enqueue a run, which are inert, why one silently did nothing; steering another agent's running turn (`comment add --steer`); how a human `@member` becomes a todo |
-| `references/todos.md` | Team todos: assigning a person, visibility and private projects, filtering views, completing/reopening, and promoting a todo to an issue |
+| `references/todos.md` | Team todos: linked project/module/work-item/cockpit-node ownership, inheriting an issue's scope, visibility and private projects, filtering views, `todo summary`, completing/reopening, and promoting a todo to an issue |
 | `references/docs.md` | Docs (the workspace knowledge base): reading, searching, editing a doc people may be editing live, folders, review comment threads, version history and restore, which doc actions are human-only |
 | `references/agents.md` | Creating, copying or debugging an agent definition: fields, secrets, MCP config, skill binding |
 | `references/squads.md` | Squads: leader routing, roster, recording leader activity, why a squad did or did not run |

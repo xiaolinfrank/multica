@@ -1943,8 +1943,26 @@ func (h *Handler) PromoteTodo(w http.ResponseWriter, r *http.Request) {
 		moduleID = item.ModuleID
 	}
 	if req.WorkItemID != nil && *req.WorkItemID != "" {
-		workItemID, ok = parseUUIDOrBadRequest(w, *req.WorkItemID, "work_item_id")
-		if !ok {
+		// Accept a UUID or a cockpit code, matching create/update/list. The
+		// resolved node also fills the project/module the issue files into.
+		node, resolved := h.resolveTodoCockpitNode(w, r, ctx, *req.WorkItemID, "work_item_id")
+		if !resolved {
+			return
+		}
+		workItemID = node.ID
+		if req.ProjectID == nil && node.ResolvedProjectID.Valid {
+			projectID = node.ResolvedProjectID
+		}
+		if req.ModuleID == nil && node.ResolvedModuleID.Valid &&
+			(!projectID.Valid || projectID == node.ResolvedProjectID) {
+			moduleID = node.ResolvedModuleID
+		}
+		if req.ProjectID != nil && node.ResolvedProjectID.Valid && projectID != node.ResolvedProjectID {
+			writeError(w, http.StatusBadRequest, "work item does not belong to the specified project")
+			return
+		}
+		if req.ModuleID != nil && node.ResolvedModuleID.Valid && moduleID != node.ResolvedModuleID {
+			writeError(w, http.StatusBadRequest, "work item does not belong to the specified module")
 			return
 		}
 	} else if req.WorkItemID == nil && sameProject && item.LinkedWorkItemID.Valid {
