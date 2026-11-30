@@ -432,7 +432,7 @@ export function TodoRow({
             aria-label={t(($) => $.row.drag_reorder)}
             onClick={(event) => event.stopPropagation()}
             {...dragHandleProps}
-            className="absolute -left-5 top-2.5 flex size-5 cursor-grab items-center justify-center rounded-sm text-muted-foreground/60 opacity-0 transition-opacity hover:text-muted-foreground focus-visible:opacity-100 group-hover:opacity-100 active:cursor-grabbing"
+            className="absolute -left-5 top-2.5 flex size-5 cursor-grab items-center justify-center rounded-sm text-faint-foreground opacity-0 transition-opacity hover:text-muted-foreground focus-visible:opacity-100 group-hover:opacity-100 active:cursor-grabbing"
           >
             <GripVertical aria-hidden className="size-3.5" />
           </button>
@@ -613,7 +613,7 @@ export function TodoRow({
                   placeholder={t(($) => $.row.add_notes)}
                   aria-label={t(($) => $.edit.notes_label)}
                   rows={2}
-                  className="min-h-14 resize-y border-0 bg-muted/30 px-2.5 py-1.5 text-caption text-foreground shadow-none placeholder:text-muted-foreground/70 focus-visible:ring-1 focus-visible:ring-ring/40"
+                  className="min-h-14 resize-y border-0 bg-muted/30 px-2.5 py-1.5 text-caption text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring/40"
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">

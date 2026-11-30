@@ -15,9 +15,8 @@ import (
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
-// resetTodos clears todo rows for the shared handler-test workspace. todo_item
-// has no foreign key to workspace (repository rule), so workspace teardown does
-// not remove these rows.
+// resetTodos clears todo rows for the shared handler-test workspace between
+// test cases so list counts and assertions stay isolated.
 func resetTodos(t *testing.T) {
 	t.Helper()
 	clear := func() {
@@ -25,6 +24,25 @@ func resetTodos(t *testing.T) {
 	}
 	clear()
 	t.Cleanup(clear)
+}
+
+// ensureTodoTestCockpit returns the single cockpit row for testWorkspaceID,
+// creating one if none exists yet. Package-level handler tests share
+// testWorkspaceID and cockpit has a unique index on workspace_id, so inserting
+// unconditionally fails whenever an earlier test already created a cockpit.
+func ensureTodoTestCockpit(t *testing.T, title string) string {
+	t.Helper()
+	var cockpitID string
+	err := testPool.QueryRow(context.Background(), `
+		INSERT INTO cockpit (workspace_id, title)
+		VALUES ($1, $2)
+		ON CONFLICT (workspace_id) DO UPDATE SET workspace_id = cockpit.workspace_id
+		RETURNING id
+	`, testWorkspaceID, title).Scan(&cockpitID)
+	if err != nil {
+		t.Fatalf("ensure test cockpit: %v", err)
+	}
+	return cockpitID
 }
 
 func decodeBody[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
@@ -656,14 +674,7 @@ func TestTodoModuleWorkItemAndCockpitNodeLinks(t *testing.T) {
 	projectID := dbfx.Project(t, "Clinical Platform", testutil.Cols{"workspace_id": testWorkspaceID})
 	moduleID := dbfx.Module(t, projectID, "Phase 1 Protocol", testutil.Cols{"workspace_id": testWorkspaceID})
 
-	cockpitID := dbfx.Insert(t, "cockpit", testutil.Cols{
-		"workspace_id": testWorkspaceID,
-		"title":        "Test Todo Cockpit",
-	})
-	t.Cleanup(func() {
-		_, _ = testPool.Exec(ctx, `DELETE FROM cockpit_node WHERE cockpit_id = $1`, cockpitID)
-		_, _ = testPool.Exec(ctx, `DELETE FROM cockpit WHERE id = $1`, cockpitID)
-	})
+	cockpitID := ensureTodoTestCockpit(t, "Test Todo Cockpit")
 
 	l1ID := dbfx.Insert(t, "cockpit_node", testutil.Cols{
 		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID,
@@ -680,6 +691,9 @@ func TestTodoModuleWorkItemAndCockpitNodeLinks(t *testing.T) {
 	l4ID := dbfx.Insert(t, "cockpit_node", testutil.Cols{
 		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID, "parent_id": l3ID,
 		"code": "TD-01.01.01.01", "name": "Ethics Sub-review",
+	})
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(ctx, `DELETE FROM cockpit_node WHERE id = ANY($1::uuid[])`, []string{l4ID, l3ID, l2ID, l1ID})
 	})
 
 	// 1. Create todo linked to L4 cockpit node by code + module by UUID.
@@ -764,6 +778,9 @@ func TestTodoModuleWorkItemAndCockpitNodeLinks(t *testing.T) {
 		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID, "parent_id": privL1,
 		"code": "TD-PRIV-01.01", "name": "Secret L2",
 	})
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(ctx, `DELETE FROM cockpit_node WHERE id = ANY($1::uuid[])`, []string{privL2, privL1})
+	})
 	// Direct assignment to outsider under a private cockpit branch must fail with 400.
 	badReq := newRequest(http.MethodPost, "/api/todos", map[string]any{
 		"title":                  "Should not assign to outsider",
@@ -813,14 +830,7 @@ func newTodoOwnershipFixture(t *testing.T, name string) todoOwnershipFixture {
 	ctx := context.Background()
 	projectID := dbfx.Project(t, name+" project", testutil.Cols{"workspace_id": testWorkspaceID})
 	moduleID := dbfx.Module(t, projectID, name+" module", testutil.Cols{"workspace_id": testWorkspaceID})
-	cockpitID := dbfx.Insert(t, "cockpit", testutil.Cols{
-		"workspace_id": testWorkspaceID,
-		"title":        name + " cockpit",
-	})
-	t.Cleanup(func() {
-		_, _ = testPool.Exec(ctx, `DELETE FROM cockpit_node WHERE cockpit_id = $1`, cockpitID)
-		_, _ = testPool.Exec(ctx, `DELETE FROM cockpit WHERE id = $1`, cockpitID)
-	})
+	cockpitID := ensureTodoTestCockpit(t, name+" cockpit")
 	l1ID := dbfx.Insert(t, "cockpit_node", testutil.Cols{
 		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID,
 		"code": name + "-01", "name": "Program", "project_id": projectID,
@@ -836,6 +846,9 @@ func newTodoOwnershipFixture(t *testing.T, name string) todoOwnershipFixture {
 	l4ID := dbfx.Insert(t, "cockpit_node", testutil.Cols{
 		"workspace_id": testWorkspaceID, "cockpit_id": cockpitID, "parent_id": l3ID,
 		"code": name + "-01.01.01.01", "name": "Sub-node",
+	})
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(ctx, `DELETE FROM cockpit_node WHERE id = ANY($1::uuid[])`, []string{l4ID, l3ID, l2ID, l1ID})
 	})
 	return todoOwnershipFixture{
 		cockpitID: cockpitID, projectID: projectID, moduleID: moduleID,

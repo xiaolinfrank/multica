@@ -1114,7 +1114,7 @@ export function TodosPage() {
                   }}
                   placeholder={t(($) => $.quick.placeholder)}
                   aria-label={t(($) => $.quick.placeholder)}
-                  className="h-7 min-w-0 flex-1 border-0 bg-transparent px-0 text-body shadow-none placeholder:text-muted-foreground/80 focus-visible:ring-0"
+                  className="h-7 min-w-0 flex-1 border-0 bg-transparent px-0 text-body shadow-none placeholder:text-muted-foreground focus-visible:ring-0"
                 />
                 <Button
                   type="button"
@@ -1384,7 +1384,7 @@ export function TodosPage() {
                     {group.label ? (
                       <h2 className="flex items-center gap-1.5 px-1 text-caption font-medium text-muted-foreground">
                         <span>{group.label}</span>
-                        <span className="tabular-nums text-muted-foreground/80">{group.todos.length}</span>
+                        <span className="tabular-nums text-muted-foreground">{group.todos.length}</span>
                       </h2>
                     ) : null}
                     <ul className="rounded-xl border border-border bg-card">

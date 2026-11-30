@@ -377,6 +377,9 @@ deleted_activity AS (
 deleted_inbox AS (
     DELETE FROM inbox_item WHERE workspace_id = $1
 ),
+deleted_todos AS (
+    DELETE FROM todo_item WHERE workspace_id = $1
+),
 deleted_issue_blockers AS (
  DELETE FROM issue_blocker WHERE workspace_id=$1
 ),
