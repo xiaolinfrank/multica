@@ -357,6 +357,30 @@ func extractEventRefs(eventType string, payload any) eventRefs {
 		}
 		return m
 	}
+	// A todo carries its effective project outright, so private-project
+	// fanout narrows it without a database lookup. A todo linked to an issue
+	// but created without an explicit project still states the link; the
+	// caller then resolves the issue's project.
+	if strings.HasPrefix(eventType, "todo:") {
+		if id, ok := str(top, "project_id"); ok && id != "" {
+			return eventRefs{projectKnown: true, projectID: id}
+		}
+		if todo := object("todo"); todo != nil {
+			if id, ok := str(todo, "effective_project_id"); ok && id != "" {
+				return eventRefs{projectKnown: true, projectID: id}
+			}
+			if id, ok := str(todo, "project_id"); ok && id != "" {
+				return eventRefs{projectKnown: true, projectID: id}
+			}
+			if id, ok := str(todo, "linked_issue_id"); ok && id != "" {
+				refs.issueID = id
+			}
+		}
+		if id, ok := str(top, "linked_issue_id"); ok && id != "" {
+			refs.issueID = id
+		}
+		return refs
+	}
 	isProjectEvent := strings.HasPrefix(eventType, "project:") || strings.HasPrefix(eventType, "project_resource:")
 	if isProjectEvent {
 		if p := object("project"); p != nil {

@@ -89,7 +89,7 @@ import { PropRow } from "../../common/prop-row";
 import { useIsGuest } from "@multica/core/permissions";
 import { TimelineHandoff } from "../../workflows/timeline-handoff";
 import { PropertyIcon } from "../../common/property-icon";
-import type { Attachment, InboxItem, Issue, IssueProperty, IssueStatus, IssueStatusCategory, IssuePriority, IssueSubscriber, TimelineEntry, UpdateIssueRequest } from "@multica/core/types";
+import type { Attachment, InboxItem, Issue, IssueProperty, IssueStatus, IssueStatusCategory, IssuePriority, IssueSubscriber, TimelineEntry, TodoItem, UpdateIssueRequest } from "@multica/core/types";
 import { contentReferencesAttachment } from "@multica/core/types";
 import { commentLandingTarget, isDeletedComment } from "@multica/core/issues/comment-deletion";
 import { formatDateOnly, isPastDateOnly } from "@multica/core/issues/date";
@@ -108,7 +108,6 @@ import { LabelPicker } from "./pickers/label-picker";
 import { CustomPropertyValueEditor, CustomPropertyValueDisplay } from "./pickers/custom-property-picker";
 import { Switch } from "@multica/ui/components/ui/switch";
 import { IssueActionsDropdown, useIssuePageMenu, useIssueActions, useArchivedInboxItemId, IssueActionsContextMenu, IssueContextMenuProvider } from "../actions";
-import { RunningTasksDialog } from "../../plan-tree/running-tasks-dialog";
 import { LabelChip } from "../../labels/label-chip";
 import { IssueAgentActivityIndicator } from "./issue-agent-activity-indicator";
 import { SubIssuesAgentWorkingChip } from "./sub-issues-agent-working-chip";
@@ -133,7 +132,6 @@ import { IssueAgentHeaderChip } from "./issue-agent-header-chip";
 import { IssuePresenceHeaderChip } from "./issue-presence-header-chip";
 import { ExecutionLogSection } from "./execution-log-section";
 import { IssueLiveAgentProcess } from "./issue-agent-process";
-import { WorkspaceFilesSection } from "./workspace-files-section";
 import { WakeupsSection } from "./wakeups-section";
 import { QuickActionsSection } from "./quick-actions-section";
 import { PluginPanelSection } from "../../plugins";
@@ -180,6 +178,8 @@ import { ProjectIcon } from "../../projects/components/project-icon";
 import { issueLabelsOptions } from "@multica/core/labels";
 import { propertyListOptions } from "@multica/core/properties";
 import { memberListOptions, agentListOptions } from "@multica/core/workspace/queries";
+import { issueTodosOptions } from "@multica/core/todos";
+import { IssueTodosSection } from "../../todos/issue-todos-section";
 import {
   selectExpandedResolved,
   useCommentCollapseStore,
@@ -436,6 +436,7 @@ function ActivityText({ entry, text }: { entry: TimelineEntry; text: string }) {
 // Stable reference for threads with no replies. Inline `[]` would create a
 // new array on every render and bust React.memo on CommentCard / ResolvedThreadBar.
 const EMPTY_REPLIES: TimelineEntry[] = [];
+const EMPTY_TODOS: TodoItem[] = [];
 
 // Sidebar progressive disclosure
 //
@@ -1453,6 +1454,12 @@ export function IssueDetail({ issueId, onDelete, onDone, inbox, defaultSidebarOp
   const { data: agents = [] } = useQuery(agentListOptions(wsId));
   // A guest (MUL-9420) reads and comments; it edits nothing and sees no runs.
   const guest = useIsGuest(wsId);
+  // One read per issue feeds both the timeline's comment pills and the todo
+  // section below it; guests are denied /api/todos server-side.
+  const { data: linkedTodos = EMPTY_TODOS } = useQuery({
+    ...issueTodosOptions(wsId, id),
+    enabled: !guest && !!id,
+  });
   // Workspace owners and admins moderate any comment authored by anyone
   // (mirrors backend `comment.go:507-512`). Computed here so per-comment
   // rendering doesn't have to re-derive it for every row.
@@ -3474,7 +3481,7 @@ export function IssueDetail({ issueId, onDelete, onDone, inbox, defaultSidebarOp
             />
           </PropRow>
           <PropRow label={t(($) => $.detail.prop_directory)}>
-            <IssueDeliveryDirectory issue={issue} onUpdate={handleUpdateField} readOnly={scopeReadOnly} />
+            <IssueDeliveryDirectory issue={issue} />
           </PropRow>
           <IssueWorkflowPropRow projectId={issue.project_id} status={issue.status} label={t(($) => $.workflows.project.label)} />
 
@@ -3653,12 +3660,7 @@ export function IssueDetail({ issueId, onDelete, onDone, inbox, defaultSidebarOp
     apps: <IssueAppsSection issueId={id} />,
     // Execution summary owns its query, realtime updates and disclosure.
     execution_log: (
-      <>
-        <ExecutionLogSection key={id} issueId={id} identifier={issue.identifier} issueTitle={issue.title} hasChildren={childIssues.length > 0} />
-        {/* Workspace files — the persistent agent workspace(s) for this issue.
-            Stays glued to the execution log above it. */}
-        <WorkspaceFilesSection issueId={id} />
-      </>
+      <ExecutionLogSection key={id} issueId={id} identifier={issue.identifier} issueTitle={issue.title} hasChildren={childIssues.length > 0} />
     ),
     metadata: <MetadataSection metadata={issue.metadata ?? {}} />,
   };
@@ -3693,6 +3695,7 @@ export function IssueDetail({ issueId, onDelete, onDone, inbox, defaultSidebarOp
           highlightedId={highlightedId}
           commentProps={reply ? {
             issueId: id, replyScrollParent: scrollContainerEl, entry: reply, replies: timelineView.threadReplies.get(reply.id) ?? EMPTY_REPLIES,
+            linkedTodos,
             currentUserId: user?.id, canModerate: canModerateComments, onReply: submitReply,
             onReplyAccepted: scrollToTimelineBottom, onEdit: editComment, onDelete: deleteComment,
             onToggleReaction: handleToggleReaction, onCreateSubIssue: guest ? undefined : openCommentSubIssue,
@@ -3728,6 +3731,7 @@ export function IssueDetail({ issueId, onDelete, onDone, inbox, defaultSidebarOp
             enteringRunIds={enteringRunIdsByThread.get(item.id)}
             entry={item.entry}
             replies={timelineView.threadReplies.get(item.id) ?? EMPTY_REPLIES}
+            linkedTodos={linkedTodos}
             currentUserId={user?.id}
             canModerate={canModerateComments}
             onReply={submitReply}
@@ -4674,6 +4678,10 @@ export function IssueDetail({ issueId, onDelete, onDone, inbox, defaultSidebarOp
               still owns "is an agent working"; this owns "what is it doing". */}
           <IssueLiveAgentProcess issueId={id} />
 
+          {!guest ? (
+            <IssueTodosSection wsId={wsId} issueId={id} projectId={issue.project_id} />
+          ) : null}
+
           {/* Bottom comment input — no avatar, full width. Direct child of
               the content column (not the Activity section): a sticky box
               can't leave its containing block, and the Activity div only
@@ -4730,6 +4738,7 @@ export function IssueDetail({ issueId, onDelete, onDone, inbox, defaultSidebarOp
               <CommentInput
                 key={id}
                 issueId={id}
+                currentUserId={user?.id}
                 onSubmit={submitComment}
                 annotationComposer={descriptionAnnotations.composer}
                 onAccepted={scrollToTimelineBottom}
@@ -4808,10 +4817,6 @@ export function IssueDetail({ issueId, onDelete, onDone, inbox, defaultSidebarOp
         commentById={commentById}
         onLocate={locateOrigin}
         onCopyLink={copyDeliverableLink}
-      />
-      <RunningTasksDialog
-        conflict={actions.directoryConflict}
-        onDismiss={actions.dismissDirectoryConflict}
       />
     </PreviewSequenceProvider>
   );

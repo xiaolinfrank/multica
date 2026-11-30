@@ -83,7 +83,8 @@
     "autopilot_quota_portal_action": "결제 관리",
     "autopilot_quota_contact_upgrade": "워크스페이스 소유자나 관리자에게 플랜 업그레이드를 요청하세요.",
     "autopilot_quota_contact_addon": "워크스페이스 소유자나 관리자에게 실행 횟수 추가 구매를 요청하세요.",
-    "autopilot_quota_contact_addon_or_upgrade": "워크스페이스 소유자나 관리자에게 실행 횟수 추가 구매나 플랜 업그레이드를 요청하세요."
+    "autopilot_quota_contact_addon_or_upgrade": "워크스페이스 소유자나 관리자에게 실행 횟수 추가 구매나 플랜 업그레이드를 요청하세요.",
+    "open_todo": "할 일 열기"
   },
   "types": {
     "issue_assigned": "할당됨",
@@ -117,7 +118,9 @@
     "app_action_result": "앱 작업 결과",
     "doc_comment": "문서에 새 댓글",
     "doc_mentioned": "문서에서 멘션됨",
-    "blockers_done": "대기 중인 작업 종료"
+    "blockers_done": "대기 중인 작업 종료",
+    "todo_assigned": "새 할 일",
+    "todo_completed": "할 일 완료"
   },
   "labels": {
     "set_status_to": "상태 변경:",

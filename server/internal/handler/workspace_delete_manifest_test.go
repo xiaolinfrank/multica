@@ -217,6 +217,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"task_usage_hourly":                  workspaceDelete,
 	"task_usage_hourly_dirty":            workspaceDelete,
 	"task_usage_hourly_rollup_state":     workspaceDeleteKeep,
+	"todo_item":                          workspaceDelete,
 	"user":                               workspaceDeleteKeep,
 	"user_composio_connection":           workspaceDelete, // personal accounts made in the workspace; older rows have no workspace and stay
 	"vcs_commit_status":                  workspaceDelete,

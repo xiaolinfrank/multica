@@ -21,6 +21,7 @@ describe("parseTabSubject", () => {
     ["/acme/skills", { kind: "page", page: "skills" }],
     ["/acme/apps", { kind: "page", page: "apps" }],
     ["/acme/settings", { kind: "page", page: "settings" }],
+    ["/acme/todos", { kind: "page", page: "todos" }],
     // Resource details
     ["/acme/issues/bug-1", { kind: "issue", id: "bug-1" }],
     ["/acme/projects/p1", { kind: "project", id: "p1" }],

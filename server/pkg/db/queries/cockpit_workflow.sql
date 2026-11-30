@@ -123,12 +123,9 @@ UPDATE cockpit_minutes_version SET decision=$4,feedback=$5,reviewed_by=$6,review
 WHERE workspace_id=$1 AND meeting_id=$2 AND id=$3 AND decision='pending' RETURNING *;
 
 -- name: CockpitIssueExecutionBlocked :one
-SELECT EXISTS(SELECT 1 FROM cockpit_meeting_issue l
- JOIN cockpit_meeting m ON m.workspace_id=l.workspace_id AND m.id=l.meeting_id
- WHERE l.issue_id=sqlc.arg('issue_id')::uuid AND 'minutes'=ANY(l.roles)
-   AND (m.ended_at IS NULL OR NOT m.minutes_materials_ready)
- UNION ALL SELECT 1 FROM cockpit_minutes_version v WHERE v.review_issue_id=sqlc.arg('issue_id')::uuid
- UNION ALL SELECT 1 FROM cockpit_reviewer_handoff h WHERE h.from_review_issue_id=sqlc.arg('issue_id')::uuid OR h.to_review_issue_id=sqlc.arg('issue_id')::uuid UNION ALL SELECT 1 WHERE cockpit_artifact_is_review_issue(sqlc.arg('issue_id')::uuid))::bool AS blocked;
+SELECT EXISTS(SELECT 1 FROM cockpit_minutes_version v WHERE v.review_issue_id=sqlc.arg('issue_id')::uuid
+ UNION ALL SELECT 1 FROM cockpit_reviewer_handoff h WHERE h.from_review_issue_id=sqlc.arg('issue_id')::uuid OR h.to_review_issue_id=sqlc.arg('issue_id')::uuid
+ UNION ALL SELECT 1 WHERE cockpit_artifact_is_review_issue(sqlc.arg('issue_id')::uuid))::bool AS blocked;
 
 -- name: CockpitIssueHasWorkflow :one
 SELECT EXISTS(SELECT 1 FROM cockpit_meeting_issue l WHERE l.issue_id=sqlc.arg('issue_id')::uuid AND 'minutes'=ANY(l.roles)

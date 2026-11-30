@@ -370,6 +370,7 @@ func TestPlatformSkillDescriptionNamesEveryDomain(t *testing.T) {
 		"references/themes.md":        "theme",
 		"references/inbox.md":         "inbox",
 		"references/docs.md":          "docs",
+		"references/todos.md":         "todo",
 	}
 
 	skill, ok := findSkill(t, PlatformSkillName)
@@ -591,12 +592,52 @@ func TestPlatformSkillCoversPlatformContracts(t *testing.T) {
 			},
 		},
 		{
+			// Bulk ownership rides the batch path, and its pre-flight guard is
+			// the only thing between one bad selection and a half-moved
+			// hierarchy. "primary ownership" is the retired wording: the issue
+			// has one ownership tree, not a primary one.
+			file: "references/batch-changes.md",
+			want: []string{
+				"--module",
+				"--work-item",
+				"child_module_mismatch",
+				"child_work_item_mismatch",
+				"conflicts",
+				"change assignee or status without starting agent runs",
+				"normal ownership",
+			},
+			notWant: []string{
+				"primary ownership",
+				"change ownership without starting agent runs",
+			},
+		},
+		{
+			// The third filing level: work_item_id is the single authority, the
+			// batch path must state its pre-flight 400 without inventing a
+			// per-item receipt that never runs, and an issue task's delivery
+			// directory is fixed by the brief rather than derived from module
+			// context alone.
+			file: "references/modules.md",
+			want: []string{
+				"work_item_id",
+				"--work-item",
+				"child_work_item_mismatch",
+				"delivery_directory",
+				"issue batch update",
+				"multica issue directory <id> [--ensure]",
+			},
+			notWant: []string{
+				`transaction_outcome: "not_started"`,
+			},
+		},
+		{
 			file: "references/mentions.md",
 			want: []string{
-				"(member|agent|squad|issue|all)/([0-9a-fA-F-]+|all)",
+				"(member|agent|squad|issue|all|file)/([0-9a-fA-F-]+|all)",
 				"canonical inline links with visible label text",
 				"Text removed by HTML sanitization",
 				"reference links, images, autolinks, titles",
+				"`file` references an uploaded attachment",
 				"Code examples are inert as mentions",
 				"A fenced `diff` of agent instructions cannot invoke",
 				"paste it into",
@@ -887,6 +928,13 @@ func TestPlatformSkillTeachesTheParserContract(t *testing.T) {
 			name:    "all uses the literal all",
 			content: "[@all](mention://all/all) heads up",
 			want:    []util.Mention{{Type: "all", ID: "all"}},
+		},
+		{
+			// Skill: `file` points at an uploaded attachment and enqueues no
+			// agent run, but the parser still records it as a mention.
+			name:    "file references an uploaded attachment",
+			content: "[report.pdf](mention://file/" + uuid + ")",
+			want:    []util.Mention{{Type: "file", ID: uuid}},
 		},
 		{
 			name:    "empty label cannot trigger an agent",

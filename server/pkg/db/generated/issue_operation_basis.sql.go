@@ -114,8 +114,7 @@ WITH RECURSIVE args AS NOT MATERIALIZED (
  SELECT i.id AS issue_id,i.work_item_id AS node_id FROM issue i JOIN related r ON r.id=i.id WHERE i.workspace_id=(SELECT ws FROM args) AND i.work_item_id IS NOT NULL
 ), meeting_edges AS MATERIALIZED (
  SELECT l.issue_id,l.meeting_id,NULL::uuid AS action_id,'meeting_workflow'::text AS purpose,
-   EXISTS(SELECT 1 FROM cockpit_meeting m WHERE m.workspace_id=l.workspace_id AND m.id=l.meeting_id
-     AND (m.ended_at IS NULL OR NOT m.minutes_materials_ready)) AS blocks_execution
+   false AS blocks_execution
  FROM cockpit_meeting_issue l JOIN requested r ON r.id=l.issue_id
  WHERE l.workspace_id=(SELECT ws FROM args) AND 'minutes'=ANY(l.roles)
  UNION

@@ -45,7 +45,10 @@ over asking at all. Everything still flows through "Preview and confirm".
 - **Board** — "Turn our current goals into a project board." Their kickoff
   profile block already names a role and use case; propose a board shaped by it
   and ask the one question only if the profile is too thin to name a goal.
-  Preview a project plus 4–8 issues with priorities, confirm, create.
+  Preview a project plus 4–8 issues with priorities, confirm, create. When the
+  workspace uses the project cockpit's plan tree, file each issue into the
+  matching module/work item if one exists rather than leaving it flat at
+  project level.
 - **Delegate** — "Take one thing off my plate: run a quick piece of research…"
   The topic is deliberately unnamed: ask one question that offers two or three
   concrete angles drawn from the profile block, so the member can answer by

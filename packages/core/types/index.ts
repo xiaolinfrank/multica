@@ -142,16 +142,6 @@ export type {
 export { RUNTIME_PROFILE_PROTOCOL_FAMILIES, RUNTIME_PROFILE_RUNTIME_TYPES } from "./agent";
 export type { Workspace, WorkspaceRepo, WorkspaceMcpServer, Member, MemberRole, User, MemberWithUser, Invitation, ShareLink, ShareLinkInfo } from "./workspace";
 export type { FleetDevice, FleetStatus, FleetDockerState } from "./fleet";
-export type { AgentWorkspace, AgentWorkspacesResponse } from "./agent-workspace";
-export type {
-  WorkspaceOpStatus,
-  WorkspaceFileEntry,
-  WorkspaceTreeResult,
-  WorkspaceReadResult,
-  WorkspaceReclaimResult,
-  WorkspaceDownloadResult,
-  WorkspaceOpRequest,
-} from "./workspace-op";
 export type {
   PluginInstallation,
   PluginConfigField,
@@ -589,6 +579,26 @@ export type * from "./cockpit-meeting-lifecycle";
 
 export * from "./cockpit-meeting-preparation";
 export * from "./cockpit-meeting-directory";
+
+export type {
+  TodoItem,
+  TodoSummary,
+  TodoStatus,
+  TodoPriority,
+  TodoVisibility,
+  TodoSourceType,
+  TodoViewPreset,
+  TodoCreatorType,
+  TodoGrouping,
+  ListTodosResponse,
+  ListTodosParams,
+  CreateTodoRequest,
+  UpdateTodoRequest,
+  PromoteTodoRequest,
+  PromoteTodoResponse,
+  ReorderTodosRequest,
+} from "./todo";
+export { EMPTY_TODO, EMPTY_TODO_LIST, EMPTY_TODO_SUMMARY } from "./todo";
 
 export type { WeixinInstallation, ListWeixinInstallationsResponse, WeixinLogin } from "./weixin";
 

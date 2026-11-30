@@ -24,6 +24,7 @@ export type RouteIconName =
   | "MessageSquare"
   | "CircleUser"
   | "ListTodo"
+  | "ListChecks"
   | "FolderKanban"
   | "Layers"
   | "Zap"
@@ -35,7 +36,6 @@ export type RouteIconName =
   | "Monitor"
   | "Server"
   | "KeyRound"
-  | "FolderGit2"
   | "BookOpenText"
   | "Plug"
   | "Settings"
@@ -65,11 +65,11 @@ export type NavLabelKey =
   | "graph"
   | "gallery"
   | "cockpit"
+  | "todos"
   | "usage"
   | "runtimes"
   | "fleet"
   | "environment"
-  | "workspaces"
   | "docs"
   | "skills"
   | "apps"
@@ -90,11 +90,11 @@ export type WorkspacePageKey =
   | "graph"
   | "gallery"
   | "cockpit"
+  | "todos"
   | "usage"
   | "runtimes"
   | "fleet"
   | "env"
-  | "workspaces"
   | "docs"
   | "skills"
   | "apps"
@@ -127,6 +127,7 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   graph: { segment: "graph", icon: "Network", navKey: "graph" },
   gallery: { segment: "gallery", icon: "Images", navKey: "gallery" },
   cockpit: { segment: "cockpit", icon: "Gauge", navKey: "cockpit" },
+  todos: { segment: "todos", icon: "ListChecks", navKey: "todos" },
   usage: { segment: "usage", icon: "BarChart3", navKey: "usage" },
   runtimes: { segment: "runtimes", icon: "Monitor", navKey: "runtimes" },
   // BayClaw-only pages. They must be registered here, not just routed: this
@@ -135,7 +136,6 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   // "unknown" tab label without failing any type check.
   fleet: { segment: "fleet", icon: "Server", navKey: "fleet" },
   env: { segment: "env", icon: "KeyRound", navKey: "environment" },
-  workspaces: { segment: "workspaces", icon: "FolderGit2", navKey: "workspaces" },
   docs: { segment: "docs", icon: "FileText", navKey: "docs" },
   skills: { segment: "skills", icon: "BookOpenText", navKey: "skills" },
   apps: { segment: "apps", icon: "Plug", navKey: "apps" },

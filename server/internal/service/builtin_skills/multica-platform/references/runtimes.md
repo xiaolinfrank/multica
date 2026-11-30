@@ -61,6 +61,8 @@ Ordinary multi-user and Star OIDC launchers still require their configured owner
 multica runtime list --output json
 multica runtime usage <runtime-id> --output json
 multica runtime activity <runtime-id> --output json
+multica runtime rename <runtime-id> <name>
+multica runtime concurrency <runtime-id> <limit|none>
 multica runtime update <runtime-id> --target-version <version> --output json
 multica runtime delete <runtime-id>
 multica repo checkout <url>
@@ -70,6 +72,12 @@ multica repo checkout <url> --fresh
 
 Runtime and repo commands affect active agent execution. Do not restart daemons,
 update runtimes, or check out arbitrary repos just to test.
+
+`runtime rename <runtime-id> ""` clears a custom display name; add `--machine` to
+apply the name to every runtime on the same machine. `runtime concurrency` caps
+in-progress runs across every agent bound to that runtime (1–50) while each
+agent's own limit still applies; pass `none` to remove the cap. Both are writes
+to the runtime's own configuration, not to agent records.
 
 `runtime usage` reports what the provider CLI reported. Claude and CodeBuddy
 usage prefers the CLI's final per-model totals. If a run ends without usable
@@ -213,7 +221,7 @@ Workspace repos and project resources are not the same thing:
 Do not add a project resource just because `repo checkout` failed. First
 determine whether the user asked for durable project context or just a task
 checkout.
-# Built-in skill delivery
+## Built-in skill delivery
 
 Platform and cockpit contracts are delivered to ordinary workers and Mika.
 The onboarding procedure is delivered only to Mika, identified by the product

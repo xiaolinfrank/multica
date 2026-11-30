@@ -413,6 +413,7 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 | `issue` | タスクの作成、更新、割り当て、検索。コメント、購読者、ラベル、プロパティ、ウェイクアップ、タイムライン、実行履歴の管理 |
 | `project` | プロジェクトとそのリソース、および使用するワークフローを管理 |
 | `inbox` | 自分の通知を読み取り、管理する：一覧、既読、アーカイブ、スヌーズ |
+| `todo` | チームの ToDo：レビューや判断、リマインダーを人間のメンバーに依頼し、完了まで追跡 |
 | `workflow` | タスクのワークフロー（ステータスと各ステップの担当者）を管理 |
 | `issue-status` | ワークスペースのステータスカタログ（ステータス、色、アイコン）を管理 |
 | `label`、`property` | ワークスペースのラベルとカスタムプロパティを管理 |
@@ -499,7 +500,7 @@ CSV 形式からの移行: 2 つのファイルを添付する場合は `--attac
 | | `pull-requests <id>` | 関連付けられた PR を一覧 | |
 | | `pull-requests link <id> <pr-url>` | タイトルとブランチにタスクキーがない同期済み PR を関連付け | `unlink` で外した PR の復元にも使えます |
 | | `pull-requests unlink <id> <pr>` | 関連付けた PR を外し、以後自動で関連付けない | `<pr>` は PR の URL、番号、または id |
-| | `comment list/add/update/delete/resolve/unresolve` | コメントを管理 | `add`: `--content` / `--content-stdin` / `--content-file`、`--parent`、`--attachment`；`update`: `--expected-revision`（必須）、`--content` / `--content-stdin` / `--content-file`；`list`: `--since`、`--thread`、`--tail`、`--recent`、`--roots-only`、`--summary`、`--compact`、`--full` |
+| | `comment list/add/update/delete/resolve/unresolve` | コメントを管理 | `add`: `--content` / `--content-stdin` / `--content-file`、`--parent`、`--attachment`、および ToDo のオプション `--create-todo`、`--create-todo-member`、`--no-todo`、`--suppress-todo-member`；`update`: `--expected-revision`（必須）、`--content` / `--content-stdin` / `--content-file`、および同じ 4 つの ToDo オプション；`list`: `--since`、`--thread`、`--tail`、`--recent`、`--roots-only`、`--summary`、`--compact`、`--full` |
 | | `timeline <id>` | アクティビティ記録とコメントを時系列で表示 | `--action`（繰り返し可）、`--activity-only`、`--since`、`--tail` |
 | | `wakeup events/list/get/create/update/disable/trigger/delete/checkin/runs` | タスクのウェイクアップを管理。詳しくは[タスクのウェイクアップ](/issue-wakeups) | `create` / `update`: `--agent-id`、`--kind`（`event`、`at`、`every`、`cron`）、`--event`、`--at` / `--after`、`--every`、`--cron`、`--timezone`、`--until-*` 条件、`--expires-in` / `--expires-at`、`--instruction` / `--instruction-file`；`checkin`: `--note` |
 | | `subscriber list/add/remove <issue-id>` | 購読者を管理 | `--user`、`--user-id`（省略時は現在のユーザー） |
@@ -562,6 +563,13 @@ CSV 形式からの移行: 2 つのファイルを添付する場合は `--attac
 | | `unarchive <id>...` | アーカイブした通知を復元する | |
 | | `snooze <id>...` | 通知のタスクを指定時刻までインボックスから外す | `--until`（RFC 3339、`30m`、`3h`、`1d`、`1w`、`tomorrow`） |
 | | `unsnooze <id>...` | スヌーズ中のタスクをすぐに戻す | |
+| `todo` | `list` | [チームの ToDo を一覧](/todos)：自分への割り当て、自分が依頼したもの、エージェントから、および閲覧できるすべて | `--view`（`my`、`assigned_by_me`、`from_agents`、`all`）、`--status`（`open`、`done`、`cancelled`、`all`）、`--assignee`、`--creator`、`--creator-type`、`--issue`、`--project`、`--module`、`--work-item`、`--cockpit-node`、`--priority`、`--visibility`、`--source-type`、`--q`、`--limit`（1–200）、`--full-id`、`--output` |
+| | `get <todo-id>` / `summary` | 1 件の ToDo、またはバッジ用の未完了件数を表示 | `--output` |
+| | `create` | 特定の人のために ToDo を作成 | `--title`（必須）、`--assignee`（エージェントは必須）、`--notes`、`--due`、`--priority`、`--issue`、`--comment`、`--project`、`--module`、`--work-item`、`--cockpit-node`、`--private`、`--source-type`、`--idempotency-key`、`--output` |
+| | `update <todo-id>` | ToDo を変更。クリア系のオプションは連鎖して所属を処理 | `--title`、`--notes`、`--assignee`、`--due` / `--clear-due`、`--priority`、`--visibility`、`--project` / `--clear-project`、`--module` / `--clear-module`、`--issue` / `--clear-issue`、`--work-item` / `--clear-work-item`、`--cockpit-node` / `--clear-cockpit-node`、`--expected-revision`、`--output` |
+| | `complete` / `reopen <todo-id>` | 完了にする、または再び開く。人間のメンバーのみ | `--output` |
+| | `promote <todo-id>` | ToDo をタスクにする。冪等で、人間のメンバーのみ | `--project`、`--module`、`--work-item`、`--assignee`、`--assignee-agent`、`--status`、`--priority`、`--mark-done`、`--output` |
+| | `delete <todo-id>` | ToDo を削除 | |
 
 ### Runtime
 

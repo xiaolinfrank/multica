@@ -38,6 +38,7 @@
     "./issue-statuses/mutations": "./issue-statuses/mutations.ts",
     "./issues": "./issues/index.ts",
     "./graph": "./graph/index.ts",
+    "./todos": "./todos/index.ts",
     "./cockpit": "./cockpit/index.ts",
     "./directory": "./directory/index.ts",
     "./cockpit/queries": "./cockpit/queries.ts",

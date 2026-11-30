@@ -48,6 +48,8 @@ var typeGroups = map[string]string{
 	"task_failed":        GroupAgentActivity,
 	"app_action_result":  GroupAgentActivity,
 	"issue_created":      GroupNewIssues,
+	"todo_assigned":      GroupAssignments,
+	"todo_completed":     GroupUpdates,
 
 	"issue_subscribed":         "",
 	"quick_create_done":        "",

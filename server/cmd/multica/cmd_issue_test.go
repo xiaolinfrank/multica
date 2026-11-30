@@ -565,6 +565,10 @@ func newIssueCommentAddTestCmd() *cobra.Command {
 	cmd.Flags().StringSlice("steer", nil, "")
 	cmd.Flags().Bool("steer-active", false, "")
 	cmd.Flags().String("idempotency-key", "", "")
+	cmd.Flags().Bool("create-todo", false, "")
+	cmd.Flags().StringSlice("create-todo-member", nil, "")
+	cmd.Flags().Bool("no-todo", false, "")
+	cmd.Flags().StringSlice("suppress-todo-member", nil, "")
 	cmd.Flags().String("output", "json", "")
 	return cmd
 }
@@ -910,6 +914,10 @@ func newIssueCommentUpdateTestCmd() *cobra.Command {
 	cmd.Flags().String("content-file", "", "")
 	cmd.Flags().Bool("allow-external-file", false, "")
 	cmd.Flags().Int64("expected-revision", 0, "")
+	cmd.Flags().Bool("create-todo", false, "")
+	cmd.Flags().StringSlice("create-todo-member", nil, "")
+	cmd.Flags().Bool("no-todo", false, "")
+	cmd.Flags().StringSlice("suppress-todo-member", nil, "")
 	cmd.Flags().String("output", "json", "")
 	return cmd
 }
@@ -6540,8 +6548,7 @@ func TestIssueGetTableShowsTheDeliveryDirectory(t *testing.T) {
 		case "/api/issues/issue-uuid":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id": "issue-uuid", "identifier": "MUL-46", "title": "注册路径设计", "status": "todo", "priority": "none",
-				"directory_name": "MUL-46注册路径设计",
-				"delivery_path":  "/Volumes/Space/交付项目/01.01确权线/MUL-46注册路径设计",
+				"delivery_path": "/Volumes/Space/交付项目/01.01确权线/01.01.02接口",
 			})
 		default:
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "issues": []any{}, "total": 0})
@@ -6560,7 +6567,7 @@ func TestIssueGetTableShowsTheDeliveryDirectory(t *testing.T) {
 	if !strings.Contains(out, "DIRECTORY") {
 		t.Fatalf("table has no DIRECTORY column:\n%s", out)
 	}
-	if !strings.Contains(out, "/Volumes/Space/交付项目/01.01确权线/MUL-46注册路径设计") {
+	if !strings.Contains(out, "/Volumes/Space/交付项目/01.01确权线/01.01.02接口") {
 		t.Fatalf("table does not show the delivery path:\n%s", out)
 	}
 }

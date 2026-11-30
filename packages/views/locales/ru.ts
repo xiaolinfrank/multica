@@ -25,6 +25,7 @@ import ruSquads from "./ru/squads.json";
 import ruUi from "./ru/ui.json";
 import ruUsage from "./ru/usage.json";
 import ruWorkspace from "./ru/workspace.json";
+import ruTodos from "./ru/todos.json";
 
 const resources: LocaleResources = {
   agents: ruAgents,
@@ -53,6 +54,7 @@ const resources: LocaleResources = {
   ui: ruUi,
   usage: ruUsage,
   workspace: ruWorkspace,
+  todos: ruTodos,
 };
 
 export default resources;

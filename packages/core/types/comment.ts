@@ -54,6 +54,12 @@ export interface Comment {
   supplement_status?: "pending" | "delivering" | "delivered" | "failed";
   supplement_failure_reason?: string;
   supplement_delivered_at?: string;
+  /**
+   * Todos this comment created for `@member` mentions, present only on the
+   * create/edit response and only when at least one was created. Older servers
+   * omit it.
+   */
+  created_todos?: import("./todo").TodoItem[];
 }
 
 export type CommentSupplementStatus = "pending" | "delivering" | "delivered" | "failed";

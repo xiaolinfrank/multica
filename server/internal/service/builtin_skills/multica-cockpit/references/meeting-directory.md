@@ -20,7 +20,9 @@ multica cockpit meeting directory command MEETING_UUID COMMAND_UUID
 
 Lists return one bounded page. Retain `next_cursor` with the same scope and page size; do not fetch all history to locate a known UUID. Steps are one complete set of at most 32. Read one attempt only when its diagnostic details are needed.
 
-The root list describes configured preparation scopes, not general file browsing or a promise that storage is currently writable. `prepare_subpaths` defaults to empty; existing export permission does not grant directory preparation. Root and storage identity must already be provisioned by the deployment operator. Requests never create a root, identity marker or replacement storage location.
+The root list describes configured preparation scopes, not general file browsing or a promise that storage is currently writable. `prepare_subpaths` defaults to empty; existing export permission does not grant
+directory preparation. With no scope configured, `provision` and `import`
+return `dir_error_code: prepare_not_configured` and create no folder. Root and storage identity must already be provisioned by the deployment operator. Requests never create a root, identity marker or replacement storage location.
 
 The summary contains the current binding and revision, a resolved `binding_candidate` when available, capabilities and exact history/unfinished counts. A reference path may exist without being accessible to this server. Do not derive readiness from a nonempty path, an empty history page or a completed directory plan.
 

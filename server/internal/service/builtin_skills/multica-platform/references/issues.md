@@ -13,6 +13,20 @@ Product contracts the runtime brief does not fully encode.
 
 To attach a local file to an existing issue description, use `multica issue update <id> --attachment <local-path>`. The CLI appends the file's Markdown reference to the end of the description; to replace an image, also remove the old reference with `multica issue edit-description <id> --old <old reference> --new ""`. Do not put local filesystem paths in the description.
 
+## Ownership and delivery folder
+
+One ownership tree: `project → module → work item` (`--project`, `--module`,
+`--work-item`; `""` clears). Naming a work item implies its module and project;
+cross-project refiling uses `multica issue update <id> --work-item <code-or-id>`.
+Related work items (`cockpit node link`) and meeting links (`cockpit meeting
+issue link`) are associations, never ownership — see `references/modules.md`,
+`references/projects.md`.
+
+Issues own no per-issue folder. Inspect or ensure a filing folder with
+`multica issue directory <id> [--ensure]`; meeting roles `task` / `preparation`
+/ `support` / `minutes` / `review` use the meeting's `nas_dir`, which is never
+created from an issue. For the plan tree and meetings, load `multica-cockpit`.
+
 ## PR linking
 
 A PR is linked to an issue when its **title** or **branch name** contains a
@@ -124,16 +138,14 @@ comment rather than repeating the edit.
 `issue list` reads one page at a time, with a server maximum of 100 issues.
 Advance `--offset` by the number of issues actually returned. If the server
 cannot count matching issues, it returns `failed to count issues` as an error;
-do not treat that failure as an empty or complete list. Older servers can
-substitute the page length for a failed count, so that value alone is not proof
-that all matching issues have been read.
+do not treat that failure as an empty or complete list. Older servers can substitute the page length for a
+failed count, so that value alone is not proof that all matching issues have been read.
 
 `issue reorder` reads the issue's project-scoped status column before writing
 its new position. When a legacy total is unavailable or no larger than its
 page, it reads through an empty page. A failed request, malformed page, or
-duplicate issue stops the operation before any position write. This protects
-against truncated or repeated pages, but does not promise a snapshot across
-concurrent edits. There is no CLI bulk-export or `--all` mode.
+duplicate issue stops the operation before any position write. This protects against truncated or
+repeated pages, but does not promise a snapshot across concurrent edits. There is no CLI bulk-export or `--all` mode.
 
 ### Saved views
 
@@ -270,21 +282,17 @@ multica issue get <issue-id> --resolve-properties
 A status change is not cosmetic — the server enqueues or skips agent work based
 on it. These are the contracts, not advice.
 
-The rules below name fixed built-in status keys, not category-wide behaviors.
-Custom statuses have only lifecycle semantics: unstarted, started, done
-(successful terminal), or closed (cancelled terminal). They do not inherit
-Backlog parking, In Review completion, Blocked failure, or In Progress recovery.
-Use the built-in key when its special behavior is needed. Built-in definitions
-cannot be edited or archived.
+The rules below name fixed built-in status keys, not category-wide behaviors. Custom statuses have only
+lifecycle semantics: unstarted, started, done (successful terminal), or closed (cancelled terminal). They
+do not inherit Backlog parking, In Review completion, Blocked failure, or In Progress recovery. Use the
+built-in key when its special behavior is needed. Built-in definitions cannot be edited or archived.
 
-Archive a custom status only after moving every issue off it, including
-completed/canceled issues. An occupied status returns HTTP 409 with code
-`issue_status_in_use` and `issue_count`; it remains active. Use Settings >
-View issues to inspect and move its issues, then retry. For terminal-status
-replacement, preserve the lifecycle meaning (`done` to `done`, `closed` to
-`closed`); do not reopen or cancel completed work just to retire a status.
-Archival does not move issues automatically. Historical issues on previously
-archived statuses remain readable via an explicit status filter.
+Archive a custom status only after moving every issue off it, including completed/canceled issues. An
+occupied status returns HTTP 409 with code `issue_status_in_use` and `issue_count`; it remains active.
+Use Settings > View issues to inspect and move its issues, then retry. For terminal-status replacement,
+preserve the lifecycle meaning (`done` to `done`, `closed` to `closed`); do not reopen or cancel
+completed work just to retire a status. Archival does not move issues automatically, and historical
+issues on previously archived statuses remain readable via an explicit status filter.
 
 - **`backlog`** parks an agent-assigned issue: the assignee is set but no task
   fires. Moving `backlog → todo` (or any non-done/non-cancelled status) enqueues
@@ -341,15 +349,13 @@ archived statuses remain readable via an explicit status filter.
 ## Who else is running right now
 
 The issue sidebar's **Include sub-issues** checkbox uses
-`GET /api/issues/{id}/task-runs?scope=subtree` to show the current issue and
-every descendant at any depth. This is full, uncapped execution history with
-per-run usage and owning issue labels, never ancestors or siblings. It drives
-the sidebar totals, status indicators, spend chart, and complete Runs timeline.
-The Runs dialog inherits the sidebar scope when opened and provides its own
-checkbox beside the issue title. Changing it updates only the dialog; reopening
-the dialog inherits the sidebar selection again.
-The default endpoint still returns only the current issue. The subtree scope
-is separate from the active-only family coordination read below.
+`GET /api/issues/{id}/task-runs?scope=subtree` to show the current issue and every descendant at any
+depth. This is full, uncapped execution history with per-run usage and owning issue labels, never
+ancestors or siblings. It drives the sidebar totals, status indicators, spend chart, and complete Runs
+timeline. The Runs dialog inherits the sidebar scope when opened and provides its own checkbox beside
+the issue title. Changing it updates only the dialog; reopening the dialog inherits the sidebar
+selection again. The default endpoint still returns only the current issue. The subtree scope is
+separate from the active-only family coordination read below.
 
 Nothing about concurrent runs is pushed into your prompt: the answer changes
 while a turn is running, and most turns never need it. Ask the server on the
@@ -408,10 +414,9 @@ Where content goes decides how it shows:
   image shows right there instead of at the end. Code spans and blocks are left
   alone.
 
-For HTML that follows light / dark mode, style it with `var(--background)`,
-`var(--foreground)`, `var(--muted)`, `var(--muted-foreground)`, `var(--border)`,
-`var(--primary)`, `var(--chart-1)` … `var(--chart-5)`, `var(--font-sans)`. Any
-of them opts the block into the app's color scheme, so set the page background
+For HTML that follows light / dark mode, style it with `var(--background)`, `var(--foreground)`, `var(--muted)`,
+`var(--muted-foreground)`, `var(--border)`, `var(--primary)`, `var(--chart-1)` … `var(--chart-5)`, `var(--font-sans)`.
+Any of them opts the block into the app's color scheme, so set the page background
 (`body { background: var(--background); color: var(--foreground) }`). Never put
 token text on a fixed light fill: it is near-white in dark mode, so a pastel
 `background:#fde2e4` needs a fixed dark `color`. HTML that uses no token keeps
@@ -473,23 +478,18 @@ multica issue wakeup create <issue> --until-issue <other-issue-id> --until-issue
 - Give waits an end: `--expires-in 72h` (restarts if the rule is re-enabled) or `--expires-at <RFC3339>`. With `--on-timeout wake`, an event rule runs the target once with a `wakeup.timeout` fact when the deadline passes first; the default `end` stops quietly. Recurring checks should carry an end date.
 - Members create the same rules from the issue sidebar. The parent's stage wake (see Stages in `references/sub-issues.md`) appears there as a system rule; a member may turn it off for one issue or set its instruction, which your `[WAKEUP]` block then carries.
 
-Read current state with issue get, comment list, and run inspection before
-judging business completion. Wait for a linked pull request with `--until-pr`
-(`checks`, `merged` or `conflicts`) rather than polling it from a timer. There is no separate
-CI event; when the woken run needs check details or logs, use the existing
-GitHub tools. A failed run does not imply its business goal is complete.
-Automatic retry chains are not followed by event filters; subscribe to a new run
-if needed. Once the goal is met, disable any continuous configuration. Every
-wakeup runs under ordinary execution and comment delivery rules; the one
-exception is a scheduled check that ends with `wakeup checkin`.
+Read current state with issue get, comment list, and run inspection before judging business completion. Wait for a
+linked pull request with `--until-pr` (`checks`, `merged` or `conflicts`) rather than polling it from a timer. There
+is no separate CI event; when the woken run needs check details or logs, use the existing GitHub tools. A failed run
+does not imply its business goal is complete. Automatic retry chains are not followed by event filters; subscribe to
+a new run if needed. Once the goal is met, disable any continuous configuration. Every wakeup runs under ordinary
+execution and comment delivery rules; the one exception is a scheduled check that ends with `wakeup checkin`.
 
-Self-trigger protection excludes the registering run and runs started by the
-same rule when their source identity is available. Your own comments and issue
-changes never wake you, and a condition your own unfinished run satisfies does
-not wake you when you or the platform set the rule up. A wakeup that fires
-while a run of yours for the same person is waiting to start on the issue
-joins that run instead of starting another: its instruction and facts appear
-in that run's `[WAKEUP — joined this run]` block, so handle them there.
+Self-trigger protection excludes the registering run and runs started by the same rule when their source
+identity is available. Your own comments and issue changes never wake you, and a condition your own unfinished
+run satisfies does not wake you when you or the platform set the rule up. A wakeup that fires while a run of
+yours for the same person is waiting to start on the issue joins that run instead of starting another: its
+instruction and facts appear in that run's `[WAKEUP — joined this run]` block, so handle them there.
 
 Event rules, conditions included, also have runaway protection. A rule pauses
 with `paused_reason=loop` when its trigger chain passes through it a third time

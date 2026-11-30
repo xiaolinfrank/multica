@@ -1,0 +1,93 @@
+---
+title: Todos d'équipe
+description: Des relais légers entre personnes — confier une relecture, une décision ou une confirmation, et suivre jusqu'à la fin.
+---
+
+Un todo d'équipe est un petit relais partagé dans l'espace de travail : une personne nommée doit faire ou décider quelque chose, et l'élément reste visible jusqu'à ce qu'elle le marque comme terminé. Utilisez-le pour une demande de relecture, une confirmation, une validation ou un rappel qui se perdrait autrement dans une conversation.
+
+Un todo est toujours assigné à un membre humain. Le travail qu'un agent doit exécuter appartient à une [tâche](/issues) ; quand un todo devient du vrai travail, convertissez-le en tâche depuis le todo.
+
+## Ce qu'est un todo d'équipe
+
+- Il est partagé avec l'espace de travail par défaut, pour qu'un relais ne reste pas dans la boîte de réception d'une seule personne.
+- Il est toujours assigné à une personne. Les agents, les squads et les invités ne peuvent pas être assignés.
+- Il reste léger. Pas de flux de statuts, pas d'exécutions, pas de description à entretenir : un titre, des notes facultatives, une échéance et une priorité.
+- Les invités ne peuvent pas ouvrir la page des todos.
+
+## Où les trouver
+
+Sur Web et Desktop, choisissez **À faire** dans la barre latérale de l'espace de travail, ou ouvrez `/{workspace}/todos`. L'application mobile ne propose pas encore les todos.
+
+La page propose quatre vues :
+
+- **Mes tâches** (`my`) : celles qui vous sont assignées.
+- **Assignées par moi** (`assigned_by_me`) : celles que vous avez créées pour quelqu'un d'autre.
+- **Des agents** (`from_agents`) : celles qu'un agent a demandées à une personne.
+- **Toute l'équipe** (`all`) : tout ce que vous pouvez voir.
+
+Chaque vue accepte un filtre **Ouvertes** / **Terminées**, une recherche et un filtre par projet. Les listes se chargent par pages ; une ligne **Charger la suite** en fin de liste apporte le reste. Dans un grand espace de travail, affinez avec la recherche et les filtres plutôt que de tout charger.
+
+## Créer et modifier
+
+Le champ en haut de la liste crée un todo sans quitter la page. Saisissez un titre, puis appuyez sur Entrée. Pendant la saisie, `@` ouvre un sélecteur pour joindre sur place :
+
+- un **membre**, ou plusieurs ; un todo est créé pour chaque membre mentionné ;
+- une **tâche** ;
+- un **projet**, un **module** ou une **catégorie du cockpit**, pour définir le périmètre de rattachement directement.
+
+Cliquez sur une ligne pour la déplier et modifier sur place le titre, les notes, l'assigné, la priorité, l'échéance, le périmètre et la visibilité. Aucun dialogue séparé ne s'ouvre.
+
+Terminer un todo affiche une notification **Annuler**. Les todos ouvertes peuvent être réordonnées par glisser-déposer ; l'ordre est conservé.
+
+## Rattachement lié
+
+Un todo porte un seul périmètre de rattachement, et le sélecteur relie les quatre niveaux :
+
+- **Projet** (L1) ;
+- **Module** (L2) ;
+- **Élément de travail** (L3) ;
+- **Catégorie du cockpit** (L1 à L4+).
+
+Le côté plateforme et le côté cockpit sont synchronisés dans les deux sens : choisir l'un remplit les autres à partir de l'ascendance de la cible. Choisir un élément de travail L3 remplit aussi le module et le projet ; choisir une catégorie du cockpit L4+ remplit aussi son parent L3 ; choisir un projet L1 efface un lien obsolète vers un module ou un élément de travail.
+
+Lier une tâche hérite de son rattachement — élément de travail d'abord, puis module, puis projet — sauf si vous choisissez un périmètre explicite, qui l'emporte toujours. Vous pouvez lier une tâche depuis le champ de création, depuis la section **Tâches liées** de la page de la tâche, ou en mentionnant un membre dans un commentaire.
+
+Chaque ligne affiche un seul badge, celui du niveau le plus fin. Cliquer sur un badge Projet ou Module ouvre la page du projet ; cliquer sur un badge Élément de travail ou Catégorie du cockpit ouvre ce nœud dans le cockpit du projet.
+
+## Visibilité et projets privés
+
+Les todos sont partagés avec l'espace de travail par défaut. Un todo lié à un projet privé — directement, ou par sa tâche, son module, son élément de travail ou son nœud de cockpit — n'est visible que par les membres de ce projet privé.
+
+Les todos **privés** (affichés **Moi seul**) ne sont visibles que par vous. Ils doivent vous être assignés et n'apparaissent jamais dans le flux d'événements partagé de l'espace de travail.
+
+## Depuis les commentaires et conversion en tâche
+
+Quand un membre humain est @mentionné dans un commentaire de tâche, Multica crée par défaut un todo lié pour lui. Avant l'envoi, la zone de commentaire affiche une puce par membre mentionné ; cliquez sur une puce pour ne pas créer de todo pour cette personne. Les agents ne créent des todos que lorsqu'ils l'activent avec les options du CLI.
+
+**Convertir en tâche** transforme un todo en tâche complète : la tâche reprend le titre, les notes et le rattachement du todo, et les deux enregistrements se lient. L'opération est idempotente : la relancer renvoie la tâche déjà créée. Seuls les membres humains peuvent convertir.
+
+## Notifications et limites des agents
+
+Assigner un todo à quelqu'un d'autre lui envoie une notification `todo_assigned` dans sa [boîte de réception](/inbox). Terminer un todo notifie une fois son créateur humain (`todo_completed`). Une action sur votre propre todo ne vous notifie pas.
+
+Un agent peut lister les todos qu'il voit, créer un todo pour un membre humain (avec un assigné explicite) et modifier un todo ouvert qu'il a créé. Il ne peut pas créer de todo privé, terminer ou rouvrir le todo d'une personne, ni convertir un todo en tâche.
+
+## Gérer depuis le CLI
+
+```sh
+multica todo list --view my --status open
+multica todo summary
+multica todo create --title "Confirmer le plafond du devis CRO" --assignee <user-id> --due 2026-12-01
+multica todo update <todo-id> --priority high
+multica todo complete <todo-id>
+multica todo reopen <todo-id>
+multica todo promote <todo-id> --mark-done
+```
+
+`--view` accepte `my`, `assigned_by_me`, `from_agents` ou `all`. Utilisez `summary` pour les compteurs de badge au lieu de lister chaque ligne, et `--output json` dans les scripts. `--project`, `--module`, `--work-item` et `--cockpit-node` définissent le rattachement ; `--private` crée un todo visible par vous seul. Toutes les sous-commandes et options sont dans [Utiliser le CLI](/cli).
+
+## Étapes suivantes
+
+- [Commentaires](/comments) — @mentions, fils de discussion et puces de todo par membre.
+- [Boîte de réception et abonnements](/inbox) — où arrivent les assignations et les fins de todo.
+- [Utiliser le CLI](/cli) — la référence complète de `multica todo`.

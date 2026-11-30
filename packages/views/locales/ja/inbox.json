@@ -83,7 +83,8 @@
     "autopilot_quota_portal_action": "請求を管理",
     "autopilot_quota_contact_upgrade": "ワークスペースの所有者または管理者にプランのアップグレードを依頼してください。",
     "autopilot_quota_contact_addon": "ワークスペースの所有者または管理者に実行回数の追加購入を依頼してください。",
-    "autopilot_quota_contact_addon_or_upgrade": "ワークスペースの所有者または管理者に実行回数の追加購入かプランのアップグレードを依頼してください。"
+    "autopilot_quota_contact_addon_or_upgrade": "ワークスペースの所有者または管理者に実行回数の追加購入かプランのアップグレードを依頼してください。",
+    "open_todo": "ToDo を開く"
   },
   "types": {
     "issue_assigned": "割り当て済み",
@@ -117,7 +118,9 @@
     "app_action_result": "アプリ操作の結果",
     "doc_comment": "ドキュメントへの新しいコメント",
     "doc_mentioned": "ドキュメントでメンションされました",
-    "blockers_done": "待機中のタスクが終了しました"
+    "blockers_done": "待機中のタスクが終了しました",
+    "todo_assigned": "新しい ToDo",
+    "todo_completed": "ToDo が完了"
   },
   "labels": {
     "set_status_to": "ステータスを変更:",

@@ -54,12 +54,16 @@ flag applies to a compound group whose `primary` is `module`, where it adds the
 empty lanes; other primaries ignore it.
 
 A module stores no collaboration space of its own; only its project carries
-`collab_path` (人机协作空间路径). When this issue has a module, the claim and
-the brief provide the project's path plus `module_directory`. Files go under
-that folder — and under the work item's folder when the issue has one — never
-flat in the module or project root. Renaming a module renames its folder with
-the row (unless `directory_sync:"defer"` is passed); a renumber renames it too.
-Deleting a module never deletes the folder or its files — see
+`collab_path` (人机协作空间路径). For an issue task, the brief provides the fixed
+absolute `delivery_directory` and its `delivery_directory_source` (`meeting` or
+`filing`); `.multica/project/resources.json` carries `project_collab_path`,
+`module_directory`, `work_item_directory`, `delivery_directory`, and
+`delivery_directory_source`. Files go under the delivered folder — the work
+item's when the issue has one — never flat in the module or project root. Use
+`multica issue directory <id> [--ensure]` to check or create a missing filing
+folder. Renaming a module renames its folder with the row (unless
+`directory_sync:"defer"` is passed); a renumber renames it too. Deleting a
+module never deletes the folder or its files — see
 [projects.md](projects.md#collaboration-space).
 
 ## Work items: the third level under a module
@@ -89,15 +93,16 @@ filing authority: it is nullable, and when set it always agrees with
 - Batch ownership edits (`project_id`, `module_id`, or `work_item_id`) run a
   pre-flight parent-child check before any write: if any sub-issue would end up
   with different ownership from its parent, the whole batch stops with zero
-  writes and returns HTTP 400 (`child_module_mismatch` or
-  `child_work_item_mismatch`, `conflicts`, `transaction_outcome: "not_started"`).
-  When a parent and its sub-issues are edited together, parents apply first so
-  the subtree refiles cleanly regardless of request order.
+  writes and returns HTTP 400 with `error`, `code` (`child_module_mismatch` or
+  `child_work_item_mismatch`) and `conflicts` — before the per-item receipt
+  wrapper starts. Use `multica issue batch update <id>... --module ...
+  --work-item ...` when a parent and its sub-issues move together: parents
+  apply first so the subtree refiles cleanly regardless of request order.
 - A work item owns a folder named after its address and title
   (`work_item_directory`). Creating one creates the folder when the project has
   a collaboration space; renaming or renumbering it renames the folder, and
-  moving it to another module moves the folder (and every issue folder inside
-  it). A rename or move is refused with 409 `running_agent_tasks` while an
+  moving it to another module moves the folder (and everything inside it).
+  Re-filing an issue moves no files. A rename or move is refused with 409 `running_agent_tasks` while an
   agent is working in the folder unless the caller passes
   `directory_sync:"force"`; `directory_sync:"defer"` writes the row and leaves
   the folder for the plan's directory panel to sync.

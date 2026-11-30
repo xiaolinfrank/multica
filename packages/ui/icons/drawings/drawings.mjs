@@ -13,7 +13,6 @@ const cw = `<path d="M20.5 12a8.5 8.5 0 1 1-2.49-6.01L19.5 7.5"/><path d="${shap
 const ccw = `<path d="M3.5 12a8.5 8.5 0 1 0 2.49-6.01L4.5 7.5"/><path d="${shape([[4.5, 3.25], [4.5, 7.5], [8.75, 7.5]], false)}"/>`;
 // Two straight strokes meeting at a tight vertex; a curved stroke reads as handwriting.
 const tick = (a, v, b, cls = "") => `<path${cls && ` class="${cls}"`} d="${shape([a, [...v, 1.5], b], false)}"/>`;
-const smallCheck = (x, y) => tick([x, y], [x + 1.75, y + 1.75], [x + 5, y - 1.5]);
 const bubble = shape([[2.75, 3.5, 7], [21.25, 3.5, 7], [21.25, 17.5, 6], [9, 17.5, 2], [3.75, 21, 1], [2.75, 14.5, 2]]);
 const panel = rect(2.75, 3.5, 18.5, 17, 6);
 const eye = `<path class="b" d="M2.75 12C4.6 7.75 8 5.5 12 5.5s7.4 2.25 9.25 6.5c-1.85 4.25-5.25 6.5-9.25 6.5S4.6 16.25 2.75 12Z"/><circle cx="12" cy="12" r="3"/>`;
@@ -213,7 +212,7 @@ Object.assign(DRAWINGS, {
   LayoutGrid: [[3.25, 3.25], [13.5, 3.25], [3.25, 13.5], [13.5, 13.5]].map(([x, y]) => `<path class="b" d="${rect(x, y, 7.25, 7.25, 3)}"/>`).join(""),
   Layers: `<path class="b" d="${shape([[12, 3, 2], [21, 7.75, 2], [12, 12.5, 2], [3, 7.75, 2]])}"/><path d="M3.5 12.25 12 16.75l8.5-4.5M3.5 16.5 12 21l8.5-4.5"/>`,
   List: `<path d="M8.75 6h11.5M8.75 12h11.5M8.75 18h11.5"/>${dot(4.25, 6, 1.3)}${dot(4.25, 12, 1.3)}${dot(4.25, 18, 1.3)}`,
-  ListChecks: `${smallCheck(3.5, 7)}${smallCheck(3.5, 18)}<path d="M12 6h8.5M12 12h8.5M12 18h8.5"/>`,
+  ListChecks: `<path class="b" d="${rect(3.5, 4, 17, 16, 6)}"/><path class="k" d="M6.5 10.25 L7.6 11.35 C7.9 11.65 8.2 11.65 8.5 11.35 L10.75 9.1"/><path class="k" d="M13 10.25h4.25"/><path class="k" d="M6.5 16 L7.6 17.1 C7.9 17.4 8.2 17.4 8.5 17.1 L10.75 14.85"/><path class="k" d="M13 16h4.25"/>`,
   ListPlus: `<path d="M3.75 6h12.5M3.75 12h12.5M3.75 18h7M18 15v6M15 18h6"/>`,
   ListTree: `<path d="M20.5 6h-12M20.5 12H13M20.5 18H13M4 4.5V9a3 3 0 0 0 3 3h2.5M4 9v6a3 3 0 0 0 3 3h2.5"/>`,
   PanelLeft: `<path class="b" d="${panel}"/><path d="M9 3.5v17"/>`,

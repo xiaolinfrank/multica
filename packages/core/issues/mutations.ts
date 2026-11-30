@@ -8,8 +8,8 @@ import {
 } from "@tanstack/react-query";
 import { api } from "../api";
 import { invalidateCockpitArtifactSourceAttachments } from "../cockpit/artifact-queries";
-import { cockpitWriteError, isCockpitRunningTasksError } from "../cockpit/write-errors";
 import { issueKeys } from "./queries";
+import { todoKeys } from "../todos/queries";
 import { directoryKeys } from "../directory/queries";
 import { invalidateIssueOperationBasis } from "./operation-basis";
 import { issueBatchAppliedIds, issueBatchErrorReceipt } from "./batch-receipt";
@@ -201,18 +201,9 @@ export function useUpdateIssue() {
   return useMutation({
     mutationKey: issueWriteMutationKey(wsId),
     mutationFn: async ({ id, move_intent: moveIntent, ...data }: UpdateIssueMutationInput) => {
-      try {
-        if (!moveIntent) return await api.updateIssue(id, data);
-        const { position: _optimisticPosition, ...target } = data;
-        return await api.moveIssue(id, { ...target, ...moveIntent });
-      } catch (error) {
-        // Translate a running-folder 409 so issue refiling reaches the shared
-        // conflict dialog; other ApiErrors (such as revision_conflict) keep
-        // their original shape for errorCode(err).
-        const translated = cockpitWriteError(error);
-        if (isCockpitRunningTasksError(translated)) throw translated;
-        throw error;
-      }
+      if (!moveIntent) return api.updateIssue(id, data);
+      const { position: _optimisticPosition, ...target } = data;
+      return api.moveIssue(id, { ...target, ...moveIntent });
     },
     onMutate: ({ id, move_intent: _moveIntent, ...data }) => {
       // suppress_run is a write-time control field, not an Issue column.
@@ -226,7 +217,6 @@ export function useUpdateIssue() {
         stop_previous_assignee_runs: _stopPreviousAssigneeRuns,
         enter_workflow_step: _enterWorkflowStep,
         duplicate_of_issue_id: _duplicateOfIssueId,
-        directory_sync: _directorySync,
         description: _description,
         description_base: _descriptionBase,
         blocked_by: _blockedBy,
@@ -465,10 +455,9 @@ export function useUpdateIssue() {
       if (ctx?.parentId || newParentId) {
         qc.invalidateQueries({ queryKey: issueKeys.childrenByParentsAll(wsId) });
       }
-      // The delivery folder follows a filing change and a hand-picked name; the
-      // detail's folder row reads its own key, so refresh it after either.
+      // The delivery folder follows a filing change; the detail's folder row
+      // reads its own key, so refresh it.
       if (
-        Object.prototype.hasOwnProperty.call(vars, "directory_name") ||
         ["project_id", "module_id", "work_item_id", "parent_issue_id"].some((key) =>
           Object.prototype.hasOwnProperty.call(vars, key),
         )
@@ -817,6 +806,7 @@ export function useCreateComment(issueId: string) {
       attachmentIds,
       suppressAgentIds,
       steerTaskIds,
+      suppressTodoMemberIds,
     }: {
       content: string;
       type?: string;
@@ -825,8 +815,23 @@ export function useCreateComment(issueId: string) {
       suppressAgentIds?: string[];
       /** Running turns this comment goes into instead of a follow-up run. */
       steerTaskIds?: string[];
-    }) => api.createComment(issueId, content, type, parentId, attachmentIds, suppressAgentIds, steerTaskIds),
+      // Members the author unticked in the "create a todo" chips.
+      suppressTodoMemberIds?: string[];
+    }) => {
+      // The suppression list is appended only when it has members, so every
+      // existing call keeps its exact positional shape.
+      const args: [string, string, string?, string?, string[]?, string[]?, string[]?, string[]?] = [
+        issueId, content, type, parentId, attachmentIds, suppressAgentIds, steerTaskIds,
+      ];
+      if (suppressTodoMemberIds?.length) args.push(suppressTodoMemberIds);
+      return api.createComment(...args);
+    },
     onSuccess: (comment, variables) => {
+      if (variables.suppressTodoMemberIds?.length || comment.created_todos?.length) {
+        // The comment created (or deliberately skipped) follow-up todos; the
+        // issue's todo list and the page's counts both moved.
+        qc.invalidateQueries({ queryKey: todoKeys.all(wsId) });
+      }
       if (variables.attachmentIds?.length) invalidateCockpitArtifactSourceAttachments(qc, wsId, issueId);
       if (comment.issue_revision) {
         onIssueAuxiliaryRevision(qc, wsId, issueId, comment.issue_revision);
@@ -890,6 +895,7 @@ export function useUpdateComment(issueId: string) {
       suppressAgentIds,
       contentBase,
       expectedRevision,
+      suppressTodoMemberIds,
     }: {
       commentId: string;
       content: string;
@@ -897,7 +903,14 @@ export function useUpdateComment(issueId: string) {
       suppressAgentIds?: string[];
       contentBase?: string;
       expectedRevision?: number;
-    }) => api.updateComment(commentId, content, attachmentIds, suppressAgentIds, contentBase, expectedRevision),
+      suppressTodoMemberIds?: string[];
+    }) => {
+      const args: [string, string, string[]?, string[]?, string?, number?, string[]?] = [
+        commentId, content, attachmentIds, suppressAgentIds, contentBase, expectedRevision,
+      ];
+      if (suppressTodoMemberIds?.length) args.push(suppressTodoMemberIds);
+      return api.updateComment(...args);
+    },
     onMutate: async ({ commentId, content, attachmentIds }) => {
       await qc.cancelQueries({ queryKey: issueKeys.timeline(issueId) });
       const prev = qc.getQueryData<TimelineCache>(issueKeys.timeline(issueId));
@@ -925,6 +938,11 @@ export function useUpdateComment(issueId: string) {
         invalidateIssueOwnerProjections(qc, wsId, issueId);
       }
       invalidateLastActivitySortedIssueLists(qc, wsId);
+      if (comment.created_todos?.length) {
+        // An edit can add a member mentioned later in the thread; their new
+        // todo must appear without waiting for the socket.
+        qc.invalidateQueries({ queryKey: todoKeys.all(wsId) });
+      }
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });

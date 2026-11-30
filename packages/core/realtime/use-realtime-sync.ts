@@ -36,6 +36,7 @@ import { cockpitKeys, invalidateCockpitTaskFlow, invalidateCockpitWorkflowsForIs
 import { cockpitReadKeys } from "../cockpit/read-queries";
 import { invalidateIssueFiling } from "../cockpit/issue-filing-invalidation";
 import { pinKeys } from "../pins/queries";
+import { todoKeys } from "../todos/queries";
 import { autopilotKeys } from "../autopilots/queries";
 import { runtimeKeys } from "../runtimes/queries";
 import { labelKeys } from "../labels/queries";
@@ -1423,6 +1424,16 @@ export function useRealtimeSync(
       if (wsId) { onCockpitChanged(qc, wsId, p as CockpitChangedPayload); invalidateIssueOperationBasis(qc, wsId); }
     });
 
+    // Team todos. Every todo write lands in the page's lists, the per-issue
+    // section and the summary badges, so one prefix invalidation covers them;
+    // patching fields per event would have to duplicate the server's filter
+    // and count rules.
+    const unsubTodos = (["todo:created", "todo:updated", "todo:deleted"] as const).map((event) =>
+      ws.on(event, () => {
+        const wsId = getCurrentWsId();
+        if (wsId) void qc.invalidateQueries({ queryKey: todoKeys.all(wsId) });
+      }));
+
     const unsubIssueCreated = ws.on("issue:created", (p) => {
       const { issue } = p as IssueCreatedPayload;
       if (!issue) return;
@@ -2296,6 +2307,7 @@ export function useRealtimeSync(
       unsubGitHubInstallationCreated();
       unsubIssueUpdated();
       unsubCockpitChanged();
+      unsubTodos.forEach((unsub) => unsub());
       unsubIssueCreated();
       unsubIssueDeleted();
       unsubModuleDeleted();

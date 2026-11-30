@@ -136,11 +136,6 @@ import type { CockpitContextData, CockpitPlanData, CockpitScopeItemPage, Cockpit
 import { CockpitContextDataSchema, CockpitPlanDataSchema, CockpitScopeItemPageSchema, CockpitMeetingRegisterPageSchema, CockpitNodeDetailDataSchema, CockpitMeetingDetailDataSchema, CockpitNodePaymentPageSchema, CockpitMeetingIssuePageSchema, CockpitMeetingNodePageSchema, CockpitMeetingNextCodeSchema, CockpitPlanMeetingMarkerPageSchema, CockpitNodeCodePreviewSchema, CockpitNodeIndexPageSchema, CockpitPlanExportDataSchema } from "./cockpit-read-schemas";
 import type {
   FleetStatus,
-  AgentWorkspacesResponse,
-  WorkspaceOpRequest,
-  WorkspaceTreeResult,
-  WorkspaceReadResult,
-  WorkspaceDownloadResult,
   Issue,
   IssuePriority,
   CreateIssueRequest,
@@ -721,16 +716,6 @@ import {
   EMPTY_CREATE_BILLING_PORTAL_SESSION_RESPONSE,
   FleetStatusSchema,
   EMPTY_FLEET_STATUS,
-  AgentWorkspacesResponseSchema,
-  EMPTY_AGENT_WORKSPACES,
-  WorkspaceOpRequestSchema,
-  EMPTY_WORKSPACE_OP,
-  WorkspaceTreeResultSchema,
-  EMPTY_WORKSPACE_TREE,
-  WorkspaceReadResultSchema,
-  EMPTY_WORKSPACE_READ,
-  WorkspaceDownloadResultSchema,
-  EMPTY_WORKSPACE_DOWNLOAD,
   EMPTY_CANCEL_TASK_RESPONSE,
   WorkspaceEnvListResponseSchema,
   EMPTY_WORKSPACE_ENV,
@@ -864,6 +849,27 @@ import {
   type IssueViewPreference,
   type CreateIssueViewRequest,
 } from "./schemas";
+
+import {
+  ListTodosResponseSchema,
+  PromoteTodoResponseSchema,
+  TodoItemSchema,
+  TodoSummarySchema,
+  EMPTY_TODO,
+  EMPTY_TODO_LIST,
+  EMPTY_TODO_SUMMARY,
+} from "./todo-schemas";
+
+import type {
+  CreateTodoRequest,
+  ListTodosParams,
+  ListTodosResponse,
+  PromoteTodoRequest,
+  PromoteTodoResponse,
+  TodoItem,
+  TodoSummary,
+  UpdateTodoRequest,
+} from "../types/todo";
 
 /** Identifies the calling client to the server.
  *  Sent on every HTTP request as X-Client-Platform / X-Client-Version /
@@ -1120,17 +1126,6 @@ function skillFromImportResult(raw: unknown, endpoint: string): Skill {
     if (skill.id) return skill;
   }
   throw new Error(result.reason || "Import failed");
-}
-
-/**
- * The terminal result of a workspace file op. `status` is "completed" on
- * success; "failed" / "timeout" carry an `error` and a fallback-empty `data`
- * so callers can branch on status without null-checking the payload.
- */
-export interface WorkspaceOpOutcome<T> {
-  status: string;
-  data: T;
-  error?: string;
 }
 
 /**
@@ -2774,20 +2769,20 @@ export class ApiClient {
   async getIssueDirectory(issueId: string, signal?: AbortSignal): Promise<IssueDirectoryStatus> {
     const raw = await this.fetch<unknown>(`/api/issues/${encodeURIComponent(issueId)}/directory`, { signal });
     return parseWithFallback(raw, IssueDirectoryStatusSchema, {
-      issue_id: issueId, project_id: null, project_collab_path: null, directory_name: null,
-      full_path: null, status: "invalid", running_tasks: [], shared_collab_projects: [],
+      issue_id: issueId, project_id: null, project_collab_path: null,
+      full_path: null, source: "filing", meeting_id: null, status: "invalid", shared_collab_projects: [],
     }, { endpoint: "GET /api/issues/:id/directory" });
   }
 
-  /** Allocate the issue's folder name if needed and create the folder (and
-   *  parents) on the server. This is the "open folder" path. */
+  /** Create the issue's filing folder (and parents) on the server; a meeting
+   *  folder is only reported. This is the "open folder" path. */
   async ensureIssueDirectory(issueId: string): Promise<IssueDirectoryEnsureResult> {
     const raw = await this.fetch<unknown>(`/api/issues/${encodeURIComponent(issueId)}/directory/ensure`, {
       method: "POST",
       body: JSON.stringify({}),
     });
     return parseWithFallback(raw, IssueDirectoryEnsureResultSchema, {
-      directory_name: null, full_path: null, status: "invalid", exists: false, shared_collab_projects: [],
+      full_path: null, source: "filing", meeting_id: null, status: "invalid", exists: false, shared_collab_projects: [],
     }, { endpoint: "POST /api/issues/:id/directory/ensure" });
   }
 
@@ -4315,6 +4310,110 @@ export class ApiClient {
     return this.writeIssueBatch(wsId, issueIds, "delete", options);
   }
 
+  // Team todos
+
+  async listTodos(params: ListTodosParams = {}): Promise<ListTodosResponse> {
+    const search = new URLSearchParams();
+    const set = (key: string, value: string | number | undefined | null) => {
+      if (value === undefined || value === null || value === "") return;
+      search.set(key, String(value));
+    };
+    set("view", params.view);
+    set("status", params.status);
+    set("assignee_user_id", params.assignee_user_id);
+    set("creator_type", params.creator_type);
+    set("creator_id", params.creator_id);
+    set("project_id", params.project_id);
+    set("module_id", params.module_id);
+    set("linked_issue_id", params.linked_issue_id);
+    set("linked_work_item_id", params.linked_work_item_id);
+    set("linked_cockpit_node_id", params.linked_cockpit_node_id);
+    set("source_comment_id", params.source_comment_id);
+    set("source_type", params.source_type);
+    set("priority", params.priority);
+    set("visibility", params.visibility);
+    set("q", params.q);
+    set("limit", params.limit);
+    set("offset", params.offset);
+    const suffix = search.size > 0 ? `?${search.toString()}` : "";
+    const raw = await this.fetch<unknown>(`/api/todos${suffix}`);
+    return parseWithFallback(raw, ListTodosResponseSchema, EMPTY_TODO_LIST, {
+      endpoint: "GET /api/todos",
+    });
+  }
+
+  async getTodoSummary(): Promise<TodoSummary> {
+    const raw = await this.fetch<unknown>("/api/todos/summary");
+    return parseWithFallback(raw, TodoSummarySchema, EMPTY_TODO_SUMMARY, {
+      endpoint: "GET /api/todos/summary",
+    });
+  }
+
+  async getTodo(id: string): Promise<TodoItem> {
+    const raw = await this.fetch<unknown>(`/api/todos/${id}`);
+    return parseWithFallback(raw, TodoItemSchema, EMPTY_TODO, {
+      endpoint: "GET /api/todos/:id",
+    });
+  }
+
+  async createTodo(data: CreateTodoRequest): Promise<TodoItem> {
+    const raw = await this.fetch<unknown>("/api/todos", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+    return parseWithFallback(raw, TodoItemSchema, EMPTY_TODO, {
+      endpoint: "POST /api/todos",
+    });
+  }
+
+  async updateTodo(id: string, data: UpdateTodoRequest): Promise<TodoItem> {
+    const raw = await this.fetch<unknown>(`/api/todos/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    });
+    return parseWithFallback(raw, TodoItemSchema, EMPTY_TODO, {
+      endpoint: "PATCH /api/todos/:id",
+    });
+  }
+
+  async completeTodo(id: string): Promise<TodoItem> {
+    const raw = await this.fetch<unknown>(`/api/todos/${id}/complete`, { method: "POST" });
+    return parseWithFallback(raw, TodoItemSchema, EMPTY_TODO, {
+      endpoint: "POST /api/todos/:id/complete",
+    });
+  }
+
+  async reopenTodo(id: string): Promise<TodoItem> {
+    const raw = await this.fetch<unknown>(`/api/todos/${id}/reopen`, { method: "POST" });
+    return parseWithFallback(raw, TodoItemSchema, EMPTY_TODO, {
+      endpoint: "POST /api/todos/:id/reopen",
+    });
+  }
+
+  async reorderTodos(items: Array<{ id: string; position: number }>): Promise<void> {
+    await this.fetch<void>("/api/todos/reorder", {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    });
+  }
+
+  async promoteTodo(id: string, data: PromoteTodoRequest = {}): Promise<PromoteTodoResponse> {
+    const raw = await this.fetch<unknown>(`/api/todos/${id}/promote`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+    return parseWithFallback(
+      raw,
+      PromoteTodoResponseSchema,
+      { todo: EMPTY_TODO, issue: { id: "", identifier: "", title: "" } },
+      { endpoint: "POST /api/todos/:id/promote" },
+    );
+  }
+
+  async deleteTodo(id: string): Promise<void> {
+    await this.fetch<void>(`/api/todos/${id}`, { method: "DELETE" });
+  }
+
   // Comments
   async listComments(issueId: string, options?: { thread: string }): Promise<Comment[]> {
     const query = options ? `?${new URLSearchParams({ thread: options.thread })}` : "";
@@ -4332,6 +4431,7 @@ export class ApiClient {
     attachmentIds?: string[],
     suppressAgentIds?: string[],
     steerTaskIds?: string[],
+    suppressTodoMemberIds?: string[],
   ): Promise<Comment> {
     return this.fetch(`/api/issues/${issueId}/comments`, {
       method: "POST",
@@ -4342,6 +4442,9 @@ export class ApiClient {
         ...(attachmentIds?.length ? { attachment_ids: attachmentIds } : {}),
         ...(suppressAgentIds?.length ? { suppress_agent_ids: suppressAgentIds } : {}),
         ...(steerTaskIds?.length ? { steer_task_ids: steerTaskIds } : {}),
+        ...(suppressTodoMemberIds?.length
+          ? { suppress_todo_member_ids: suppressTodoMemberIds }
+          : {}),
       }),
     });
   }
@@ -4391,7 +4494,7 @@ export class ApiClient {
     });
   }
 
-  async updateComment(commentId: string, content: string, attachmentIds?: string[], suppressAgentIds?: string[], contentBase?: string, expectedRevision?: number): Promise<Comment> {
+  async updateComment(commentId: string, content: string, attachmentIds?: string[], suppressAgentIds?: string[], contentBase?: string, expectedRevision?: number, suppressTodoMemberIds?: string[]): Promise<Comment> {
     return this.fetch(`/api/comments/${commentId}`, {
       method: "PUT",
       body: JSON.stringify({
@@ -4400,6 +4503,9 @@ export class ApiClient {
         ...(suppressAgentIds?.length ? { suppress_agent_ids: suppressAgentIds } : {}),
         ...(contentBase !== undefined ? { content_base: contentBase } : {}),
         ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+        ...(suppressTodoMemberIds?.length
+          ? { suppress_todo_member_ids: suppressTodoMemberIds }
+          : {}),
       }),
     });
   }
@@ -6445,160 +6551,6 @@ export class ApiClient {
     return parseWithFallback(raw, MemberWithUserListSchema, [], {
       endpoint: "GET /api/workspaces/:id/members",
     });
-  }
-
-  async listAgentWorkspaces(
-    workspaceId: string,
-    opts?: { issueId?: string },
-  ): Promise<AgentWorkspacesResponse> {
-    // issueId narrows server-side: issue-detail's sidebar only ever renders one
-    // issue's workspaces, so it no longer pulls the whole workspace inventory
-    // to filter client-side. The management page keeps the unfiltered call.
-    const qs = opts?.issueId ? `?issue_id=${encodeURIComponent(opts.issueId)}` : "";
-    const raw = await this.fetch<unknown>(`/api/workspaces/${workspaceId}/agent-workspaces${qs}`);
-    return parseWithFallback(raw, AgentWorkspacesResponseSchema, EMPTY_AGENT_WORKSPACES, {
-      endpoint: "GET /api/workspaces/:id/agent-workspaces",
-    });
-  }
-
-  // --- Workspace file ops (async RPC: initiate → poll until terminal) -------
-
-  private async initiateWorkspaceOp(
-    workspaceId: string,
-    taskShort: string,
-    op: "tree" | "read" | "download" | "reclaim",
-    params?: { path?: string; mode?: string },
-  ): Promise<WorkspaceOpRequest> {
-    const raw = await this.fetch<unknown>(
-      `/api/workspaces/${workspaceId}/agent-workspaces/${encodeURIComponent(taskShort)}/ops/${op}`,
-      { method: "POST", body: JSON.stringify(params ?? {}) },
-    );
-    return parseWithFallback(raw, WorkspaceOpRequestSchema, EMPTY_WORKSPACE_OP, {
-      endpoint: "POST /api/workspaces/:id/agent-workspaces/:task/ops/:op",
-    });
-  }
-
-  private async getWorkspaceOp(
-    workspaceId: string,
-    requestId: string,
-    signal?: AbortSignal,
-  ): Promise<WorkspaceOpRequest> {
-    const raw = await this.fetch<unknown>(
-      `/api/workspaces/${workspaceId}/workspace-ops/${requestId}`,
-      { signal },
-    );
-    return parseWithFallback(raw, WorkspaceOpRequestSchema, EMPTY_WORKSPACE_OP, {
-      endpoint: "GET /api/workspaces/:id/workspace-ops/:requestId",
-    });
-  }
-
-  /**
-   * Runs one workspace file op end to end: initiate, then poll the request_id
-   * until it reaches a terminal state (or the client deadline / abort fires).
-   * Enqueuing the op nudges the daemon to pull it on an immediate forced
-   * heartbeat, so the result lands in well under a second; the poll cadence is
-   * tuned to surface it promptly without hammering the server.
-   */
-  private async runWorkspaceOp(
-    workspaceId: string,
-    taskShort: string,
-    op: "tree" | "read" | "download" | "reclaim",
-    params?: { path?: string; mode?: string },
-    opts?: { signal?: AbortSignal; pollMs?: number; timeoutMs?: number },
-  ): Promise<WorkspaceOpRequest> {
-    let req = await this.initiateWorkspaceOp(workspaceId, taskShort, op, params);
-    if (!req.id) return req;
-    const pollMs = opts?.pollMs ?? 300;
-    const deadline = Date.now() + (opts?.timeoutMs ?? 60_000);
-    while (req.status === "pending" || req.status === "running") {
-      if (opts?.signal?.aborted) throw new DOMException("aborted", "AbortError");
-      if (Date.now() >= deadline) break;
-      await new Promise<void>((resolve, reject) => {
-        const id = setTimeout(resolve, pollMs);
-        opts?.signal?.addEventListener(
-          "abort",
-          () => {
-            clearTimeout(id);
-            reject(new DOMException("aborted", "AbortError"));
-          },
-          { once: true },
-        );
-      });
-      req = await this.getWorkspaceOp(workspaceId, req.id, opts?.signal);
-    }
-    return req;
-  }
-
-  /** Browse a workspace's file tree (repo checkouts + artifacts collapsed). */
-  async fetchWorkspaceTree(
-    workspaceId: string,
-    taskShort: string,
-    opts?: { signal?: AbortSignal },
-  ): Promise<WorkspaceOpOutcome<WorkspaceTreeResult>> {
-    const req = await this.runWorkspaceOp(workspaceId, taskShort, "tree", undefined, opts);
-    return {
-      status: req.status,
-      error: req.error,
-      data:
-        req.status === "completed"
-          ? parseWithFallback(req.result, WorkspaceTreeResultSchema, EMPTY_WORKSPACE_TREE, {
-              endpoint: "workspace tree result",
-            })
-          : EMPTY_WORKSPACE_TREE,
-    };
-  }
-
-  /** Read one file's contents from a workspace (2 MiB cap, text only). */
-  async readWorkspaceFile(
-    workspaceId: string,
-    taskShort: string,
-    path: string,
-    opts?: { signal?: AbortSignal },
-  ): Promise<WorkspaceOpOutcome<WorkspaceReadResult>> {
-    const req = await this.runWorkspaceOp(workspaceId, taskShort, "read", { path }, opts);
-    return {
-      status: req.status,
-      error: req.error,
-      data:
-        req.status === "completed"
-          ? parseWithFallback(req.result, WorkspaceReadResultSchema, EMPTY_WORKSPACE_READ, {
-              endpoint: "workspace read result",
-            })
-          : EMPTY_WORKSPACE_READ,
-    };
-  }
-
-  /**
-   * Download one file's full bytes (base64) for saving or inline image preview.
-   * Larger cap than read and binary-capable; `too_large` comes back set (with no
-   * content) for files above the cap.
-   */
-  async downloadWorkspaceFile(
-    workspaceId: string,
-    taskShort: string,
-    path: string,
-    opts?: { signal?: AbortSignal },
-  ): Promise<WorkspaceOpOutcome<WorkspaceDownloadResult>> {
-    const req = await this.runWorkspaceOp(workspaceId, taskShort, "download", { path }, opts);
-    return {
-      status: req.status,
-      error: req.error,
-      data:
-        req.status === "completed"
-          ? parseWithFallback(req.result, WorkspaceDownloadResultSchema, EMPTY_WORKSPACE_DOWNLOAD, {
-              endpoint: "workspace download result",
-            })
-          : EMPTY_WORKSPACE_DOWNLOAD,
-    };
-  }
-
-  /** Reclaim disk: mode "artifacts" (regenerable subtrees) or "full". */
-  async reclaimWorkspace(
-    workspaceId: string,
-    taskShort: string,
-    mode: "artifacts" | "full",
-  ): Promise<WorkspaceOpRequest> {
-    return this.runWorkspaceOp(workspaceId, taskShort, "reclaim", { mode });
   }
 
   async createMember(workspaceId: string, data: CreateMemberRequest): Promise<Invitation> {

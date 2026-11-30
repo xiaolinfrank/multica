@@ -31,7 +31,7 @@ import jaSquads from "./ja/squads.json";
 import jaUi from "./ja/ui.json";
 import jaUsage from "./ja/usage.json";
 import jaWorkspace from "./ja/workspace.json";
-import jaWorkspaces from "./ja/workspaces.json";
+import jaTodos from "./ja/todos.json";
 
 const resources: LocaleResources = {
   agents: jaAgents,
@@ -66,7 +66,7 @@ const resources: LocaleResources = {
   ui: jaUi,
   usage: jaUsage,
   workspace: jaWorkspace,
-  workspaces: jaWorkspaces,
+  todos: jaTodos,
 };
 
 export default resources;

@@ -1193,6 +1193,24 @@ func registerNotificationListeners(bus *events.Bus, queries *db.Queries) {
 			})
 		}
 
+		// A comment that created todos for @mentioned members already delivered
+		// each of them a `todo_assigned` row. Those members must not also get
+		// `mentioned` or `new_comment` for the same comment, or one mention
+		// becomes two notifications.
+		todoAssigned := map[string]bool{}
+		switch ids := payload["todo_assigned_member_ids"].(type) {
+		case []string:
+			for _, id := range ids {
+				todoAssigned[id] = true
+			}
+		case []any:
+			for _, raw := range ids {
+				if id, ok := raw.(string); ok {
+					todoAssigned[id] = true
+				}
+			}
+		}
+
 		// Mentions first: a member who gets a `mentioned` row for this comment
 		// does not also get its `new_comment`, so one comment is one
 		// notification. A member who muted mentions still gets the comment.
@@ -1200,8 +1218,14 @@ func registerNotificationListeners(bus *events.Bus, queries *db.Queries) {
 		mentioned := map[string]bool{}
 		if len(mentions) > 0 {
 			skip := map[string]bool{e.ActorID: true}
+			for id := range todoAssigned {
+				skip[id] = true
+			}
 			mentioned = notifyMentionedMembers(bus, queries, e, mentions, issueID, issueTitle, issueStatus,
 				issueTitle, commentContent, skip, commentDetails)
+			for id := range todoAssigned {
+				mentioned[id] = true
+			}
 		}
 
 		newCommentDetails := commentDetails

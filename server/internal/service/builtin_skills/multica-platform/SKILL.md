@@ -1,6 +1,6 @@
 ---
 name: multica-platform
-description: "Use for Multica actions the runtime brief does not cover: issue and PR contracts, sub-issues, batch changes, saved views, comment charts/files, mentions, inbox, docs, agents, squads, autopilots, projects, modules, runtimes, local environments, skill import, themes. Not for product code you edit."
+description: "Use for Multica actions the runtime brief does not fully cover: issue contracts, sub-issues, batch changes, saved views, comment charts, mentions, team todos, inbox, docs, agents, squads, autopilots, projects, modules/work items, runtimes, local environments, skill import, themes. Not for code."
 user-invocable: false
 allowed-tools: Bash(multica *), Bash(git *), Bash(gh *)
 ---
@@ -20,21 +20,26 @@ Read the invariants below, then open the reference(s) your task actually needs
 | Open | When the task is about |
 |---|---|
 | `references/issues.md` | Issues: PR linking, reading a linked PR's state, saved views (reading, creating, changing), custom properties, status side effects, who else is running, wakeups (events, conditions, timers, check-ins), charts vs attached files in a comment |
-| `references/batch-changes.md` | Changing many issues at once (`issue batch update`, `issue delete <id>... --dry-run`): label and property operations, per-issue results, dry runs |
+| `references/batch-changes.md` | Changing many issues at once (`issue batch update`, `issue delete <id>... --dry-run`): label and property operations, bulk ownership (`--project`, `--module`, `--work-item`), the parent-child conflict guard, per-issue results, dry runs |
 | `references/dependencies.md` | Making one issue wait for another (`--blocked-by`, `--remove-blocked-by`), finding waiting work (`issue list --blocked`), blockers vs the `blocked` status |
 | `references/sub-issues.md` | Sub-issues: whether to split an issue at all, `todo` vs `backlog` children, ordering them with stages, and the parent wakeups stages drive |
-| `references/mentions.md` | Writing a `mention://` link: which types enqueue a run, which are inert, why one silently did nothing; steering another agent's running turn (`comment add --steer`) |
+| `references/mentions.md` | Writing a `mention://` link: which types enqueue a run, which are inert, why one silently did nothing; steering another agent's running turn (`comment add --steer`); how a human `@member` becomes a todo |
+| `references/todos.md` | Team todos: linked project/module/work-item/cockpit-node ownership, inheriting an issue's scope, visibility and private projects, filtering views, `todo summary`, completing/reopening, and promoting a todo to an issue |
 | `references/docs.md` | Docs (the workspace knowledge base): reading, searching, editing a doc people may be editing live, folders, review comment threads, version history and restore, which doc actions are human-only |
 | `references/agents.md` | Creating, copying or debugging an agent definition: fields, secrets, MCP config, skill binding |
 | `references/squads.md` | Squads: leader routing, roster, recording leader activity, why a squad did or did not run |
 | `references/autopilots.md` | Autopilots: schedule / webhook / manual triggers, `create_issue` vs `run_only`, why one did not fire |
 | `references/projects.md` | Projects, their durable resources (`github_repo`, `local_directory`, worktree mode), and the project collaboration space a deliverable is written to; project workflows — status columns, handoffs, a `[Project workflow]` block in your prompt, reading or changing a workflow (`multica workflow`, `multica project workflow`) |
-| `references/modules.md` | Filing issues into a project's modules: `module_id` rules, sub-issue inheritance, `child_module_mismatch`, module filtering and grouping |
+| `references/modules.md` | Filing issues into a project's ownership hierarchy (`project → module → work item`): `module_id` and `work_item_id` rules, sub-issue inheritance, `child_module_mismatch` / `child_work_item_mismatch`, module filtering and grouping, `multica issue directory` |
 | `references/runtimes.md` | Runtimes, daemons, `repo checkout`, and the task CLI boundary |
 | `references/environments.md` | Local environments in the issue sidebar: writing `.multica/environments.toml`, `multica env start` / `stop` / `list`, detected servers |
 | `references/skill-import.md` | Importing a skill into this workspace from a URL or a local archive; editing a workspace skill's content without overwriting someone else's save (`--base-revision`) |
 | `references/themes.md` | Building or changing a Multica app theme: the format, the checker, delivering to Desktop's themes folder or as a `.zip` |
 | `references/inbox.md` | Going through the runtime owner's inbox for them: listing unread notifications, marking read or unread, archiving, snoozing, bulk clean-up (`multica inbox`) |
+
+For execution-plan structure (creating, renaming, or moving work items), board
+drift proposals (`change propose`), payments, milestones, and meetings/minutes,
+load the `multica-cockpit` skill instead.
 
 Open what the task needs. A single-domain task usually needs one; a task that
 crosses domains needs each domain it touches — creating a squad, assigning it an

@@ -120,6 +120,62 @@ func TestPlatformSkillHintsFollowPreparedDirectories(t *testing.T) {
 	}
 }
 
+func cockpitSkillFixture() SkillContextForEnv {
+	return SkillContextForEnv{
+		Name:        cockpitSkillName,
+		BuiltinName: cockpitSkillName,
+		Content:     "---\nname: multica-cockpit\n---\n\nbody",
+	}
+}
+
+func TestCockpitSkillHintsRequireBuiltinIdentity(t *testing.T) {
+	t.Parallel()
+	user := cockpitSkillFixture()
+	user.BuiltinName = ""
+	hidden := cockpitSkillFixture()
+	hidden.Content = "---\nname: multica-cockpit\ndisable-model-invocation: true\n---\n\nHidden cockpit."
+
+	for _, tc := range []struct {
+		name   string
+		skills []SkillContextForEnv
+		want   string
+	}{
+		{name: "builtin", skills: []SkillContextForEnv{cockpitSkillFixture()}, want: cockpitSkillName},
+		{name: "user precedes builtin", skills: []SkillContextForEnv{user, cockpitSkillFixture()}, want: "multica-cockpit-multica"},
+		{name: "user only", skills: []SkillContextForEnv{user}},
+		{name: "frontmatter alone is not identity", skills: []SkillContextForEnv{{Name: "helper", Content: user.Content}}},
+		{name: "hidden builtin alongside visible user", skills: []SkillContextForEnv{user, hidden}},
+		{name: "hidden builtin only", skills: []SkillContextForEnv{hidden}},
+		{name: "absent"},
+	} {
+		for _, provider := range []string{"claude", "codex", "traecli"} {
+			t.Run(tc.name+"/"+provider, func(t *testing.T) {
+				t.Parallel()
+				brief := buildMetaSkillContent(provider, TaskContextForEnv{IssueID: "issue-cockpit-identity", AgentSkills: tc.skills})
+				assertCockpitSkillHint(t, provider, brief, tc.want)
+			})
+		}
+	}
+}
+
+func assertCockpitSkillHint(t *testing.T, provider, brief, slug string) {
+	t.Helper()
+	const recall = "For project cockpit work — execution plan (projects, modules, work items)"
+	if slug == "" {
+		if strings.Contains(brief, recall) {
+			t.Errorf("brief advertised the cockpit skill without a visible builtin")
+		}
+		return
+	}
+	hint := recall + ", dates, owners, progress, payments, milestones, meetings, minutes, and governance change proposals — load the `" + slug + "` skill and open the matching reference(s)."
+	if provider == "traecli" {
+		hint = recall + ", dates, owners, progress, payments, milestones, meetings, minutes, and governance change proposals — read `.traecli/skills/" + slug + "/SKILL.md` and open the matching reference(s)."
+	}
+	if !strings.Contains(brief, hint) {
+		t.Errorf("brief missing cockpit hint %q", hint)
+	}
+}
+
 // TestPlatformSkillDomainsMatchDescription keeps the brief's recall hint and
 // the skill's description naming the same domains (MUL-9256). The description
 // is guarded against the skill's references in the service package; this

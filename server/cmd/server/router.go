@@ -1871,8 +1871,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Post("/runtimes/{runtimeId}/models/{requestId}/result", h.ReportModelListResult)
 		r.Post("/runtimes/{runtimeId}/local-skills/{requestId}/result", h.ReportLocalSkillListResult)
 		r.Post("/runtimes/{runtimeId}/local-skills/import/{requestId}/result", h.ReportLocalSkillImportResult)
-		r.Post("/runtimes/{runtimeId}/workspace-inventory", h.ReportWorkspaceInventory)
-		r.Post("/runtimes/{runtimeId}/workspace-ops/{requestId}/result", h.ReportWorkspaceOpResult)
 		r.Post("/runtimes/{runtimeId}/environment-commands/claim", h.ClaimEnvironmentCommands)
 		r.Post("/runtimes/{runtimeId}/environment-commands/{commandId}/result", h.ReportEnvironmentCommandResult)
 
@@ -2337,6 +2335,23 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 			// Assignee frequency
 			r.Get("/api/assignee-frequency", h.GetAssigneeFrequency)
+
+			// Team todos (BayClaw fork). Agents use the same routes through a
+			// task token; complete/reopen/promote gate the actor in the handler.
+			r.Route("/api/todos", func(r chi.Router) {
+				r.Get("/", h.ListTodos)
+				r.Post("/", h.CreateTodo)
+				r.Get("/summary", h.GetTodoSummary)
+				r.Post("/reorder", h.ReorderTodos)
+				r.Route("/{id}", func(r chi.Router) {
+					r.Get("/", h.GetTodo)
+					r.Patch("/", h.UpdateTodo)
+					r.Delete("/", h.DeleteTodo)
+					r.Post("/complete", h.CompleteTodo)
+					r.Post("/reopen", h.ReopenTodo)
+					r.Post("/promote", h.PromoteTodo)
+				})
+			})
 
 			// Compute pool (fleet) live status — global infra data, any member may view
 			r.Get("/api/fleet/status", h.GetFleetStatus)
@@ -3037,16 +3052,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/failures/by-agent", h.GetDashboardFailuresByAgent)
 				r.Get("/failures/by-squad", h.GetDashboardFailuresBySquad)
 			})
-
-			// Persistent agent workspaces (management UI). Read-only list of
-			// every (agent, issue) workspace on disk across the fleet, cached
-			// from daemon inventory reports.
-			r.Get("/api/workspaces/{workspaceId}/agent-workspaces", h.ListAgentWorkspaces)
-			// On-demand file ops against one workspace, relayed to the daemon
-			// holding it (the server can't read NAS volumes directly). Initiate
-			// returns a request_id the client polls via workspace-ops/{id}.
-			r.Post("/api/workspaces/{workspaceId}/agent-workspaces/{taskShort}/ops/{op}", h.InitiateWorkspaceOp)
-			r.Get("/api/workspaces/{workspaceId}/workspace-ops/{requestId}", h.GetWorkspaceOpRequest)
 
 			// Runtimes
 			r.Route("/api/runtimes", func(r chi.Router) {

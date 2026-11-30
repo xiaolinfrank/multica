@@ -18,10 +18,10 @@
     "office": "오피스",
     "graph": "그래프",
     "gallery": "성과 갤러리",
+    "todos": "할 일",
     "cockpit": "프로젝트 콕핏",
     "fleet": "플릿",
-    "environment": "환경 변수",
-    "workspaces": "워크스페이스"
+    "environment": "환경 변수"
   },
   "tab": {
     "issue": "태스크",

@@ -5,6 +5,7 @@ work.
 
 - [Before splitting: one issue, one PR](#before-splitting-one-issue-one-pr)
 - [Sub-issues: todo starts once unblocked, backlog parks it](#sub-issues-todo-starts-once-unblocked-backlog-parks-it)
+- [Ownership inheritance and parent-child guard](#ownership-inheritance-and-parent-child-guard)
 - [Incorrect to correct](#incorrect-to-correct)
 
 ## Before splitting: one issue, one PR
@@ -111,6 +112,17 @@ terminal children.
 Read each sub-issue's description before promoting and only promote items whose
 stated dependencies are met; if a description conflicts with the parent's
 breakdown, leave it `backlog` and comment to confirm first.
+
+## Ownership inheritance and parent-child guard
+
+Creating a sub-issue inherits its parent's project, module, and work item.
+Specifying a conflicting module or work item is rejected
+(`child_module_mismatch` / `child_work_item_mismatch`). Moving a child to
+another module or work item while it keeps its parent fails the same way unless
+the same write detaches it with `--parent ""`. Moving a parent carries its
+entire subtree atomically. Bulk ownership updates (`issue batch update`) run a
+pre-flight check across all selected issues; a conflict aborts the whole batch
+with zero writes.
 
 ## Incorrect to correct
 

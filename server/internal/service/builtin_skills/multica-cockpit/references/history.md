@@ -18,7 +18,7 @@ new review round does not invalidate the previous official publication.
 Version metadata excludes document body and review feedback. Read a single
 version explicitly for evidence; never infer its contents from a title or hash.
 History pages carry workspace/meeting scope, workflow revision, total and cursor.
-Default page size is25, maximum100; preserve scope, filters and size on a cursor.
+Default page size is 25, maximum 100; preserve scope, filters and size on a cursor.
 Exports optionally filter `--version-id` and `--status` (`queued`, `running`,
 `retry_wait`, `succeeded`, `needs_attention`, or `active`). Changing a filter starts
 at the first page. Total means the full matching scope, not just visible rows.
@@ -35,7 +35,8 @@ multica cockpit meeting workflow reassign-reviewer <meeting-id> --revision <n> -
 Results contain `representation: compact`, workspace/meeting IDs, current
 `workflow` summary and an exact `receipt`. Receipt actions are `enabled`,
 `readiness`, `released`, `submitted`, `reviewed`, `published`,
-`reviewer_reassigned`, `nas_export_queued`, `nas_export_retried`.
+`reviewer_reassigned`, `nas_export_queued`, `nas_export_retried`, `bound`,
+`unbound`, `focused`, `unpublished`.
 
 The receipt has nullable `version`, `handoff`, `nas_export` objects. A replay of
 an old submission/handoff returns that operation even if many newer records exist.

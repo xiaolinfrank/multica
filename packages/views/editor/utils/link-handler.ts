@@ -36,6 +36,7 @@ const WORKSPACE_ROUTE_SEGMENTS = new Set([
   "office",
   "gallery",
   "cockpit",
+  "todos",
   "graph",
   "inbox",
   "my-issues",
@@ -45,7 +46,6 @@ const WORKSPACE_ROUTE_SEGMENTS = new Set([
   "settings",
   "fleet",
   "env",
-  "workspaces",
 ]);
 
 /**

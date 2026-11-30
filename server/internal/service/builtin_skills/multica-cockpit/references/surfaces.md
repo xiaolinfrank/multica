@@ -63,7 +63,7 @@ Cockpit chat renders scope literals such as `project=*` and `module=*` as inline
 | `/api/cockpit/plan/export-data` | Explicit complete scoped export, including deduplicated filed/related Issue mappings |
 | `/api/cockpit/changes/page` | Scoped proposal/history page with authoritative counts |
 | `/api/cockpit/snapshots/page` | Workspace-wide saved-board metadata page; no snapshot body |
-| `/api/cockpit/nodes/next-code?parent_id={uuid}` | Non-reserving child-code preview; omit parent_id for a root code |
+| `/api/cockpit/nodes/next-code?parent_id={uuid}` | Non-reserving child-code preview; only this HTTP read may omit `parent_id` for a root code — the CLI `multica cockpit node next-code <parent-uuid>` requires the parent |
 
 Plan rows carry `kind` (`project` / `module` / `work_item`). L1/L2 `name` is the live
 project/module title, and L1 rows also return `project_status`; only L3 rows carry a
@@ -272,9 +272,11 @@ when a write result cannot be confirmed.
 
 Context and object detail responses expose `capabilities.artifacts` and
 `capabilities.acceptance`. These describe implemented services, not permission
-to write. Missing, unknown or false values leave those entry points unavailable;
-existing tasks, meeting materials and NAS operations keep their own contracts.
-The current backend advertises both as false until their persistent services are
-implemented and verified. A visible client component is not evidence that an
-endpoint exists. Preserve an unavailable deep link as a clear explanation and
-provide a real route back to the plan, without making unsupported API calls.
+to write. A wired runtime advertises both as `true` when the client requests
+`client_contract=artifacts-v1`; a missing, unknown or false value leaves those
+entry points unavailable, and existing tasks, meeting materials and NAS
+operations keep their own contracts. Top-level cockpit navigation shows no
+Artifacts tab: those surfaces live on the issue and object pages. A visible
+client component is not evidence that an endpoint exists. Preserve an
+unavailable deep link as a clear explanation and provide a real route back to
+the plan, without making unsupported API calls.

@@ -187,12 +187,9 @@ func (q *Queries) ClearCockpitPublishedMinutesVersion(ctx context.Context, arg C
 }
 
 const cockpitIssueExecutionBlocked = `-- name: CockpitIssueExecutionBlocked :one
-SELECT EXISTS(SELECT 1 FROM cockpit_meeting_issue l
- JOIN cockpit_meeting m ON m.workspace_id=l.workspace_id AND m.id=l.meeting_id
- WHERE l.issue_id=$1::uuid AND 'minutes'=ANY(l.roles)
-   AND (m.ended_at IS NULL OR NOT m.minutes_materials_ready)
- UNION ALL SELECT 1 FROM cockpit_minutes_version v WHERE v.review_issue_id=$1::uuid
- UNION ALL SELECT 1 FROM cockpit_reviewer_handoff h WHERE h.from_review_issue_id=$1::uuid OR h.to_review_issue_id=$1::uuid UNION ALL SELECT 1 WHERE cockpit_artifact_is_review_issue($1::uuid))::bool AS blocked
+SELECT EXISTS(SELECT 1 FROM cockpit_minutes_version v WHERE v.review_issue_id=$1::uuid
+ UNION ALL SELECT 1 FROM cockpit_reviewer_handoff h WHERE h.from_review_issue_id=$1::uuid OR h.to_review_issue_id=$1::uuid
+ UNION ALL SELECT 1 WHERE cockpit_artifact_is_review_issue($1::uuid))::bool AS blocked
 `
 
 func (q *Queries) CockpitIssueExecutionBlocked(ctx context.Context, issueID pgtype.UUID) (bool, error) {

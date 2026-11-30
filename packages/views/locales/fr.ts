@@ -25,6 +25,7 @@ import frSquads from "./fr/squads.json";
 import frUi from "./fr/ui.json";
 import frUsage from "./fr/usage.json";
 import frWorkspace from "./fr/workspace.json";
+import frTodos from "./fr/todos.json";
 
 const resources: LocaleResources = {
   agents: frAgents,
@@ -53,6 +54,7 @@ const resources: LocaleResources = {
   ui: frUi,
   usage: frUsage,
   workspace: frWorkspace,
+  todos: frTodos,
 };
 
 export default resources;

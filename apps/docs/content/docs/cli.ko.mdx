@@ -413,6 +413,7 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 | `issue` | 태스크 생성, 업데이트, 할당, 검색. 댓글, 구독, 라벨, 속성, 깨우기, 타임라인, 실행 기록 관리 |
 | `project` | 프로젝트, 리소스, 적용 워크플로 관리 |
 | `inbox` | 내 알림 읽기와 관리: 목록, 읽음 표시, 보관, 다시 알림 |
+| `todo` | 팀 할 일: 검토, 결정, 알림을 사람 멤버에게 맡기고 완료까지 추적 |
 | `workflow` | 태스크 워크플로(상태와 단계별 담당자) 관리 |
 | `issue-status` | 워크스페이스 상태 카탈로그(상태, 색상, 아이콘) 관리 |
 | `label`, `property` | 워크스페이스 라벨과 사용자 지정 속성 관리 |
@@ -499,7 +500,7 @@ CLI 설정 파일에는 사용자를 대신해 Multica에 접근할 수 있는 t
 | | `pull-requests <id>` | 연결된 PR 목록 | |
 | | `pull-requests link <id> <pr-url>` | 제목과 브랜치에 태스크 키가 없는 동기화된 PR 연결 | `unlink`로 제거한 PR 복원에도 사용 |
 | | `pull-requests unlink <id> <pr>` | 연결된 PR을 제거하고 이후 자동으로 다시 연결하지 않음 | `<pr>`은 PR URL, 번호 또는 id |
-| | `comment list/add/update/delete/resolve/unresolve` | 댓글 관리 | `add`: `--content` / `--content-stdin` / `--content-file`, `--parent`, `--attachment`. `update`: `--expected-revision`(필수), `--content` / `--content-stdin` / `--content-file`. `list`: `--since`, `--thread`, `--tail`, `--recent`, `--roots-only`, `--summary`, `--compact`, `--full` |
+| | `comment list/add/update/delete/resolve/unresolve` | 댓글 관리 | `add`: `--content` / `--content-stdin` / `--content-file`, `--parent`, `--attachment`, 그리고 할 일 옵션 `--create-todo`, `--create-todo-member`, `--no-todo`, `--suppress-todo-member`. `update`: `--expected-revision`(필수), `--content` / `--content-stdin` / `--content-file`, 그리고 같은 네 가지 할 일 옵션. `list`: `--since`, `--thread`, `--tail`, `--recent`, `--roots-only`, `--summary`, `--compact`, `--full` |
 | | `timeline <id>` | 활동 기록과 댓글을 시간순으로 표시 | `--action`(반복 가능), `--activity-only`, `--since`, `--tail` |
 | | `wakeup events/list/get/create/update/disable/trigger/delete/checkin/runs` | 태스크 깨우기 관리. 자세한 내용은 [태스크 깨우기](/issue-wakeups) | `create` / `update`: `--agent-id`, `--kind`(`event`, `at`, `every`, `cron`), `--event`, `--at` / `--after`, `--every`, `--cron`, `--timezone`, `--until-*` 조건, `--expires-in` / `--expires-at`, `--instruction` / `--instruction-file`. `checkin`: `--note` |
 | | `subscriber list/add/remove <issue-id>` | 구독자 관리 | `--user`, `--user-id`(생략하면 현재 사용자) |
@@ -562,6 +563,13 @@ CLI 설정 파일에는 사용자를 대신해 Multica에 접근할 수 있는 t
 | | `unarchive <id>...` | 보관한 알림 복원 | |
 | | `snooze <id>...` | 알림의 태스크를 지정한 시간까지 인박스에서 빼기 | `--until` (RFC 3339, `30m`, `3h`, `1d`, `1w`, `tomorrow`) |
 | | `unsnooze <id>...` | 다시 알림 중인 태스크를 지금 되돌리기 | |
+| `todo` | `list` | [팀 할 일 목록](/todos): 나에게 할당된 것, 내가 맡긴 것, 에이전트가 준 것, 볼 수 있는 전체 | `--view`(`my`, `assigned_by_me`, `from_agents`, `all`), `--status`(`open`, `done`, `cancelled`, `all`), `--assignee`, `--creator`, `--creator-type`, `--issue`, `--project`, `--module`, `--work-item`, `--cockpit-node`, `--priority`, `--visibility`, `--source-type`, `--q`, `--limit`(1–200), `--full-id`, `--output` |
+| | `get <todo-id>` / `summary` | 할 일 하나 또는 배지용 미완료 개수 표시 | `--output` |
+| | `create` | 특정 사람을 위해 할 일 만들기 | `--title`(필수), `--assignee`(에이전트는 필수), `--notes`, `--due`, `--priority`, `--issue`, `--comment`, `--project`, `--module`, `--work-item`, `--cockpit-node`, `--private`, `--source-type`, `--idempotency-key`, `--output` |
+| | `update <todo-id>` | 할 일 변경. 지우기 옵션은 소속을 연쇄 처리 | `--title`, `--notes`, `--assignee`, `--due` / `--clear-due`, `--priority`, `--visibility`, `--project` / `--clear-project`, `--module` / `--clear-module`, `--issue` / `--clear-issue`, `--work-item` / `--clear-work-item`, `--cockpit-node` / `--clear-cockpit-node`, `--expected-revision`, `--output` |
+| | `complete` / `reopen <todo-id>` | 완료로 표시하거나 다시 열기. 사람 멤버만 | `--output` |
+| | `promote <todo-id>` | 할 일을 태스크로 전환. 멱등이며 사람 멤버만 | `--project`, `--module`, `--work-item`, `--assignee`, `--assignee-agent`, `--status`, `--priority`, `--mark-done`, `--output` |
+| | `delete <todo-id>` | 할 일 삭제 | |
 
 ### Runtime
 

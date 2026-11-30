@@ -25,6 +25,7 @@ import zhHantSquads from "./zh-Hant/squads.json";
 import zhHantUi from "./zh-Hant/ui.json";
 import zhHantUsage from "./zh-Hant/usage.json";
 import zhHantWorkspace from "./zh-Hant/workspace.json";
+import zhHantTodos from "./zh-Hant/todos.json";
 
 const resources: LocaleResources = {
   agents: zhHantAgents,
@@ -53,6 +54,7 @@ const resources: LocaleResources = {
   ui: zhHantUi,
   usage: zhHantUsage,
   workspace: zhHantWorkspace,
+  todos: zhHantTodos,
 };
 
 export default resources;

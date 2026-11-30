@@ -818,3 +818,51 @@ func TestCockpitNodeDeleteWithdrawsOpenChanges(t *testing.T) {
 		t.Errorf("decided history after deletion = %+v, want the human decision untouched", rejected)
 	}
 }
+
+// A project or module row projects its project/module title on read, so a
+// `name` proposal on it queues a value the board never shows. Only a work item
+// can be renamed here; the L1/L2 refusal is a 400, not a queued row.
+func TestCockpitIngestOnlyProposesNamesOnWorkItems(t *testing.T) {
+	wsID := cockpitFixture(t, "Cockpit name proposals")
+	projectID := dbfx.Project(t, "Name project", testutil.Cols{"workspace_id": wsID})
+	moduleID := dbfx.Module(t, projectID, "Name module", testutil.Cols{"workspace_id": wsID})
+	root := createNode(t, wsID, map[string]any{"code": "NP-01", "name": "Project row", "project_id": projectID})
+	module := createNode(t, wsID, map[string]any{"code": "NP-01.01", "name": "Module row", "parent_id": root.ID, "module_id": moduleID})
+	workItem := createNode(t, wsID, map[string]any{"code": "NP-01.01.01", "name": "Work item", "parent_id": module.ID})
+
+	out := ingestChanges(t, wsID, []map[string]any{
+		{"node": root.ID, "field": "name", "new_value": "Renamed project row"},
+		{"node": module.ID, "field": "name", "new_value": "Renamed module row"},
+		{"node": workItem.ID, "field": "name", "new_value": "Renamed work item"},
+	})
+	want := []struct{ status, reason string }{
+		{"rejected", "immutable_field"},
+		{"rejected", "immutable_field"},
+		{"queued", ""},
+	}
+	if len(out.Results) != len(want) {
+		t.Fatalf("ingest returned %d results, want %d", len(out.Results), len(want))
+	}
+	for i, w := range want {
+		if got := out.Results[i]; got.Status != w.status || got.Reason != w.reason {
+			t.Errorf("result %d = %s/%s, want %s/%s", i, got.Status, got.Reason, w.status, w.reason)
+		}
+	}
+
+	rows := listChanges(t, wsID)
+	if len(rows) != 1 {
+		t.Fatalf("queue holds %d rows, want only the work item rename: %+v", len(rows), rows)
+	}
+	if rows[0].NodeID != workItem.ID || rows[0].Field != "name" || rows[0].NewValue != "Renamed work item" {
+		t.Errorf("queued change = %+v, want the work item rename", rows[0])
+	}
+
+	// The single-change endpoint answers 400 with its own copy, not a queue row.
+	testutil.Call(t, cockpitHandler(testHandler.CreateCockpitChange),
+		cockpitRequest(http.MethodPost, "/api/cockpit/changes", wsID,
+			map[string]any{"node": module.ID, "field": "name", "new_value": "Another module name"})).
+		Want(http.StatusBadRequest)
+	if rows := listChanges(t, wsID); len(rows) != 1 {
+		t.Fatalf("a refused rename still reached the queue: %+v", rows)
+	}
+}

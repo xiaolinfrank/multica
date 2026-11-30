@@ -20,9 +20,15 @@ type QuickActionMenuProp = {
   getSkills?: (editor: Editor) => AgentSkillSummary[];
 };
 
-vi.mock("@multica/core/auth", () => ({
-  useAuthStore: { getState: () => ({ user: { id: "user-1" } }) },
-}));
+vi.mock("@multica/core/auth", () => {
+  const state = { user: { id: "user-1" } };
+  return {
+    useAuthStore: Object.assign(
+      (selector: (value: typeof state) => unknown) => selector(state),
+      { getState: () => state },
+    ),
+  };
+});
 
 // Uploads now flow through the module-level coordinator, which calls
 // `api.uploadFile(file, ctx, signal)` (MUL-5181). Tests drive uploads by
@@ -1566,5 +1572,64 @@ describe.each(["reply", "description"])("annotations in %s drafts", (source) => 
     act(() => { useCommentDraftStore.getState().addAnnotation(draftKey, { ...annotation, id: "b", quote: "Another point" }); });
     await act(async () => accept("reply-new"));
     expect(useCommentDraftStore.getState().getAnnotations(draftKey)).toHaveLength(2);
+  });
+});
+
+describe.each(["comment", "reply"] as const)("member @mention todo chips in %s composer", (kind) => {
+  it("shows todo chip for pure @member mention without agents and passes suppressTodoMemberIds when unticked", async () => {
+    const colleagueId = "22222222-2222-2222-2222-222222222222";
+    apiListMembers.mockResolvedValue([
+      {
+        id: "m-1",
+        workspace_id: "ws-1",
+        user_id: "user-1",
+        role: "member",
+        created_at: "2026-11-01T00:00:00Z",
+        name: "Me",
+        email: "me@example.com",
+        avatar_url: null,
+      },
+      {
+        id: "m-2",
+        workspace_id: "ws-1",
+        user_id: colleagueId,
+        role: "member",
+        created_at: "2026-11-01T00:00:00Z",
+        name: "Alice",
+        email: "alice@example.com",
+        avatar_url: null,
+      },
+    ]);
+    const onSubmit = vi.fn().mockResolvedValue("comment-new");
+    const draft = `[@Alice](mention://member/${colleagueId}) please confirm`;
+    if (kind === "comment") {
+      useCommentDraftStore.getState().setDraft("new:issue-1", draft);
+      renderWithProviders(<CommentInput issueId="issue-1" currentUserId="user-1" onSubmit={onSubmit} />);
+    } else {
+      useCommentDraftStore.getState().setDraft("reply:issue-1:comment-1", draft);
+      renderWithProviders(
+        <DraftReplyInput
+          issueId="issue-1"
+          currentUserId="user-1"
+          parentId="comment-1"
+          avatarType="member"
+          avatarId="user-1"
+          draftKey="reply:issue-1:comment-1"
+          onSubmit={onSubmit}
+        />,
+      );
+    }
+
+    const chips = await screen.findByTestId("comment-todo-chips");
+    const chip = chips.querySelector(`[data-member-id="${colleagueId}"]`);
+    expect(chip).not.toBeNull();
+    expect(chip?.getAttribute("data-suppressed")).toBe("false");
+
+    fireEvent.click(chip!);
+    expect(chip?.getAttribute("data-suppressed")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit).toHaveBeenCalledWith(draft, undefined, undefined, undefined, [colleagueId]);
   });
 });
