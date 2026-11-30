@@ -422,6 +422,7 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 | `issue` | Create, update, assign, and search issues; manage comments, subscribers, labels, properties, wakeups, the timeline, and runs |
 | `project` | Manage projects, their resources, and the workflow they use |
 | `inbox` | Read and manage your notifications: list, mark read, archive, snooze |
+| `todo` | Team todos: assign a human member a review, decision, or reminder and track it to done |
 | `workflow` | Manage issue workflows: statuses and who handles each one |
 | `issue-status` | Manage the workspace status catalog: statuses, their color, and their icon |
 | `label`, `property` | Manage workspace labels and custom properties |
@@ -516,7 +517,7 @@ Migration from CSV parsing: replace `--attachment a,b` with `--attachment a --at
 | | `pull-requests <id>` | List linked PRs | |
 | | `pull-requests link <id> <pr-url>` | Link a synced PR whose title and branch lack the issue key | Also restores a PR removed with `unlink` |
 | | `pull-requests unlink <id> <pr>` | Remove a linked PR and keep it removed | `<pr>` is the PR URL, its number, or its id |
-| | `comment list/add/update/delete/resolve/unresolve` | Manage comments | `add`: `--content` / `--content-stdin` / `--content-file`, `--parent`, `--attachment`; `update`: `--expected-revision` (required), `--content` / `--content-stdin` / `--content-file`; `list`: `--since`, `--thread`, `--tail`, `--recent`, `--roots-only`, `--summary`, `--compact`, `--full` |
+| | `comment list/add/update/delete/resolve/unresolve` | Manage comments | `add`: `--content` / `--content-stdin` / `--content-file`, `--parent`, `--attachment`, and the todo flags `--create-todo`, `--create-todo-member`, `--no-todo`, `--suppress-todo-member`; `update`: `--expected-revision` (required), `--content` / `--content-stdin` / `--content-file`, and the same four todo flags; `list`: `--since`, `--thread`, `--tail`, `--recent`, `--roots-only`, `--summary`, `--compact`, `--full` |
 | | `timeline <id>` | List activity records and comments in time order | `--action` (repeatable), `--activity-only`, `--since`, `--tail` |
 | | `wakeup events/list/get/create/update/disable/trigger/delete/checkin/runs` | Manage issue wakeups; see [Issue wakeups](/issue-wakeups) | `create` / `update`: `--agent-id`, `--kind` (`event`, `at`, `every`, `cron`), `--event`, `--at` / `--after`, `--every`, `--cron`, `--timezone`, `--until-*` conditions, `--expires-in` / `--expires-at`, `--instruction` / `--instruction-file`; `checkin`: `--note` |
 | | `subscriber list/add/remove <issue-id>` | Manage subscribers | `--user`, `--user-id` (defaults to the current user) |
@@ -579,6 +580,13 @@ Migration from CSV parsing: replace `--attachment a,b` with `--attachment a --at
 | | `unarchive <id>...` | Restore archived notifications | |
 | | `snooze <id>...` | Take each notification's issue out of the inbox until a time | `--until` (RFC 3339, `30m`, `3h`, `1d`, `1w`, `tomorrow`) |
 | | `unsnooze <id>...` | Bring snoozed issues back now | |
+| `todo` | `list` | [List team todos](/todos): assigned to you, created by you, from agents, or all you can see | `--view` (`my`, `assigned_by_me`, `from_agents`, `all`), `--status` (`open`, `done`, `cancelled`, `all`), `--assignee`, `--creator`, `--creator-type`, `--issue`, `--project`, `--module`, `--work-item`, `--cockpit-node`, `--priority`, `--visibility`, `--source-type`, `--q`, `--limit` (1–200), `--full-id`, `--output` |
+| | `get <todo-id>` / `summary` | Show one todo, or the open counts for badges | `--output` |
+| | `create` | Create a todo for a person | `--title` (required), `--assignee` (required for agents), `--notes`, `--due`, `--priority`, `--issue`, `--comment`, `--project`, `--module`, `--work-item`, `--cockpit-node`, `--private`, `--source-type`, `--idempotency-key`, `--output` |
+| | `update <todo-id>` | Change a todo; clear flags cascade the linked ownership | `--title`, `--notes`, `--assignee`, `--due` / `--clear-due`, `--priority`, `--visibility`, `--project` / `--clear-project`, `--module` / `--clear-module`, `--issue` / `--clear-issue`, `--work-item` / `--clear-work-item`, `--cockpit-node` / `--clear-cockpit-node`, `--expected-revision`, `--output` |
+| | `complete` / `reopen <todo-id>` | Mark a todo done, or open it again; humans only | `--output` |
+| | `promote <todo-id>` | Turn a todo into an issue; idempotent, humans only | `--project`, `--module`, `--work-item`, `--assignee`, `--assignee-agent`, `--status`, `--priority`, `--mark-done`, `--output` |
+| | `delete <todo-id>` | Delete a todo | |
 
 ### Runtime
 

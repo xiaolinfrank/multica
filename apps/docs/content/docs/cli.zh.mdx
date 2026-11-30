@@ -413,6 +413,7 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 | `issue` | 创建、更新、分配和搜索任务；管理评论、订阅、标签、属性、唤醒、时间线与执行记录 |
 | `project` | 管理项目、项目资源和项目使用的工作流 |
 | `inbox` | 读取和管理自己的通知：列出、标为已读、归档、稍后提醒 |
+| `todo` | 团队待办：把评审、决策或提醒交给人类成员，并跟踪到完成 |
 | `workflow` | 管理工作流：状态以及每个状态交给谁处理 |
 | `issue-status` | 管理工作区状态目录：状态及其颜色和图标 |
 | `label`、`property` | 管理工作区标签和自定义属性 |
@@ -499,7 +500,7 @@ CLI 配置文件包含可代表你访问 Multica 的令牌。不要提交到仓�
 | | `pull-requests <id>` | 列出关联的 PR | |
 | | `pull-requests link <id> <pr-url>` | 关联一个已同步、但标题和分支里没有任务编号的 PR | 也能恢复用 `unlink` 移除的 PR |
 | | `pull-requests unlink <id> <pr>` | 移除关联的 PR，之后不会再自动关联 | `<pr>` 可以是 PR 链接、编号或 id |
-| | `comment list/add/update/delete/resolve/unresolve` | 管理评论 | `add`：`--content` / `--content-stdin` / `--content-file`、`--parent`、`--attachment`；`update`：`--expected-revision`（必填）、`--content` / `--content-stdin` / `--content-file`；`list`：`--since`、`--thread`、`--tail`、`--recent`、`--roots-only`、`--summary`、`--compact`、`--full` |
+| | `comment list/add/update/delete/resolve/unresolve` | 管理评论 | `add`：`--content` / `--content-stdin` / `--content-file`、`--parent`、`--attachment`，以及待办参数 `--create-todo`、`--create-todo-member`、`--no-todo`、`--suppress-todo-member`；`update`：`--expected-revision`（必填）、`--content` / `--content-stdin` / `--content-file`，以及同样四个待办参数；`list`：`--since`、`--thread`、`--tail`、`--recent`、`--roots-only`、`--summary`、`--compact`、`--full` |
 | | `timeline <id>` | 按时间列出活动记录和评论 | `--action`（可重复）、`--activity-only`、`--since`、`--tail` |
 | | `wakeup events/list/get/create/update/disable/trigger/delete/checkin/runs` | 管理任务唤醒，详见[任务唤醒](/issue-wakeups) | `create` / `update`：`--agent-id`、`--kind`（`event`、`at`、`every`、`cron`）、`--event`、`--at` / `--after`、`--every`、`--cron`、`--timezone`、`--until-*` 条件、`--expires-in` / `--expires-at`、`--instruction` / `--instruction-file`；`checkin`：`--note` |
 | | `subscriber list/add/remove <issue-id>` | 管理订阅者 | `--user`、`--user-id`（缺省为当前用户） |
@@ -562,6 +563,13 @@ CLI 配置文件包含可代表你访问 Multica 的令牌。不要提交到仓�
 | | `unarchive <id>...` | 恢复已归档的通知 | |
 | | `snooze <id>...` | 让通知所在任务暂时离开收件箱，直到指定时间 | `--until`（RFC 3339、`30m`、`3h`、`1d`、`1w`、`tomorrow`） |
 | | `unsnooze <id>...` | 让稍后提醒的任务立即回到收件箱 | |
+| `todo` | `list` | [列出团队待办](/todos)：指派给自己的、自己为别人创建的、来自智能体的，以及全部可见的 | `--view`（`my`、`assigned_by_me`、`from_agents`、`all`）、`--status`（`open`、`done`、`cancelled`、`all`）、`--assignee`、`--creator`、`--creator-type`、`--issue`、`--project`、`--module`、`--work-item`、`--cockpit-node`、`--priority`、`--visibility`、`--source-type`、`--q`、`--limit`（1–200）、`--full-id`、`--output` |
+| | `get <todo-id>` / `summary` | 查看单条待办，或用于徽标的未完成数量 | `--output` |
+| | `create` | 为某个人创建待办 | `--title`（必填）、`--assignee`（智能体必填）、`--notes`、`--due`、`--priority`、`--issue`、`--comment`、`--project`、`--module`、`--work-item`、`--cockpit-node`、`--private`、`--source-type`、`--idempotency-key`、`--output` |
+| | `update <todo-id>` | 修改待办；清除参数会按规则连带处理关联归属 | `--title`、`--notes`、`--assignee`、`--due` / `--clear-due`、`--priority`、`--visibility`、`--project` / `--clear-project`、`--module` / `--clear-module`、`--issue` / `--clear-issue`、`--work-item` / `--clear-work-item`、`--cockpit-node` / `--clear-cockpit-node`、`--expected-revision`、`--output` |
+| | `complete` / `reopen <todo-id>` | 标记完成或重新打开；仅限人类成员 | `--output` |
+| | `promote <todo-id>` | 把待办转为任务；幂等，仅限人类成员 | `--project`、`--module`、`--work-item`、`--assignee`、`--assignee-agent`、`--status`、`--priority`、`--mark-done`、`--output` |
+| | `delete <todo-id>` | 删除待办 | |
 
 ### Runtime
 
