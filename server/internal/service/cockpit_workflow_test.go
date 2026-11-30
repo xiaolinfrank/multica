@@ -263,13 +263,10 @@ func TestCockpitWorkflowConcurrentInitAndRelease(t *testing.T) {
 	}
 	previewIssue := issue
 	previewIssue.Status = "todo"
-	if _, ok := f.issues.WillEnqueueRun(ctx, IssueTriggerInput{Issue: previewIssue, PrevStatus: "backlog", StatusChanged: true}, IssueTriggerProbe{}); ok {
-		t.Fatal("preview promises a held workflow run")
-	}
-	for _, origin := range []RunOrigin{OriginDerived, OriginNamed} {
-		if _, e := f.svc.TaskSvc.EnqueueTaskForMention(ctx, issue, parseTestUUID(t, agent), pgtype.UUID{}, origin); !errors.Is(e, ErrCockpitWorkflowExecutionBlocked) {
-			t.Fatalf("held origin %v = %v", origin, e)
-		}
+	// The simplified meeting workflow no longer gates an adopted minutes issue on
+	// meeting end or materials-readiness confirmation.
+	if _, ok := f.issues.WillEnqueueRun(ctx, IssueTriggerInput{Issue: previewIssue, PrevStatus: "backlog", StatusChanged: true}, IssueTriggerProbe{}); !ok {
+		t.Fatal("adopted minutes issue must be runnable before readiness confirmation")
 	}
 	f.ready(t)
 	cmd := f.command(t)
@@ -391,11 +388,13 @@ func TestCockpitWorkflowDatabaseGateBlocksBypass(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// Readiness no longer gates a minutes issue: a direct insert is allowed.
 	issueID := f.work(t).MinutesIssueID
-	_, e = f.Pool.Exec(ctx, "INSERT INTO agent_task_queue(id,agent_id,runtime_id,issue_id,status,priority) VALUES($1,$2,$3,$4,'queued',1)", dbid.NewV7(), a.ID, a.RuntimeID, issueID)
-	if e == nil {
-		t.Fatal("direct task insert bypassed gate")
+	minutesTask := dbid.NewV7()
+	if _, e = f.Pool.Exec(ctx, "INSERT INTO agent_task_queue(id,agent_id,runtime_id,issue_id,status,priority) VALUES($1,$2,$3,$4,'queued',1)", minutesTask, a.ID, a.RuntimeID, issueID); e != nil {
+		t.Fatalf("minutes issue direct insert should not be gated by readiness: %v", e)
 	}
+	f.Exec(t, "DELETE FROM agent_task_queue WHERE id=$1", minutesTask)
 	f.ready(t)
 	if e := f.issues.ReleaseCockpitMeetingMinutes(ctx, f.command(t)); e != nil {
 		t.Fatal(e)
@@ -407,6 +406,11 @@ func TestCockpitWorkflowDatabaseGateBlocksBypass(t *testing.T) {
 	if e := GuardCockpitIssueExecution(ctx, f.q, reviewID); !errors.Is(e, ErrCockpitWorkflowExecutionBlocked) {
 		t.Fatalf("review guard = %v", e)
 	}
+	// The database trigger still refuses a review issue even when the insert
+	// bypasses the service guard.
+	if _, e := f.Pool.Exec(ctx, "INSERT INTO agent_task_queue(id,agent_id,runtime_id,issue_id,status,priority) VALUES($1,$2,$3,$4,'queued',1)", dbid.NewV7(), a.ID, a.RuntimeID, reviewID); e == nil {
+		t.Fatal("direct task insert on a review issue bypassed the gate")
+	}
 	// The transition trigger covers claim/start of an externally staged task too.
 	task := f.Task(t, agent, testutil.Cols{"issue_id": reviewID, "status": "cancelled", "runtime_id": a.RuntimeID})
 	if _, err := f.svc.TaskSvc.StartTask(ctx, parseTestUUID(t, task)); !errors.Is(err, ErrCockpitWorkflowExecutionBlocked) {
@@ -416,6 +420,90 @@ func TestCockpitWorkflowDatabaseGateBlocksBypass(t *testing.T) {
 		if _, e := f.Pool.Exec(ctx, "UPDATE agent_task_queue SET status=$1 WHERE id=$2", status, task); e == nil {
 			t.Fatal(fmt.Sprintf("review task entered %s", status))
 		}
+	}
+}
+
+func TestCockpitWorkflowMinutesIssueRunnableWithoutReadinessOrRelease(t *testing.T) {
+	f := newCockpitWorkflowFixture(t)
+	ctx := context.Background()
+	// The meeting is scheduled and has neither ended nor confirmed materials;
+	// the simplified workflow must not gate the minutes issue on either fact.
+	f.Exec(t, "UPDATE cockpit_meeting SET occurrence_state='scheduled', ended_at=NULL, minutes_materials_ready=false WHERE id=$1", f.meeting)
+	ownerAgent := f.privateAgentOwnedBy(t, f.UserID, "runnable")
+	mentionAgentA := f.privateAgentOwnedBy(t, f.UserID, "mention-a")
+	mentionAgentB := f.privateAgentOwnedBy(t, f.UserID, "mention-b")
+	issueID := parseTestUUID(t, f.Issue(t, "Existing minutes", testutil.Cols{"status": "backlog", "assignee_type": "agent", "assignee_id": ownerAgent}))
+	if err := f.issues.EnableCockpitMeetingWorkPackage(ctx, CockpitWorkPackageInit{WorkspaceID: f.ws, MeetingID: f.meeting, ActorID: f.owner, ReviewerID: f.owner, ExistingIssueID: issueID}, IssueCreateOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	// Adoption alone makes the minutes issue runnable; no release ceremony.
+	if err := GuardCockpitIssueExecution(ctx, f.q, issueID); err != nil {
+		t.Fatalf("adopted minutes issue is blocked from execution: %v", err)
+	}
+	basis, err := f.issues.ListIssueOperationBasis(ctx, IssueOperationBasisQuery{WorkspaceID: f.ws, ActorID: f.owner, Human: true, IssueIDs: []pgtype.UUID{issueID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if basis.Items[0].Execution.State != "allowed" {
+		t.Fatalf("minutes issue execution = %+v", basis.Items[0].Execution)
+	}
+	// History protection is unchanged: the minutes binding still blocks deletion.
+	if basis.Items[0].Delete.State != "blocked" || len(basis.Items[0].Delete.ReasonCodes) != 1 || basis.Items[0].Delete.ReasonCodes[0] != "retained_meeting_history" {
+		t.Fatalf("minutes issue delete protection = %+v", basis.Items[0].Delete)
+	}
+	issue, err := f.q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: issueID, WorkspaceID: f.ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	todo := issue
+	todo.Status = "todo"
+	if _, ok := f.issues.WillEnqueueRun(ctx, IssueTriggerInput{Issue: todo, PrevStatus: "backlog", StatusChanged: true}, IssueTriggerProbe{}); !ok {
+		t.Fatal("minutes issue backlog -> todo must enqueue a run")
+	}
+	// Mentions on two distinct agents both insert without the execution gate.
+	if _, err := f.svc.TaskSvc.EnqueueTaskForMention(ctx, issue, parseTestUUID(t, mentionAgentA), pgtype.UUID{}, OriginDerived); err != nil {
+		t.Fatalf("derived mention = %v", err)
+	}
+	if _, err := f.svc.TaskSvc.EnqueueTaskForMention(ctx, issue, parseTestUUID(t, mentionAgentB), pgtype.UUID{}, OriginNamed); err != nil {
+		t.Fatalf("named mention = %v", err)
+	}
+	if _, err := f.q.UpdateIssueStatus(ctx, db.UpdateIssueStatusParams{ID: issueID, WorkspaceID: f.ws, Status: "todo"}); err != nil {
+		t.Fatal(err)
+	}
+	// Rerun reproduces the BIO-1338 POST /rerun 409.
+	if _, err := f.svc.TaskSvc.RerunIssue(ctx, issueID, pgtype.UUID{}, pgtype.UUID{}, f.owner, false, nil); err != nil {
+		t.Fatalf("minutes issue rerun = %v", err)
+	}
+	// A submitted version still creates a human review issue that stays gated.
+	if err := f.issues.SubmitCockpitMeetingMinutes(ctx, CockpitMinutesSubmission{CockpitWorkPackageCommand: f.command(t), SubmissionKey: dbid.NewV7(), Content: "Fixed review text", ActorType: "member", AuthorID: f.owner}, IssueCreateOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	reviewIssue := f.versions(t)[0].ReviewIssueID
+	if err := GuardCockpitIssueExecution(ctx, f.q, reviewIssue); !errors.Is(err, ErrCockpitWorkflowExecutionBlocked) {
+		t.Fatalf("review guard = %v", err)
+	}
+	reviewBasis, err := f.issues.ListIssueOperationBasis(ctx, IssueOperationBasisQuery{WorkspaceID: f.ws, ActorID: f.owner, Human: true, IssueIDs: []pgtype.UUID{reviewIssue}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reviewBasis.Items[0].Execution.State != "blocked" || len(reviewBasis.Items[0].Execution.ReasonCodes) != 1 || reviewBasis.Items[0].Execution.ReasonCodes[0] != "meeting_execution_gate" {
+		t.Fatalf("review execution = %+v", reviewBasis.Items[0].Execution)
+	}
+	reviewIssueRow, err := f.q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: reviewIssue, WorkspaceID: f.ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.TaskSvc.EnqueueTaskForMention(ctx, reviewIssueRow, parseTestUUID(t, mentionAgentA), pgtype.UUID{}, OriginNamed); !errors.Is(err, ErrCockpitWorkflowExecutionBlocked) {
+		t.Fatalf("review mention = %v", err)
+	}
+	a, err := f.q.GetAgent(ctx, parseTestUUID(t, mentionAgentA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.Pool.Exec(ctx, "INSERT INTO agent_task_queue(id,agent_id,runtime_id,issue_id,status,priority) VALUES($1,$2,$3,$4,'queued',1)", dbid.NewV7(), a.ID, a.RuntimeID, reviewIssue)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.ConstraintName != "cockpit_workflow_execution_gate" {
+		t.Fatalf("review database gate = %v", err)
 	}
 }
 
@@ -479,14 +567,18 @@ func TestCockpitWorkflowConcurrentSubmissionIsOneVersionAndReview(t *testing.T) 
 	}
 }
 
-func TestCockpitWorkflowWakeupCannotDispatchHeldIssue(t *testing.T) {
+func TestCockpitWorkflowWakeupCannotDispatchReviewIssue(t *testing.T) {
 	f := newCockpitWorkflowFixture(t)
 	ctx := context.Background()
 	agent := f.privateAgentOwnedBy(t, f.UserID, "held-wakeup")
 	f.init(t, agent)
-	issue := f.work(t).MinutesIssueID
+	// A minutes issue is runnable; only its human review issue stays gated.
+	if err := f.issues.SubmitCockpitMeetingMinutes(ctx, CockpitMinutesSubmission{CockpitWorkPackageCommand: f.command(t), SubmissionKey: dbid.NewV7(), Content: "Review gate", ActorType: "member", AuthorID: f.owner}, IssueCreateOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	reviewIssue := f.versions(t)[0].ReviewIssueID
 	wakes := &IssueWakeupService{Tasks: f.svc.TaskSvc}
-	w, err := wakes.Create(ctx, issue, f.owner, pgtype.UUID{}, WakeupInput{AgentID: agent, Kind: "every", Mode: "continuous", IntervalSeconds: 60, Instruction: "Check material readiness"})
+	w, err := wakes.Create(ctx, reviewIssue, f.owner, pgtype.UUID{}, WakeupInput{AgentID: agent, Kind: "every", Mode: "continuous", IntervalSeconds: 60, Instruction: "Check formal review"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,10 +586,10 @@ func TestCockpitWorkflowWakeupCannotDispatchHeldIssue(t *testing.T) {
 	f.Cleanup(t, "DELETE FROM issue_wakeup WHERE id=$1", w.ID)
 	f.Exec(t, "UPDATE issue_wakeup SET next_fire_at=now()-interval '1 minute' WHERE id=$1", w.ID)
 	if err := wakes.dispatch(ctx, w); !errors.Is(err, ErrCockpitWorkflowExecutionBlocked) {
-		t.Fatalf("held wakeup dispatch = %v", err)
+		t.Fatalf("review wakeup dispatch = %v", err)
 	}
 	var n int
-	if err := f.Pool.QueryRow(ctx, "SELECT count(*) FROM agent_task_queue WHERE issue_id=$1", issue).Scan(&n); err != nil || n != 0 {
+	if err := f.Pool.QueryRow(ctx, "SELECT count(*) FROM agent_task_queue WHERE issue_id=$1", reviewIssue).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("wakeup created task %d: %v", n, err)
 	}
 }
@@ -537,7 +629,7 @@ func TestCockpitWorkflowArchiveBindingMatchesIssueScope(t *testing.T) {
 	}
 }
 
-func TestCockpitWorkflowConcurrentAdoptionAndEnqueueCannotBothWin(t *testing.T) {
+func TestCockpitWorkflowConcurrentAdoptionAndEnqueue(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		t.Run(fmt.Sprintf("attempt_%d", i), func(t *testing.T) {
 			f := newCockpitWorkflowFixture(t)
@@ -575,15 +667,14 @@ func TestCockpitWorkflowConcurrentAdoptionAndEnqueueCannotBothWin(t *testing.T) 
 				t.Fatal(err)
 			}
 			switch {
-			case packages == 1 && tasks == 0:
-				if adoptErr != nil || queueErr == nil {
+			case packages == 1 && tasks == 1:
+				// Adoption committed first; the adopted minutes issue is now
+				// runnable, so the enqueue also succeeds.
+				if adoptErr != nil || queueErr != nil {
 					t.Fatalf("adoption winner: adopt=%v queue=%v", adoptErr, queueErr)
 				}
-				var pgErr *pgconn.PgError
-				if !errors.Is(queueErr, ErrCockpitWorkflowExecutionBlocked) && (!errors.As(queueErr, &pgErr) || pgErr.ConstraintName != "cockpit_workflow_execution_gate") {
-					t.Fatalf("queue failed for unrelated reason: %v", queueErr)
-				}
 			case packages == 0 && tasks == 1:
+				// Enqueue won; adoption saw the active run and refused.
 				if queueErr != nil || !errors.Is(adoptErr, ErrCockpitWorkflowConflict) {
 					t.Fatalf("enqueue winner: adopt=%v queue=%v", adoptErr, queueErr)
 				}
