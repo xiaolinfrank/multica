@@ -14,6 +14,9 @@ const desktopAPI = {
   openExternal: (url: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke("shell:open-external", url),
   getShellInfo: (): Promise<ShellInfo> => ipcRenderer.invoke("shell:get-info"),
+  /** Starts a native download for an attachment URL the server minted. */
+  downloadURL: (url: string): Promise<void> =>
+    ipcRenderer.invoke("shell:download-url", url),
 };
 
 contextBridge.exposeInMainWorld("desktopAPI", desktopAPI);

@@ -1,4 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu } from "electron";
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  Menu,
+  screen,
+  session,
+} from "electron";
 import path from "node:path";
 import type {
   OpenLocalPathResult,
@@ -11,9 +20,23 @@ import {
   parseBayclawOpenUrl,
 } from "../shared/url-protocol";
 import { coerceShellConfig, loadShellConfig, saveShellConfig } from "./config";
+import { installContextMenu } from "./context-menu";
+import { downloadUrlSafely, installDownloadHandler } from "./downloads";
+import { buildApplicationMenuTemplate } from "./menu";
 import { openNasPathSafely } from "./nas-path";
+import { installSessionPermissionHandlers } from "./permissions";
 import { fetchCollabSpaceHost } from "./server-config";
 import { writeSetupPageFile } from "./setup-page";
+import {
+  MIN_WINDOW_HEIGHT,
+  MIN_WINDOW_WIDTH,
+  loadWindowState,
+  resolveWindowOptions,
+  saveWindowStateSync,
+  snapshotWindowState,
+  trackWindowState,
+  windowStateFilePath,
+} from "./window-state";
 import {
   decideNavigation,
   isTrustedWebOrigin,
@@ -28,6 +51,7 @@ let collabSpaceHostCache = "";
 let collabSpaceHostPromise: Promise<string> | null = null;
 let mainWindow: BrowserWindow | null = null;
 let setupWindow: BrowserWindow | null = null;
+let windowStateFile = "";
 let ipcRegistered = false;
 const pendingProtocolPaths: string[] = [];
 
@@ -119,19 +143,143 @@ function attachNavigationGuards(win: BrowserWindow): void {
   });
 }
 
-function reportLoadFailure(error: unknown, url: string): void {
-  dialog.showErrorBox(
-    `${APP_NAME} could not load the server`,
-    `The window could not load ${url}.\n\n${error instanceof Error ? error.message : String(error)}\n\nOpen Server Settings from the ${APP_NAME} menu to check the address.`,
+/**
+ * macOS trackpad swipes and Windows/Linux mouse back/forward buttons map onto
+ * Chromium's own navigation history, matching what a browser would do.
+ */
+function attachNavigationGestures(win: BrowserWindow): void {
+  win.on("swipe", (_event, direction) => {
+    const history = win.webContents.navigationHistory;
+    // macOS trackpad swipe: swiping right pulls the previous page back in;
+    // swiping left advances forward (matches apps/desktop navigation-gestures).
+    if (direction === "right" && history.canGoBack()) history.goBack();
+    else if (direction === "left" && history.canGoForward()) history.goForward();
+  });
+
+  win.on("app-command", (_event, command) => {
+    const history = win.webContents.navigationHistory;
+    if (command === "browser-backward" && history.canGoBack()) history.goBack();
+    else if (command === "browser-forward" && history.canGoForward()) history.goForward();
+  });
+}
+
+/**
+ * Session permissions, download naming, native right-click menus, and
+ * navigation gestures are shared by every window that shows server content.
+ */
+function configureContentWindow(win: BrowserWindow): void {
+  const contents = win.webContents;
+  installSessionPermissionHandlers(contents.session, () => currentConfig?.serverUrl ?? null);
+  installDownloadHandler(contents.session, () => app.getPath("downloads"));
+  installContextMenu(win, {
+    getServerUrl: () => currentConfig?.serverUrl ?? null,
+    openNewWindow: (url) => {
+      createChildWindow(url);
+    },
+    isInspectEnabled: (webContents) =>
+      !app.isPackaged || webContents.isDevToolsOpened(),
+  });
+  attachNavigationGestures(win);
+}
+
+/**
+ * An actionable failure dialog. Exactly one dialog is shown per failed load:
+ * `did-fail-load` and the `loadURL` rejection both funnel here, and the first
+ * caller wins while `showingLoadError` is set.
+ */
+function showLoadFailure(
+  win: BrowserWindow,
+  config: ShellConfig,
+  targetUrl: string,
+  detail: string,
+  onSettled: () => void,
+): void {
+  if (win.isDestroyed()) {
+    onSettled();
+    return;
+  }
+  if (!win.isVisible()) win.show();
+
+  const retryUrl = isTrustedWebOrigin(targetUrl, config.serverUrl)
+    ? targetUrl
+    : config.serverUrl;
+
+  void dialog
+    .showMessageBox(win, {
+      type: "error",
+      title: `${APP_NAME} could not load the server`,
+      message: "The server did not respond.",
+      detail: `${targetUrl}\n\n${detail}\n\nCheck the address in Server Settings, or retry once the server is reachable.`,
+      buttons: ["Retry", "Server Settings…", "Close"],
+      defaultId: 0,
+      cancelId: 2,
+    })
+    .then(
+      (result) => {
+        onSettled();
+        if (win.isDestroyed()) return;
+        if (result.response === 0) {
+          void win.loadURL(retryUrl).catch(() => undefined);
+        } else if (result.response === 1) {
+          void showSetupWindow();
+        } else {
+          win.close();
+        }
+      },
+      () => onSettled(),
+    );
+}
+
+/**
+ * Loads the server into a window and recovers from a failed load with one
+ * dialog. Chromium reports most failures through `did-fail-load`; the rejected
+ * `loadURL` promise is only a fallback, because it also rejects for aborted
+ * redirects that must stay silent.
+ */
+function loadServerIntoWindow(win: BrowserWindow, config: ShellConfig): void {
+  let showingLoadError = false;
+  let handledByDidFailLoad = false;
+
+  win.webContents.on(
+    "did-fail-load",
+    (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      if (!isMainFrame) return;
+      // ERR_ABORTED routinely fires on redirects and rapid navigation.
+      if (errorCode === -3) return;
+      if (win.isDestroyed() || showingLoadError) return;
+      handledByDidFailLoad = true;
+      showingLoadError = true;
+      showLoadFailure(win, config, validatedURL, errorDescription, () => {
+        showingLoadError = false;
+      });
+    },
   );
+
+  void win.loadURL(config.serverUrl).catch((error: unknown) => {
+    if (win.isDestroyed() || handledByDidFailLoad || showingLoadError) return;
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes("ERR_ABORTED")) return;
+    showingLoadError = true;
+    showLoadFailure(win, config, config.serverUrl, message, () => {
+      showingLoadError = false;
+    });
+  });
 }
 
 function createMainWindow(config: ShellConfig): BrowserWindow {
+  const saved = windowStateFile ? loadWindowState(windowStateFile) : {};
+  const displays = screen.getAllDisplays().map((display) => display.workArea);
+  const primaryWorkArea = screen.getPrimaryDisplay().workArea;
+  const resolved = resolveWindowOptions(saved, displays, primaryWorkArea);
+
   const win = new BrowserWindow({
-    width: 1280,
-    height: 860,
-    minWidth: 720,
-    minHeight: 520,
+    width: resolved.width,
+    height: resolved.height,
+    ...(resolved.x !== undefined && resolved.y !== undefined
+      ? { x: resolved.x, y: resolved.y }
+      : {}),
+    minWidth: MIN_WINDOW_WIDTH,
+    minHeight: MIN_WINDOW_HEIGHT,
     show: false,
     title: APP_NAME,
     backgroundColor: "#0b0f14",
@@ -140,16 +288,20 @@ function createMainWindow(config: ShellConfig): BrowserWindow {
 
   mainWindow = win;
   win.once("ready-to-show", () => {
-    if (!win.isDestroyed()) win.show();
+    if (win.isDestroyed()) return;
+    if (resolved.isMaximized) win.maximize();
+    if (resolved.isFullScreen) win.setFullScreen(true);
+    win.show();
   });
   win.on("closed", () => {
     if (mainWindow === win) mainWindow = null;
   });
 
+  if (windowStateFile) trackWindowState(win, windowStateFile);
+
   attachNavigationGuards(win);
-  void win.loadURL(config.serverUrl).catch((error) => {
-    if (!win.isDestroyed()) reportLoadFailure(error, config.serverUrl);
-  });
+  configureContentWindow(win);
+  loadServerIntoWindow(win, config);
   return win;
 }
 
@@ -162,6 +314,7 @@ function createChildWindow(url: string): BrowserWindow {
     webPreferences: secureWebPreferences("index.js"),
   });
   attachNavigationGuards(win);
+  configureContentWindow(win);
   void win.loadURL(url).catch(() => undefined);
   return win;
 }
@@ -268,6 +421,23 @@ function flushPendingProtocolPaths(): void {
   for (const targetPath of pending) void openProtocolPath(targetPath);
 }
 
+/**
+ * Persists the outgoing window's geometry before tearing it down, so switching
+ * servers in Server Settings does not reset the window position.
+ */
+function destroyMainWindowPreservingState(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = null;
+    return;
+  }
+  if (windowStateFile) {
+    const state = snapshotWindowState(mainWindow);
+    if (state) saveWindowStateSync(windowStateFile, state);
+  }
+  mainWindow.destroy();
+  mainWindow = null;
+}
+
 function applyConfig(config: ShellConfig): void {
   currentConfig = config;
   collabSpaceHostCache = "";
@@ -275,8 +445,7 @@ function applyConfig(config: ShellConfig): void {
 
   if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
   setupWindow = null;
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
-  mainWindow = null;
+  destroyMainWindowPreservingState();
 
   createMainWindow(config);
   void ensureCollabSpaceHost();
@@ -311,6 +480,19 @@ function registerIpcHandlers(): void {
       return { ok: await openExternalSafely(rawUrl) };
     },
   );
+
+  ipcMain.handle("shell:download-url", (event, rawUrl: unknown): void => {
+    const config = currentConfig;
+    if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
+      throw new Error("Untrusted origin");
+    }
+    const sourceWindow = BrowserWindow.fromWebContents(event.sender);
+    if (!sourceWindow || sourceWindow.isDestroyed()) {
+      throw new Error("Window unavailable");
+    }
+    const started = downloadUrlSafely(sourceWindow.webContents, rawUrl, config.serverUrl);
+    if (!started) throw new Error("Invalid download URL");
+  });
 
   ipcMain.handle("shell:get-info", (event): ShellInfo => {
     const config = currentConfig;
@@ -373,31 +555,63 @@ function registerIpcHandlers(): void {
   );
 }
 
+/**
+ * The window menu actions target whatever content window has focus (the main
+ * one or a same-origin child), never the local settings window.
+ */
+function activeContentWindow(): BrowserWindow | null {
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && !focused.isDestroyed() && focused !== setupWindow) return focused;
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
+  return null;
+}
+
+function navigateHistory(direction: "back" | "forward"): void {
+  const history = activeContentWindow()?.webContents.navigationHistory;
+  if (!history) return;
+  if (direction === "back") {
+    if (history.canGoBack()) history.goBack();
+    return;
+  }
+  if (history.canGoForward()) history.goForward();
+}
+
+async function copyCurrentUrl(): Promise<void> {
+  const win = activeContentWindow();
+  const config = currentConfig;
+  if (!win || !config) return;
+  const url = win.webContents.getURL();
+  if (!isTrustedWebOrigin(url, config.serverUrl)) return;
+  await clipboard.writeText(url).catch(() => undefined);
+}
+
+async function openCurrentPageInBrowser(): Promise<void> {
+  const win = activeContentWindow();
+  const config = currentConfig;
+  if (!win || !config) return;
+  const url = win.webContents.getURL();
+  if (!isTrustedWebOrigin(url, config.serverUrl)) return;
+  await openExternalSafely(url);
+}
+
 function buildApplicationMenu(): void {
-  const isMac = process.platform === "darwin";
-  const template: Electron.MenuItemConstructorOptions[] = [
-    ...(isMac ? [{ role: "appMenu" as const }] : []),
-    {
-      label: APP_NAME,
-      submenu: [
-        {
-          label: "Server Settings…",
-          click: () => {
-            void showSetupWindow();
-          },
-        },
-        { type: "separator" },
-        { role: "reload" },
-        { role: "forceReload" },
-        { role: "toggleDevTools" },
-        ...(isMac
-          ? []
-          : [{ type: "separator" as const }, { role: "quit" as const }]),
-      ],
+  const template = buildApplicationMenuTemplate({
+    platform: process.platform,
+    appName: APP_NAME,
+    actions: {
+      openServerSettings: () => {
+        void showSetupWindow();
+      },
+      goBack: () => navigateHistory("back"),
+      goForward: () => navigateHistory("forward"),
+      copyCurrentUrl: () => {
+        void copyCurrentUrl();
+      },
+      openCurrentPageInBrowser: () => {
+        void openCurrentPageInBrowser();
+      },
     },
-    { role: "editMenu" },
-    { role: "windowMenu" },
-  ];
+  });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
@@ -413,6 +627,15 @@ function registerProtocolClient(): void {
 
 async function start(): Promise<void> {
   registerIpcHandlers();
+  // Lock down the default session before any window (including first-run setup) opens.
+  installSessionPermissionHandlers(
+    session.defaultSession,
+    () => currentConfig?.serverUrl ?? null,
+  );
+  installDownloadHandler(session.defaultSession, () => app.getPath("downloads"));
+  if (!windowStateFile) {
+    windowStateFile = windowStateFilePath(app.getPath("userData"));
+  }
   buildApplicationMenu();
 
   const loaded = await loadShellConfig({

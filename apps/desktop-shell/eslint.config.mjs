@@ -1,29 +1,37 @@
 import base from "@multica/eslint-config/base";
 
+// Security invariants enforced per module. Each rule below is scoped to the
+// files that must not call the guarded API, so the one canonical wrapper for
+// each capability stays the only exemption: `window-security.ts` owns
+// `shell.openExternal`, `downloads.ts` owns `webContents.downloadURL`.
+const denyShellOpenExternal = {
+  selector:
+    "CallExpression[callee.object.name='shell'][callee.property.name='openExternal']",
+  message:
+    "Do not call shell.openExternal directly. Use openExternalSafely from './window-security' so the http/https allowlist stays enforced.",
+};
+
+const denyDownloadUrl = {
+  selector:
+    "CallExpression[callee.property.name='downloadURL']",
+  message:
+    "Do not call webContents.downloadURL directly. Use downloadUrlSafely from './downloads' so the URL allowlist stays enforced.",
+};
+
 export default [
   ...base,
   { ignores: ["dist/", "release/"] },
-  // Security: the renderer decides which URLs reach the OS shell. Every one
-  // must go through openExternalSafely in src/main/window-security.ts so the
-  // http/https allowlist cannot silently regress.
   {
     files: ["src/main/**/*.ts"],
-    rules: {
-      "no-restricted-syntax": [
-        "error",
-        {
-          selector:
-            "CallExpression[callee.object.name='shell'][callee.property.name='openExternal']",
-          message:
-            "Do not call shell.openExternal directly. Use openExternalSafely from './window-security' so the http/https allowlist stays enforced.",
-        },
-      ],
-    },
+    rules: { "no-restricted-syntax": ["error", denyShellOpenExternal, denyDownloadUrl] },
   },
+  // The canonical wrappers, one exemption each.
   {
     files: ["src/main/window-security.ts"],
-    rules: {
-      "no-restricted-syntax": "off",
-    },
+    rules: { "no-restricted-syntax": ["error", denyDownloadUrl] },
+  },
+  {
+    files: ["src/main/downloads.ts"],
+    rules: { "no-restricted-syntax": ["error", denyShellOpenExternal] },
   },
 ];

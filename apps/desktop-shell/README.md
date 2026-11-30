@@ -24,6 +24,11 @@ apps/desktop-shell/
   src/main/config.ts           CLI/env > user config > bundled defaults
   src/main/server-config.ts    Reads collab_space_host from /api/config
   src/main/window-security.ts  Navigation, origin, certificate, and URL guards
+  src/main/permissions.ts      Scoped session permission allowlist
+  src/main/window-state.ts     Window bounds persistence across launches
+  src/main/downloads.ts        Attachment download URL guard + save naming
+  src/main/context-menu.ts     Native right-click menu for unhandled clicks
+  src/main/menu.ts             Application menu template
   src/main/nas-path.ts         macOS mount/stat and Windows UNC handling
   src/main/setup-page.ts       Self-contained first-run settings screen
   src/main/index.ts            Lifecycle, protocol registration, IPC, menus
@@ -33,8 +38,13 @@ apps/desktop-shell/
 
 - The main window loads `serverUrl` with `contextIsolation: true`,
   `nodeIntegration: false`, `sandbox: true`, and `webSecurity: true`.
-- The remote page receives exactly three IPC calls, and the main process
-  re-checks the caller's origin against `serverUrl` on every one.
+- The remote page receives exactly four IPC calls — `shell:open-local-path`,
+  `shell:open-external`, `shell:download-url`, and `shell:get-info` — and the
+  main process re-checks the caller's origin against `serverUrl` on every one.
+  The local settings window gets two more (`shell:setup-get`,
+  `shell:setup-save`) that every other window is refused.
+- The window remembers its size, position, and maximized/full-screen state in
+  `window-state.json` and restores them on the attached displays at launch.
 - The settings page is a local `file://` document with a strict CSP. Only that
   window gets the settings preload; a served page can never rewrite the server
   URL or turn on certificate trust.
@@ -153,6 +163,18 @@ Rules:
   `.exe`, `.lnk`, `.ps1`, and similar are revealed in the file manager instead.
 - **Same-origin IPC.** Every IPC handler checks the sender frame's origin
   against `serverUrl` first. A foreign frame gets `untrusted_origin`.
+- **Scoped session permissions.** Only `notifications`, `clipboard-read`,
+  `clipboard-sanitized-write`, and `fullscreen` are granted, and only to the
+  configured origin (including any embedding frame). Camera, microphone,
+  location, USB, serial, file system, and display capture are always denied.
+- **Guarded downloads.** `shell:download-url` accepts root-relative proxy
+  capabilities resolved against the configured server, and absolute `http(s)`
+  URLs; `file:`, `smb:`, `javascript:`, `data:`, `bayclaw-open:`, and
+  protocol-relative URLs are rejected. `webContents.downloadURL` is called only
+  through that wrapper, and save dialogs default inside the Downloads folder.
+- **Native context menus.** Only right-clicks the page did not handle reach the
+  native menu. Link and page actions are limited to `http(s)` URLs; the page
+  copy/open actions appear only for the configured origin.
 - **Navigation guard.** Same-origin navigation stays in the window; other
   `http:`/`https:` URLs go to the default browser; `file:`, `smb:`,
   `javascript:`, `data:`, and `bayclaw-open:` are blocked.
