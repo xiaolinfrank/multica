@@ -6372,10 +6372,10 @@ func (h *Handler) BatchDeleteIssues(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": 0, "results": results, "dry_run": true})
 		return
 	}
-	for _, issue := range issues {
-		h.TaskService.CancelTasksForIssue(r.Context(), issue.ID)
-		_ = h.AutopilotService.FailAutopilotRunsByIssue(r.Context(), issue.ID)
-	}
+	// Task cancellation and autopilot settlement run inside the deletion
+	// transaction (deleteIssuesAndCollectAttachmentURLs), so a rejected batch
+	// that preserves workflow history rolls them back instead of committing
+	// them against a surviving issue.
 	deleteResult, err := h.deleteIssuesAndCollectAttachmentURLs(r.Context(), issues, excludedIDs, expectedRevisions)
 	if err != nil {
 		issueIDs := make([]pgtype.UUID, 0, len(issues))
