@@ -9,6 +9,7 @@ import {
   isValidCollabHost,
   loadShellConfig,
   saveShellConfig,
+  validateShellConfigPayload,
 } from "./config";
 
 let workDir: string;
@@ -304,5 +305,60 @@ describe("isValidCollabHost", () => {
     expect(isValidCollabHost("nas..example.internal")).toBe(false);
     expect(isValidCollabHost(`${"a".repeat(64)}.example.internal`)).toBe(false);
     expect(isValidCollabHost("nas example.internal")).toBe(false);
+  });
+});
+
+describe("validateShellConfigPayload", () => {
+  it("normalizes valid payloads including optional NAS host override", () => {
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com/",
+        allowSelfSignedCert: true,
+        collabSpaceHostOverride: " 192.0.2.10 ",
+        extraIgnored: "nope",
+      }),
+    ).toEqual({
+      ok: true,
+      config: {
+        serverUrl: "https://bayclaw.example.com",
+        allowSelfSignedCert: true,
+        collabSpaceHostOverride: "192.0.2.10",
+      },
+    });
+  });
+
+  it("rejects invalid server URLs", () => {
+    const result = validateShellConfigPayload({ serverUrl: "http://remote.example.com" });
+    expect(result.ok).toBe(false);
+  });
+
+  it("explicitly rejects malformed non-empty collabSpaceHostOverride", () => {
+    const badHost = validateShellConfigPayload({
+      serverUrl: "https://bayclaw.example.com",
+      collabSpaceHostOverride: "nas host with spaces",
+    });
+    expect(badHost.ok).toBe(false);
+
+    const badType = validateShellConfigPayload({
+      serverUrl: "https://bayclaw.example.com",
+      collabSpaceHostOverride: 123,
+    });
+    expect(badType.ok).toBe(false);
+  });
+
+  it("allows empty or omitted collabSpaceHostOverride", () => {
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        allowSelfSignedCert: false,
+        collabSpaceHostOverride: "   ",
+      }),
+    ).toEqual({
+      ok: true,
+      config: {
+        serverUrl: "https://bayclaw.example.com",
+        allowSelfSignedCert: false,
+      },
+    });
   });
 });

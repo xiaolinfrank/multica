@@ -112,6 +112,53 @@ export function coerceShellConfig(value: unknown): ShellConfig | null {
   return config;
 }
 
+export type ValidateShellConfigResult =
+  | { ok: true; config: ShellConfig }
+  | { ok: false; error: string };
+
+/**
+ * Strictly validates a user- or IT-authored config payload. Unlike
+ * `coerceShellConfig`, a malformed non-empty `collabSpaceHostOverride` is
+ * reported as an explicit error instead of silently dropped.
+ */
+export function validateShellConfigPayload(
+  payload: unknown,
+): ValidateShellConfigResult {
+  const rawPayload =
+    payload && typeof payload === "object" && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : null;
+  const candidate = coerceShellConfig(payload);
+  if (!candidate) {
+    return {
+      ok: false,
+      error:
+        "Enter an https:// server URL. http:// is allowed only for localhost.",
+    };
+  }
+  if (
+    rawPayload?.collabSpaceHostOverride !== undefined &&
+    rawPayload.collabSpaceHostOverride !== null &&
+    typeof rawPayload.collabSpaceHostOverride !== "string"
+  ) {
+    return {
+      ok: false,
+      error: "Invalid NAS host override: expected a hostname or IP literal.",
+    };
+  }
+  if (
+    typeof rawPayload?.collabSpaceHostOverride === "string" &&
+    rawPayload.collabSpaceHostOverride.trim() !== "" &&
+    !candidate.collabSpaceHostOverride
+  ) {
+    return {
+      ok: false,
+      error: "Invalid NAS host override: expected a hostname or IP literal.",
+    };
+  }
+  return { ok: true, config: candidate };
+}
+
 async function readConfigFile(
   path: string,
   io: ShellConfigIo,

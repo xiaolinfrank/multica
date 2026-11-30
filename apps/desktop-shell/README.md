@@ -102,9 +102,15 @@ It is written atomically with `0600` permissions.
 
 To ship an organization default, copy
 [`shell-defaults.example.json`](./shell-defaults.example.json) to
-`shell-defaults.json`, fill in the real server and NAS host, and place it in the
-packaged app's resources directory (`BayClaw.app/Contents/Resources/` on macOS,
-`resources/` next to `BayClaw.exe` on Windows). The file is only read; the user's
+`shell-defaults.json` (gitignored), fill in the real server and optional NAS
+host, and run the package script — or pass any external file with
+`BAYCLAW_DEFAULTS_FILE=/path/to/shell-defaults.json` (or `-- --defaults=/path/to/file.json`).
+
+`scripts/package.mjs` and the `electron-builder` `afterPack` hook
+(`scripts/bundle-defaults.cjs`) strictly validate the JSON and bundle the
+normalized `shell-defaults.json` directly into the packaged resources directory
+(`BayClaw.app/Contents/Resources/` on macOS, `resources/` next to `BayClaw.exe`
+on Windows) before signing and archiving. The file is read-only; the user's
 saved config always wins. Never commit a real internal URL or host.
 
 The NAS host is normally discovered from `${serverUrl}/api/config`
@@ -114,14 +120,17 @@ different address or block the discovery request.
 ## Packaging
 
 ```bash
-pnpm --filter @bayclaw/desktop-shell build
 pnpm --filter @bayclaw/desktop-shell package:mac
 pnpm --filter @bayclaw/desktop-shell package:win
+
+# Enterprise preconfigured build (file validated and bundled into Resources/)
+BAYCLAW_DEFAULTS_FILE=/path/to/shell-defaults.json pnpm --filter @bayclaw/desktop-shell package:mac
 ```
 
-Artifacts land in `release/`. `notarize: false` in `electron-builder.yml` keeps
-local builds unsigned; release pipelines can override it through the usual
-electron-builder environment variables.
+Artifacts land in `release/` (`bayclaw-shell-<version>-mac-<arch>.{dmg,zip}`,
+`bayclaw-shell-<version>-win-<arch>-{setup,portable}.exe`). `notarize: false`
+in `electron-builder.yml` keeps local builds unsigned; release pipelines can
+override it through the usual electron-builder environment variables.
 
 ## `bayclaw-open://` protocol
 

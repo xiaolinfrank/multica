@@ -22,6 +22,8 @@ apps/web/*.bak
 # config files (entitlements, icons) — not build output.
 !apps/desktop/build/
 !apps/desktop/build/**
+!apps/desktop-shell/build/
+!apps/desktop-shell/build/**
 
 # env
 .env*

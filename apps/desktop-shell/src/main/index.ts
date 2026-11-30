@@ -19,7 +19,11 @@ import {
   extractProtocolUrlFromArgv,
   parseBayclawOpenUrl,
 } from "../shared/url-protocol";
-import { coerceShellConfig, loadShellConfig, saveShellConfig } from "./config";
+import {
+  loadShellConfig,
+  saveShellConfig,
+  validateShellConfigPayload,
+} from "./config";
 import { installContextMenu } from "./context-menu";
 import { downloadUrlSafely, installDownloadHandler } from "./downloads";
 import { buildApplicationMenuTemplate } from "./menu";
@@ -519,30 +523,12 @@ function registerIpcHandlers(): void {
       if (!setupWindow || event.sender !== setupWindow.webContents) {
         return { ok: false, error: "This window may not change the configuration." };
       }
-      const rawPayload =
-        payload && typeof payload === "object" && !Array.isArray(payload)
-          ? (payload as Record<string, unknown>)
-          : null;
-      const candidate = coerceShellConfig(payload);
-      if (!candidate) {
-        return {
-          ok: false,
-          error:
-            "Enter an https:// server URL. http:// is allowed only for localhost.",
-        };
-      }
-      if (
-        typeof rawPayload?.collabSpaceHostOverride === "string" &&
-        rawPayload.collabSpaceHostOverride.trim() !== "" &&
-        !candidate.collabSpaceHostOverride
-      ) {
-        return {
-          ok: false,
-          error: "Invalid NAS host override: expected a hostname or IP literal.",
-        };
+      const validated = validateShellConfigPayload(payload);
+      if (!validated.ok) {
+        return { ok: false, error: validated.error };
       }
       try {
-        const saved = await saveShellConfig(configPath(), candidate);
+        const saved = await saveShellConfig(configPath(), validated.config);
         applyConfig(saved);
         return { ok: true };
       } catch (error) {

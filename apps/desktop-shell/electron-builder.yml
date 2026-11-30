@@ -2,11 +2,22 @@ appId: ai.bayclaw.shell
 productName: BayClaw
 
 directories:
+  buildResources: build
   output: release
 
 files:
   - dist/**/*
   - package.json
+
+extraResources:
+  - from: ../../LICENSE
+    to: LICENSE
+  - from: ../../NOTICE
+    to: NOTICE
+
+# Optionally validates and bundles shell-defaults.json (or BAYCLAW_DEFAULTS_FILE)
+# into the packaged app's Resources/ directory before signing and archiving.
+afterPack: ./scripts/bundle-defaults.cjs
 
 protocols:
   - name: BayClaw Open
@@ -14,18 +25,38 @@ protocols:
       - bayclaw-open
 
 mac:
+  icon: build/icon.icns
   target:
     - dmg
     - zip
   minimumSystemVersion: "13.0.0"
   category: public.app-category.productivity
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    NSAppleEventsUsageDescription: BayClaw uses Apple Events to mount shared NAS folders in Finder when you open a NAS path.
+  artifactName: bayclaw-shell-${version}-mac-${arch}.${ext}
   notarize: false
 
+dmg:
+  artifactName: bayclaw-shell-${version}-mac-${arch}.${ext}
+
 win:
+  icon: build/icon.ico
   target:
-    - nsis
-    - portable
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
 
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  artifactName: bayclaw-shell-${version}-win-${arch}-setup.${ext}
+
+portable:
+  artifactName: bayclaw-shell-${version}-win-${arch}-portable.${ext}
+
+npmRebuild: false

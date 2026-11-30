@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Lightweight remote-loading Electron desktop shell for BayClaw with native macOS/Windows NAS folder opening.",
+  "author": "BayClaw",
   "license": "SEE LICENSE IN ../../LICENSE",
   "main": "./dist/main/index.js",
   "scripts": {
@@ -12,9 +13,9 @@
     "dev": "pnpm run build && electron .",
     "lint": "eslint .",
     "test": "vitest run",
-    "package": "pnpm run build && electron-builder --config electron-builder.yml --publish never",
-    "package:mac": "pnpm run build && electron-builder --mac --config electron-builder.yml --publish never",
-    "package:win": "pnpm run build && electron-builder --win --config electron-builder.yml --publish never"
+    "package": "pnpm run build && node scripts/package.mjs",
+    "package:mac": "pnpm run build && node scripts/package.mjs --mac",
+    "package:win": "pnpm run build && node scripts/package.mjs --win"
   },
   "devDependencies": {
     "@multica/eslint-config": "workspace:*",
