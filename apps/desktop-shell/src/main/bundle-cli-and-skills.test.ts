@@ -329,14 +329,16 @@ describe("bundleCliAndSkills", () => {
 
     expect(manifest.schemaVersion).toBe(1);
     expect(manifest.appVersion).toBe("0.3.0");
-    expect(manifest.cli).toMatchObject({
+    expect(manifest.cli).toEqual({
       relativePath: "cli/multica",
       version: "v9.9.9-test",
       commit: "deadbee",
       platform: "linux",
       arch: "x64",
     });
-    expect(manifest.cli?.sha256).toBe(bundler.computeFileSha256(cliSource));
+    expect(
+      bundler.computeFileSha256(path.join(resourcesDir, "cli", "multica")),
+    ).toBe(bundler.computeFileSha256(cliSource));
     expect(manifest.skills).toEqual([
       {
         name: "multica-cli",

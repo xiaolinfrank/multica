@@ -867,4 +867,106 @@ describe("bundle manifest handling and the orchestrator", () => {
     ) as AgentSeedState;
     expect(state).toMatchObject({ pathConfiguredOnce: true, lastSeededCliSha256: "abc" });
   });
+
+  it("seeds a bundled CLI signed after afterPack (no manifest sha256) and records its live digest", () => {
+    const resourcesDir = makeTempDir();
+    const skillDir = path.join(resourcesDir, "skills", "multica-cli");
+    makeSkillTree(skillDir);
+    const cliSource = writeFile(resourcesDir, "cli/multica", "signed-mach-o-bytes");
+    const liveSha = computeFileSha256(cliSource);
+    fs.writeFileSync(
+      path.join(resourcesDir, "bundle-manifest.json"),
+      `${JSON.stringify(
+        {
+          schemaVersion: 1,
+          appVersion: "0.3.0",
+          cli: {
+            relativePath: "cli/multica",
+            version: "v0.3.0-signed",
+            commit: "abc1234",
+            platform: "darwin",
+            arch: "arm64",
+          },
+          skills: [
+            {
+              name: "multica-cli",
+              relativePath: "skills/multica-cli",
+              sha256: computeDirectorySha256(skillDir),
+              fileCount: 3,
+            },
+          ],
+        },
+        null,
+        2,
+      )}\n`,
+    );
+
+    const home = makeTempDir();
+    const userDataDir = makeTempDir();
+    const first = seedBundledCliAndSkills({
+      resourcesDir,
+      userDataDir,
+      platform: "darwin",
+      homeDir: home,
+      env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" },
+      applicationsDir: path.join(home, "Applications"),
+      ensurePath: false,
+    });
+    expect(first.available).toBe(true);
+    expect(first.cli?.status).toBe("installed");
+    expect(first.cli?.sha256).toBe(liveSha);
+
+    const persisted = JSON.parse(
+      fs.readFileSync(path.join(userDataDir, SEED_STATE_FILENAME), "utf8"),
+    ) as AgentSeedState;
+    expect(persisted.lastSeededCliSha256).toBe(liveSha);
+
+    // Simulating a newer signed binary in the next app update upgrades cleanly.
+    fs.writeFileSync(cliSource, "signed-mach-o-bytes-v2");
+    const v2Sha = computeFileSha256(cliSource);
+    const second = seedBundledCliAndSkills({
+      resourcesDir,
+      userDataDir,
+      platform: "darwin",
+      homeDir: home,
+      env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" },
+      applicationsDir: path.join(home, "Applications"),
+      ensurePath: false,
+    });
+    expect(second.cli?.status).toBe("updated");
+    expect(second.cli?.sha256).toBe(v2Sha);
+  });
+
+  it("includes CLI, PATH, and skill error details in formatSeedSummary", () => {
+    const summary = formatSeedSummary({
+      available: true,
+      appVersion: "0.3.0",
+      cli: {
+        status: "error",
+        targetPath: "/home/u/.local/bin/multica",
+        version: "v0.3.0",
+        error: "Permission denied",
+      },
+      path: { status: "error", error: "Profile read-only" },
+      skills: [
+        {
+          target: { ...targetAt("/home/u/.cursor/skills"), label: "Cursor" },
+          result: { status: "error", targetPath: "/c", error: "EACCES" },
+        },
+      ],
+      counts: {
+        installed: 0,
+        updated: 0,
+        upToDate: 0,
+        skippedSymlink: 0,
+        skippedUserManaged: 0,
+        skippedUserModified: 0,
+        errors: 1,
+      },
+    });
+    expect(summary.message).toMatch(/finished with errors/);
+    expect(summary.detail).toContain("failed (Permission denied)");
+    expect(summary.detail).toContain("PATH: failed (Profile read-only)");
+    expect(summary.detail).toContain("Failed: Cursor (EACCES).");
+  });
 });

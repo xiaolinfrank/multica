@@ -176,7 +176,9 @@ Guardrails — the seeder is non-destructive by design:
   user chooses `Overwrite Custom…`.
 - A BayClaw-managed skill the user edited is skipped (`skipped_user_modified`);
   an untouched managed skill upgrades automatically on the next app update.
-- A bundled CLI whose SHA-256 does not match the manifest is never installed.
+- A bundled CLI binary is hashed on disk at runtime (after macOS `codesign` /
+  Windows `signtool` runs post-`afterPack`) and must be a non-empty regular file;
+  an optional manifest `sha256` is enforced when supplied.
 - Config roots are not created for Agents that are not installed, except
   `~/.agents/skills`.
 

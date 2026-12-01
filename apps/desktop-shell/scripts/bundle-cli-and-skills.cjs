@@ -316,11 +316,14 @@ async function bundleCliAndSkills(context, options = {}) {
       }
     }
 
+    // Do not pin a pre-signing SHA-256 for the CLI executable: electron-builder
+    // runs macOS codesign / Windows signtool after `afterPack` and signs the
+    // binary in place, which changes its digest while sealing the app bundle.
+    // The runtime seeder computes the digest of the signed binary on disk.
     cliManifest = {
       relativePath: `cli/${binName}`,
       version,
       commit,
-      sha256: computeFileSha256(destCliPath),
       platform,
       arch: archName,
     };

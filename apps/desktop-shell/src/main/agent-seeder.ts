@@ -20,7 +20,8 @@ export interface BundledCliManifest {
   relativePath: string;
   version: string;
   commit: string;
-  sha256: string;
+  /** Optional post-sign digest; omitted by `afterPack` because code signing mutates binaries afterward. */
+  sha256?: string;
   platform: string;
   arch: string;
 }
@@ -799,7 +800,8 @@ function renameOverExisting(
 
 export interface SeedCliBinaryOptions {
   sourcePath: string;
-  bundledSha256: string;
+  /** Optional expected digest; when omitted, the live signed bundled binary is hashed directly. */
+  bundledSha256?: string;
   state: AgentSeedState;
   forceReplace?: boolean;
   platform?: NodeJS.Platform;
@@ -822,11 +824,21 @@ export function seedCliBinary(options: SeedCliBinaryOptions): SeedCliResult {
       : {}),
   });
 
-  if (!fs.existsSync(options.sourcePath)) {
+  let sourceStat: ReturnType<typeof fs.lstatSync>;
+  try {
+    sourceStat = fs.lstatSync(options.sourcePath);
+  } catch {
     return {
       status: "error",
       targetPath: destination,
       error: "Bundled CLI is missing",
+    };
+  }
+  if (!sourceStat.isFile() || sourceStat.size === 0) {
+    return {
+      status: "error",
+      targetPath: destination,
+      error: "Bundled CLI is invalid or empty",
     };
   }
 
@@ -836,7 +848,7 @@ export function seedCliBinary(options: SeedCliBinaryOptions): SeedCliResult {
   } catch (error) {
     return { status: "error", targetPath: destination, error: errorMessage(error) };
   }
-  if (bundledSha256 !== options.bundledSha256) {
+  if (options.bundledSha256 && bundledSha256 !== options.bundledSha256) {
     return {
       status: "error",
       targetPath: destination,
@@ -1270,7 +1282,7 @@ export function readBundleManifest(
     const raw = candidate.cli as Partial<BundledCliManifest>;
     if (
       typeof raw.relativePath !== "string" ||
-      typeof raw.sha256 !== "string" ||
+      (raw.sha256 !== undefined && typeof raw.sha256 !== "string") ||
       !resolveInside(resourcesDir, raw.relativePath)
     ) {
       return {
@@ -1282,7 +1294,7 @@ export function readBundleManifest(
       relativePath: raw.relativePath,
       version: typeof raw.version === "string" ? raw.version : "unknown",
       commit: typeof raw.commit === "string" ? raw.commit : "unknown",
-      sha256: raw.sha256,
+      ...(typeof raw.sha256 === "string" && raw.sha256 ? { sha256: raw.sha256 } : {}),
       platform: typeof raw.platform === "string" ? raw.platform : "",
       arch: typeof raw.arch === "string" ? raw.arch : "",
     };
@@ -1432,7 +1444,7 @@ export function seedBundledCliAndSkills(
     }
     cli = seedCliBinary({
       sourcePath: cliSource,
-      bundledSha256: manifest.cli.sha256,
+      ...(manifest.cli.sha256 ? { bundledSha256: manifest.cli.sha256 } : {}),
       state,
       forceReplace: options.forceReplaceCli ?? false,
       platform,
@@ -1448,7 +1460,7 @@ export function seedBundledCliAndSkills(
         cli.status === "updated" ||
         cli.status === "up_to_date")
     ) {
-      state.lastSeededCliSha256 = manifest.cli.sha256;
+      state.lastSeededCliSha256 = cli.sha256;
     }
   }
 
@@ -1611,7 +1623,13 @@ export function formatSeedSummary(report: SeedRunReport): SeedSummary {
   const lines: string[] = [];
   if (report.cli) {
     const version = report.cli.version ? ` ${report.cli.version}` : "";
-    lines.push(`CLI: multica${version} — ${cliStatusLabel(report.cli.status)}`);
+    const cliErr =
+      report.cli.status === "error" && report.cli.error
+        ? ` (${report.cli.error})`
+        : "";
+    lines.push(
+      `CLI: multica${version} — ${cliStatusLabel(report.cli.status)}${cliErr}`,
+    );
     if (report.cli.targetPath) {
       lines.push(`Location: ${report.cli.targetPath}`);
     }
@@ -1623,7 +1641,11 @@ export function formatSeedSummary(report: SeedRunReport): SeedSummary {
     const shadow = report.path.shadowedBy
       ? ` (shadowed by ${report.path.shadowedBy})`
       : "";
-    lines.push(`PATH: ${pathStatusLabel(report.path.status)}${shadow}`);
+    const pathErr =
+      report.path.status === "error" && report.path.error
+        ? ` (${report.path.error})`
+        : "";
+    lines.push(`PATH: ${pathStatusLabel(report.path.status)}${pathErr}${shadow}`);
   }
 
   const { counts } = report;
@@ -1653,6 +1675,16 @@ export function formatSeedSummary(report: SeedRunReport): SeedSummary {
   const symlinkAgents = group("skipped_symlink");
   if (symlinkAgents.length > 0) {
     lines.push(`Symlink-managed (not touched): ${symlinkAgents.join(", ")}.`);
+  }
+  const failedAgents = report.skills
+    .filter((entry) => entry.result.status === "error")
+    .map((entry) =>
+      entry.result.error
+        ? `${entry.target.label} (${entry.result.error})`
+        : entry.target.label,
+    );
+  if (failedAgents.length > 0) {
+    lines.push(`Failed: ${failedAgents.join(", ")}.`);
   }
 
   let message: string;
