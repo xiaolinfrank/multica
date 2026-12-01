@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 
-// BayClaw is server-centric: agents run on shared cloud runtimes, so there
-// is no desktop app or CLI to download. Old links land on login instead.
+// Redirect `/download` (and any in-app links pointing to `/download`) to the
+// deployment's self-hosted BayClaw desktop shell download page served by Caddy.
 export default function DownloadPage() {
-  redirect("/login");
+  redirect("/downloads/shell/");
 }

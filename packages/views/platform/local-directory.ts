@@ -32,6 +32,7 @@ export type ValidateLocalDirectoryResult = {
 };
 
 interface DesktopLocalDirectoryAPI {
+  shellKind?: string;
   pickDirectory?: (defaultPath?: string) => Promise<PickDirectoryResult>;
   validateLocalDirectory?: (
     path: string,
@@ -45,12 +46,22 @@ function readDesktopAPI(): DesktopLocalDirectoryAPI | undefined {
   return api;
 }
 
-/** True when the renderer is running inside the Electron desktop shell, as
+/** True when the renderer is running inside the full Electron desktop app, as
  *  evidenced by the preload-exposed pickDirectory bridge. Avoids hard-coding
  *  navigator/process checks — those vary across electron-vite + jsdom tests. */
 export function isDesktopShell(): boolean {
   const api = readDesktopAPI();
   return typeof api?.pickDirectory === "function";
+}
+
+/** True when running inside either the full Electron desktop app or the thin
+ *  remote-loading desktop shell (`shellKind === "thin"`). Use this to suppress
+ *  browser-only "Download desktop app" affordances without claiming full
+ *  desktop preload capabilities. */
+export function isAnyDesktopApp(): boolean {
+  const api = readDesktopAPI();
+  if (!api) return false;
+  return typeof api.pickDirectory === "function" || api.shellKind === "thin";
 }
 
 export async function pickDirectory(

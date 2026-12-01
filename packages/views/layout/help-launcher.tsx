@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   BookOpen,
   CircleHelp,
+  Download,
   History,
   Megaphone,
   MessageCircle,
@@ -23,13 +24,14 @@ import { useModalStore } from "@multica/core/modals";
 import { useConfigStore } from "@multica/core/config";
 import { useT } from "../i18n";
 import { docsLocalePrefix } from "../common/docs-locale";
+import { isAnyDesktopApp } from "../platform/local-directory";
 import { RAIL_ICON_BUTTON_CLASS } from "./rail-styles";
-import { CHANGELOG_URL, DOCS_URL } from "./help-links";
+import { CHANGELOG_URL, DOCS_URL, DOWNLOAD_URL } from "./help-links";
 import { useWhatsNewMenuPanel, WhatsNewMenuPanel } from "../whats-new/whats-new-menu-panel";
 
 // DOCS_URL / CHANGELOG_URL are explicitly labelled as upstream technical
-// references. This fork does not distribute a desktop installer, so the
-// "download the desktop app" entry upstream ships here stays out of the menu.
+// references. DOWNLOAD_URL points to the deployment's own `/downloads/shell/`
+// page for the BayClaw desktop shell and is hidden inside any desktop app.
 
 export function HelpLauncher() {
   const { t, i18n } = useT("layout");
@@ -94,6 +96,21 @@ export function HelpLauncher() {
             {t(($) => $.help.changelog)}
             <ArrowUpRight className="size-3 translate-y-px text-faint-foreground" />
           </DropdownMenuItem>
+          {!isAnyDesktopApp() && (
+            <DropdownMenuItem
+              render={
+                <a
+                  href={DOWNLOAD_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                />
+              }
+            >
+              <Download className="h-3.5 w-3.5" />
+              {t(($) => $.help.download_desktop)}
+              <ArrowUpRight className="size-3 translate-y-px text-faint-foreground" />
+            </DropdownMenuItem>
+          )}
           {/*
             Discord help entry intentionally removed. Do NOT re-add it (and do not
             restore the ./discord import or the help.discord i18n key) when merging

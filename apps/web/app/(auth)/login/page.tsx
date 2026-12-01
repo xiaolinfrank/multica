@@ -29,6 +29,8 @@ import { Loader2 } from "@multica/ui/icons";
 import { CliCallbackError } from "@/features/auth/cli-callback-error";
 import { setLoggedInCookie } from "@/features/auth/auth-cookie";
 import { LoginPage, validateCliCallback } from "@multica/views/auth";
+import { DOWNLOAD_URL } from "@multica/views/layout";
+import { isAnyDesktopApp } from "@multica/views/platform";
 import { useT } from "@multica/views/i18n";
 
 /**
@@ -82,7 +84,12 @@ function LoginPageContent() {
 
   const [desktopToken, setDesktopToken] = useState<string | null>(null);
   const [desktopError, setDesktopError] = useState("");
+  const [showDesktopDownload, setShowDesktopDownload] = useState(false);
   const hasOnboarded = useHasOnboarded();
+
+  useEffect(() => {
+    setShowDesktopDownload(!isAnyDesktopApp());
+  }, []);
 
   // Latched once auth has been observed settled as logged-out on this page.
   // Any `user` that appears afterwards came from the login form in this
@@ -248,6 +255,21 @@ function LoginPageContent() {
           : undefined
       }
       onTokenObtained={setLoggedInCookie}
+      extra={
+        showDesktopDownload ? (
+          <p className="text-caption text-muted-foreground">
+            {t(($) => $.web.prefer_desktop)}{" "}
+            <a
+              href={DOWNLOAD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-foreground underline underline-offset-4 hover:text-foreground/80"
+            >
+              {t(($) => $.web.download)}
+            </a>
+          </p>
+        ) : undefined
+      }
     />
   );
 }

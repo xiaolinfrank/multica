@@ -7,8 +7,6 @@ import enLayout from "../locales/en/layout.json";
 import { HelpLauncher } from "./help-launcher";
 
 // The What's new entry is covered with the real menu in whats-new-menu-panel.test.tsx.
-// This fork's Help menu has no "download desktop app" entry, so the desktop-shell
-// probe upstream mocks here is not exercised by HelpLauncher.
 vi.mock("../whats-new/whats-new-menu-panel", () => ({
   useWhatsNewMenuPanel: () => ({ available: false }),
   WhatsNewMenuPanel: () => null,
@@ -92,6 +90,7 @@ beforeEach(() => {
 
 afterEach(() => {
   configStore.getState().setServerVersion("");
+  delete (window as unknown as { desktopAPI?: unknown }).desktopAPI;
   qc.clear();
 });
 
@@ -107,10 +106,22 @@ describe("HelpLauncher", () => {
     expect(screen.getByText("Server version 1.2.3")).toBeInTheDocument();
   });
 
-  it("does not offer an upstream desktop installer as a BayClaw download", () => {
+  it("links to the self-hosted BayClaw desktop download page in browsers, never upstream", () => {
     render(<HelpLauncher />);
-    expect(screen.queryByRole("link", { name: /desktop/i })).not.toBeInTheDocument();
+    const link = screen.getByRole("link", { name: /Desktop app/i });
+    expect(link).toHaveAttribute("href", "/downloads/shell/");
     expect(document.querySelector('a[href="https://multica.ai/download"]')).toBeNull();
+  });
+
+  it("hides the desktop download link inside the thin desktop shell and full desktop app", () => {
+    (window as unknown as { desktopAPI?: unknown }).desktopAPI = { shellKind: "thin" };
+    const { unmount } = render(<HelpLauncher />);
+    expect(screen.queryByRole("link", { name: /Desktop app/i })).not.toBeInTheDocument();
+    unmount();
+
+    (window as unknown as { desktopAPI?: unknown }).desktopAPI = { pickDirectory: vi.fn() };
+    render(<HelpLauncher />);
+    expect(screen.queryByRole("link", { name: /Desktop app/i })).not.toBeInTheDocument();
   });
 
   it.each([

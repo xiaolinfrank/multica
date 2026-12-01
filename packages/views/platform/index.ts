@@ -17,6 +17,7 @@ export {
   type ViewerFileManager,
 } from "./open-local-path";
 export {
+  isAnyDesktopApp,
   isDesktopShell,
   pickDirectory,
   validateLocalDirectory,

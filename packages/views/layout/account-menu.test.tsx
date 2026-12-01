@@ -60,6 +60,34 @@ beforeEach(() => {
 
 afterEach(() => {
   theme.setTheme.mockReset();
+  delete (window as unknown as { desktopAPI?: unknown }).desktopAPI;
+});
+
+describe("AccountMenu desktop download link", () => {
+  it("links to the self-hosted BayClaw desktop shell download page in browsers", () => {
+    renderWithI18n(<AccountMenu />);
+    fireEvent.click(screen.getByRole("button", { name: "Account" }));
+
+    const item = screen.getByRole("menuitem", { name: "Desktop app" });
+    expect(item).toHaveAttribute("href", "/downloads/shell/");
+    expect(item).not.toHaveAttribute("href", "https://multica.ai/download");
+  });
+
+  it("hides the desktop download link inside the thin desktop shell", () => {
+    (window as unknown as { desktopAPI?: unknown }).desktopAPI = { shellKind: "thin" };
+    renderWithI18n(<AccountMenu />);
+    fireEvent.click(screen.getByRole("button", { name: "Account" }));
+
+    expect(screen.queryByRole("menuitem", { name: "Desktop app" })).not.toBeInTheDocument();
+  });
+
+  it("hides the desktop download link inside the full Electron desktop app", () => {
+    (window as unknown as { desktopAPI?: unknown }).desktopAPI = { pickDirectory: vi.fn() };
+    renderWithI18n(<AccountMenu />);
+    fireEvent.click(screen.getByRole("button", { name: "Account" }));
+
+    expect(screen.queryByRole("menuitem", { name: "Desktop app" })).not.toBeInTheDocument();
+  });
 });
 
 describe("AccountMenu theme submenu", () => {
