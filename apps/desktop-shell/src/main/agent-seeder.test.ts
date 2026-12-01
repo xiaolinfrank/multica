@@ -1,0 +1,870 @@
+// @vitest-environment node
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  PATH_BLOCK_MARKER,
+  SEED_STATE_FILENAME,
+  computeDirectorySha256,
+  computeFileSha256,
+  detectAgentSkillTargets,
+  ensureCliOnPath,
+  formatSeedSummary,
+  inspectCliPath,
+  readBundleManifest,
+  resolveCliInstallPath,
+  saveSeedState,
+  seedBundledCliAndSkills,
+  seedCliBinary,
+  seedSkillToTarget,
+  type AgentSeedState,
+  type AgentSkillTarget,
+  type SeedRunReport,
+} from "./agent-seeder";
+
+const tempDirs: string[] = [];
+function makeTempDir(prefix = "bayclaw-agent-seeder-"): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function writeFile(root: string, relativePath: string, content: string): string {
+  const target = path.join(root, ...relativePath.split("/"));
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, content);
+  return target;
+}
+
+function makeSkillTree(root: string, body = "# Skill\n"): void {
+  writeFile(root, "SKILL.md", body);
+  writeFile(root, "agents/openai.yaml", "name: multica-cli\n");
+  writeFile(root, "references/one.md", "# One\n");
+}
+
+function targetAt(skillsRootDir: string, id = "test", label = "Test"): AgentSkillTarget {
+  return {
+    id,
+    label,
+    skillsRootDir,
+    targetSkillDir: path.join(skillsRootDir, "multica-cli"),
+  };
+}
+
+const ALL_AGENT_IDS = [
+  "agents-standard",
+  "claude-code",
+  "codex",
+  "antigravity",
+  "gemini-cli",
+  "workbuddy",
+  "qwenwork-cn",
+  "qwenwork",
+  "qwen-code",
+  "grok-build",
+  "openclaw",
+  "hermes",
+  "kimi-code",
+  "kimi-cli",
+  "pi",
+  "kilo-code",
+  "cursor",
+  "opencode",
+  "windsurf",
+  "codebuddy",
+  "trae",
+  "trae-cn",
+  "roo-code",
+  "cline",
+  "kiro",
+  "qoder",
+  "github-copilot",
+];
+
+describe("detectAgentSkillTargets", () => {
+  it("detects every requested Agent when its config exists", () => {
+    const home = makeTempDir();
+    for (const dir of [
+      ".claude",
+      ".codex",
+      ".gemini/config",
+      ".workbuddy",
+      ".qwenworkcn",
+      ".qwenwork",
+      ".qwen",
+      ".grok",
+      ".openclaw",
+      ".hermes",
+      ".kimi-code",
+      ".kilocode",
+      ".cursor",
+      ".config/opencode",
+      ".codeium/windsurf",
+      ".codebuddy",
+      ".trae",
+      ".trae-cn",
+      ".roo",
+      ".cline",
+      ".kiro",
+      ".qoder",
+      ".copilot",
+      ".pi/agent",
+      ".kimi/skills",
+    ]) {
+      fs.mkdirSync(path.join(home, ...dir.split("/")), { recursive: true });
+    }
+    writeFile(home, ".gemini/settings.json", "{}");
+
+    const targets = detectAgentSkillTargets({
+      homeDir: home,
+      platform: "darwin",
+      env: {},
+      applicationsDir: path.join(home, "Applications"),
+    });
+
+    expect(targets.map((target) => target.id)).toEqual(ALL_AGENT_IDS);
+    const byId = new Map(targets.map((target) => [target.id, target]));
+    expect(byId.get("agents-standard")?.targetSkillDir).toBe(
+      path.join(home, ".agents", "skills", "multica-cli"),
+    );
+    expect(byId.get("claude-code")?.skillsRootDir).toBe(
+      path.join(home, ".claude", "skills"),
+    );
+    expect(byId.get("pi")?.skillsRootDir).toBe(
+      path.join(home, ".pi", "agent", "skills"),
+    );
+    expect(byId.get("opencode")?.skillsRootDir).toBe(
+      path.join(home, ".config", "opencode", "skills"),
+    );
+    expect(byId.get("qwenwork-cn")?.skillsRootDir).toBe(
+      path.join(home, ".qwenworkcn", "skills"),
+    );
+  });
+
+  it("returns only the universal standard for an empty home", () => {
+    const home = makeTempDir();
+    const targets = detectAgentSkillTargets({
+      homeDir: home,
+      platform: "darwin",
+      env: {},
+      applicationsDir: path.join(home, "Applications"),
+    });
+    expect(targets.map((target) => target.id)).toEqual(["agents-standard"]);
+    expect(targets[0]?.alwaysSeed).toBe(true);
+    expect(fs.existsSync(path.join(home, ".agents"))).toBe(false);
+  });
+
+  it("detects macOS application bundles and Windows app data", () => {
+    const macHome = makeTempDir();
+    const apps = path.join(macHome, "Applications");
+    fs.mkdirSync(path.join(apps, "WorkBuddy.app"), { recursive: true });
+    fs.mkdirSync(path.join(apps, "千问办公.app"), { recursive: true });
+    fs.mkdirSync(path.join(apps, "Grok Bot.app"), { recursive: true });
+
+    const macTargets = detectAgentSkillTargets({
+      homeDir: macHome,
+      platform: "darwin",
+      env: {},
+      applicationsDir: apps,
+    }).map((target) => target.id);
+    expect(macTargets).toEqual(
+      expect.arrayContaining(["workbuddy", "qwenwork-cn", "grok-build"]),
+    );
+
+    const winHome = makeTempDir();
+    const appData = path.join(winHome, "AppData", "Roaming");
+    fs.mkdirSync(path.join(appData, "WorkBuddy"), { recursive: true });
+    fs.mkdirSync(path.join(appData, "QwenWork"), { recursive: true });
+    const winTargets = detectAgentSkillTargets({
+      homeDir: winHome,
+      platform: "win32",
+      env: {},
+      appDataDir: appData,
+    }).map((target) => target.id);
+    expect(winTargets).toEqual(
+      expect.arrayContaining(["workbuddy", "qwenwork-cn"]),
+    );
+  });
+
+  it("skips Kimi CLI after migration to Kimi Code", () => {
+    const home = makeTempDir();
+    fs.mkdirSync(path.join(home, ".kimi"), { recursive: true });
+    writeFile(home, ".kimi/.migrated-to-kimi-code", "");
+
+    const ids = detectAgentSkillTargets({
+      homeDir: home,
+      platform: "darwin",
+      env: {},
+      applicationsDir: path.join(home, "Applications"),
+    }).map((target) => target.id);
+    expect(ids).not.toContain("kimi-cli");
+  });
+
+  it("honors absolute env overrides and ignores relative values", () => {
+    const home = makeTempDir();
+    const overrides = {
+      CLAUDE_CONFIG_DIR: path.join(home, "alt-claude"),
+      CODEX_HOME: path.join(home, "alt-codex"),
+      OPENCLAW_STATE_DIR: path.join(home, "alt-openclaw"),
+      HERMES_HOME: path.join(home, "alt-hermes"),
+      KIMI_CODE_HOME: path.join(home, "alt-kimi"),
+      PI_CODING_AGENT_DIR: path.join(home, "alt-pi"),
+      OPENCODE_CONFIG_DIR: path.join(home, "alt-opencode"),
+    };
+    for (const dir of Object.values(overrides)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    const targets = detectAgentSkillTargets({
+      homeDir: home,
+      platform: "darwin",
+      env: overrides,
+      applicationsDir: path.join(home, "Applications"),
+    });
+    const byId = new Map(targets.map((target) => [target.id, target]));
+    expect(byId.get("claude-code")?.skillsRootDir).toBe(
+      path.join(overrides.CLAUDE_CONFIG_DIR, "skills"),
+    );
+    expect(byId.get("codex")?.skillsRootDir).toBe(
+      path.join(overrides.CODEX_HOME, "skills"),
+    );
+    expect(byId.get("openclaw")?.skillsRootDir).toBe(
+      path.join(overrides.OPENCLAW_STATE_DIR, "skills"),
+    );
+    expect(byId.get("hermes")?.skillsRootDir).toBe(
+      path.join(overrides.HERMES_HOME, "skills"),
+    );
+    expect(byId.get("kimi-code")?.skillsRootDir).toBe(
+      path.join(overrides.KIMI_CODE_HOME, "skills"),
+    );
+    expect(byId.get("pi")?.skillsRootDir).toBe(
+      path.join(overrides.PI_CODING_AGENT_DIR, "skills"),
+    );
+    expect(byId.get("opencode")?.skillsRootDir).toBe(
+      path.join(overrides.OPENCODE_CONFIG_DIR, "skills"),
+    );
+
+    const relativeHome = makeTempDir();
+    const relative = detectAgentSkillTargets({
+      homeDir: relativeHome,
+      platform: "darwin",
+      env: { CLAUDE_CONFIG_DIR: "relative/claude" },
+      applicationsDir: path.join(relativeHome, "Applications"),
+    }).map((target) => target.id);
+    expect(relative).not.toContain("claude-code");
+
+    // Stale (non-existent) env overrides must not hijack skillsRoot when falling
+    // back to an existing default root.
+    const fallbackHome = makeTempDir();
+    fs.mkdirSync(path.join(fallbackHome, ".claude"), { recursive: true });
+    fs.mkdirSync(path.join(fallbackHome, ".pi"), { recursive: true });
+    fs.mkdirSync(path.join(fallbackHome, ".config", "opencode"), { recursive: true });
+    const fallbackTargets = new Map(
+      detectAgentSkillTargets({
+        homeDir: fallbackHome,
+        platform: "darwin",
+        env: {
+          CLAUDE_CONFIG_DIR: path.join(fallbackHome, "missing-claude"),
+          PI_CODING_AGENT_DIR: path.join(fallbackHome, "missing-pi"),
+          OPENCODE_CONFIG_DIR: path.join(fallbackHome, "missing-opencode"),
+        },
+        applicationsDir: path.join(fallbackHome, "Applications"),
+      }).map((target) => [target.id, target]),
+    );
+    expect(fallbackTargets.get("claude-code")?.skillsRootDir).toBe(
+      path.join(fallbackHome, ".claude", "skills"),
+    );
+    expect(fallbackTargets.get("pi")?.skillsRootDir).toBe(
+      path.join(fallbackHome, ".pi", "agent", "skills"),
+    );
+    expect(fallbackTargets.get("opencode")?.skillsRootDir).toBe(
+      path.join(fallbackHome, ".config", "opencode", "skills"),
+    );
+  });
+
+  it("deduplicates targets whose skills directory is symlinked", () => {
+    const home = makeTempDir();
+    fs.mkdirSync(path.join(home, ".agents", "skills"), { recursive: true });
+    fs.mkdirSync(path.join(home, ".cursor"), { recursive: true });
+    fs.symlinkSync(
+      path.join(home, ".agents", "skills"),
+      path.join(home, ".cursor", "skills"),
+    );
+
+    const targets = detectAgentSkillTargets({
+      homeDir: home,
+      platform: "darwin",
+      env: {},
+      applicationsDir: path.join(home, "Applications"),
+    });
+    const ids = targets.map((target) => target.id);
+    expect(ids).toEqual(["agents-standard"]);
+    expect(targets[0]?.aliases).toContain("Cursor");
+  });
+});
+
+describe("seedSkillToTarget", () => {
+  it("installs into a missing target and reports up_to_date on a repeat run", () => {
+    const home = makeTempDir();
+    const source = makeTempDir();
+    makeSkillTree(source);
+    const sha256 = computeDirectorySha256(source);
+    const target = targetAt(path.join(home, ".claude", "skills"));
+
+    const first = seedSkillToTarget({
+      sourceDir: source,
+      bundledSha256: sha256,
+      appVersion: "0.3.0",
+      target,
+    });
+    expect(first.status).toBe("installed");
+    expect(fs.existsSync(path.join(target.targetSkillDir, "SKILL.md"))).toBe(true);
+    expect(
+      fs.existsSync(path.join(target.targetSkillDir, ".bayclaw-managed.json")),
+    ).toBe(true);
+
+    const second = seedSkillToTarget({
+      sourceDir: source,
+      bundledSha256: sha256,
+      appVersion: "0.3.0",
+      target,
+    });
+    expect(second.status).toBe("up_to_date");
+  });
+
+  it("never touches a symlink, even when forced", () => {
+    const home = makeTempDir();
+    const source = makeTempDir();
+    makeSkillTree(source);
+    const external = makeTempDir();
+    writeFile(external, "keep.md", "keep\n");
+    const skillsRoot = path.join(home, ".agents", "skills");
+    fs.mkdirSync(skillsRoot, { recursive: true });
+    const target = targetAt(skillsRoot);
+    fs.symlinkSync(external, target.targetSkillDir);
+
+    const result = seedSkillToTarget({
+      sourceDir: source,
+      bundledSha256: computeDirectorySha256(source),
+      appVersion: "0.3.0",
+      target,
+      forceReplace: true,
+    });
+
+    expect(result.status).toBe("skipped_symlink");
+    expect(fs.lstatSync(target.targetSkillDir).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(path.join(external, "keep.md"), "utf8")).toBe("keep\n");
+  });
+
+  it("leaves an unmanaged directory alone unless forced", () => {
+    const home = makeTempDir();
+    const source = makeTempDir();
+    makeSkillTree(source);
+    const skillsRoot = path.join(home, ".cursor", "skills");
+    fs.mkdirSync(skillsRoot, { recursive: true });
+    const target = targetAt(skillsRoot);
+    writeFile(target.targetSkillDir, "SKILL.md", "# Custom\n");
+
+    expect(
+      seedSkillToTarget({
+        sourceDir: source,
+        bundledSha256: computeDirectorySha256(source),
+        appVersion: "0.3.0",
+        target,
+      }).status,
+    ).toBe("skipped_user_managed");
+
+    const forced = seedSkillToTarget({
+      sourceDir: source,
+      bundledSha256: computeDirectorySha256(source),
+      appVersion: "0.3.0",
+      target,
+      forceReplace: true,
+    });
+    expect(forced.status).toBe("updated");
+    expect(
+      fs.readFileSync(path.join(target.targetSkillDir, "SKILL.md"), "utf8"),
+    ).toBe("# Skill\n");
+  });
+
+  it("upgrades an untouched managed skill but protects user edits", () => {
+    const home = makeTempDir();
+    const sourceA = makeTempDir();
+    const sourceB = makeTempDir();
+    makeSkillTree(sourceA, "# Skill A\n");
+    makeSkillTree(sourceB, "# Skill B\n");
+    const target = targetAt(path.join(home, ".claude", "skills"));
+
+    seedSkillToTarget({
+      sourceDir: sourceA,
+      bundledSha256: computeDirectorySha256(sourceA),
+      appVersion: "0.3.0",
+      target,
+    });
+
+    const upgraded = seedSkillToTarget({
+      sourceDir: sourceB,
+      bundledSha256: computeDirectorySha256(sourceB),
+      appVersion: "0.3.1",
+      target,
+    });
+    expect(upgraded.status).toBe("updated");
+    expect(
+      fs.readFileSync(path.join(target.targetSkillDir, "SKILL.md"), "utf8"),
+    ).toBe("# Skill B\n");
+
+    writeFile(target.targetSkillDir, "SKILL.md", "# User edited\n");
+    const protectedResult = seedSkillToTarget({
+      sourceDir: sourceB,
+      bundledSha256: computeDirectorySha256(sourceB),
+      appVersion: "0.3.1",
+      target,
+    });
+    expect(protectedResult.status).toBe("skipped_user_modified");
+    expect(
+      fs.readFileSync(path.join(target.targetSkillDir, "SKILL.md"), "utf8"),
+    ).toBe("# User edited\n");
+  });
+});
+
+describe("seedCliBinary", () => {
+  it("installs an executable binary, then reports up_to_date", () => {
+    const home = makeTempDir();
+    const source = writeFile(makeTempDir(), "multica", "binary-v1");
+    const sha256 = computeFileSha256(source);
+    const state: AgentSeedState = {};
+
+    const first = seedCliBinary({
+      sourcePath: source,
+      bundledSha256: sha256,
+      state,
+      platform: "darwin",
+      homeDir: home,
+    });
+    expect(first.status).toBe("installed");
+    const destination = resolveCliInstallPath({ platform: "darwin", homeDir: home });
+    expect(first.targetPath).toBe(destination);
+    expect(fs.statSync(destination).mode & 0o111).not.toBe(0);
+
+    const second = seedCliBinary({
+      sourcePath: source,
+      bundledSha256: sha256,
+      state,
+      platform: "darwin",
+      homeDir: home,
+    });
+    expect(second.status).toBe("up_to_date");
+  });
+
+  it("upgrades a binary it previously wrote and skips a foreign one", () => {
+    const home = makeTempDir();
+    const destination = resolveCliInstallPath({ platform: "darwin", homeDir: home });
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.writeFileSync(destination, "binary-old");
+    const oldSha = computeFileSha256(destination);
+
+    const upgradedSource = writeFile(makeTempDir(), "multica", "binary-new");
+    const upgradedSha = computeFileSha256(upgradedSource);
+
+    expect(
+      seedCliBinary({
+        sourcePath: upgradedSource,
+        bundledSha256: upgradedSha,
+        state: { lastSeededCliSha256: oldSha },
+        platform: "darwin",
+        homeDir: home,
+      }).status,
+    ).toBe("updated");
+    expect(fs.readFileSync(destination, "utf8")).toBe("binary-new");
+
+    const thirdSource = writeFile(makeTempDir(), "multica", "binary-third");
+    expect(
+      seedCliBinary({
+        sourcePath: thirdSource,
+        bundledSha256: computeFileSha256(thirdSource),
+        state: {},
+        platform: "darwin",
+        homeDir: home,
+      }).status,
+    ).toBe("skipped_user_managed");
+    expect(fs.readFileSync(destination, "utf8")).toBe("binary-new");
+
+    expect(
+      seedCliBinary({
+        sourcePath: thirdSource,
+        bundledSha256: computeFileSha256(thirdSource),
+        state: {},
+        platform: "darwin",
+        homeDir: home,
+        forceReplace: true,
+      }).status,
+    ).toBe("updated");
+    expect(fs.readFileSync(destination, "utf8")).toBe("binary-third");
+  });
+
+  it("refuses a bundled binary whose digest does not match the manifest", () => {
+    const home = makeTempDir();
+    const source = writeFile(makeTempDir(), "multica", "corrupted");
+    const result = seedCliBinary({
+      sourcePath: source,
+      bundledSha256: "0".repeat(64),
+      state: {},
+      platform: "darwin",
+      homeDir: home,
+    });
+    expect(result.status).toBe("error");
+    expect(result.error).toMatch(/checksum mismatch/i);
+    expect(
+      fs.existsSync(resolveCliInstallPath({ platform: "darwin", homeDir: home })),
+    ).toBe(false);
+  });
+
+  it("never overwrites a symlinked CLI, even when forced", () => {
+    const home = makeTempDir();
+    const destination = resolveCliInstallPath({ platform: "darwin", homeDir: home });
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    const realBinary = writeFile(makeTempDir(), "multica-real", "real");
+    fs.symlinkSync(realBinary, destination);
+
+    const source = writeFile(makeTempDir(), "multica", "bundled");
+    const result = seedCliBinary({
+      sourcePath: source,
+      bundledSha256: computeFileSha256(source),
+      state: {},
+      platform: "darwin",
+      homeDir: home,
+      forceReplace: true,
+    });
+    expect(result.status).toBe("skipped_symlink");
+    expect(fs.lstatSync(destination).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(realBinary, "utf8")).toBe("real");
+  });
+});
+
+describe("inspectCliPath and ensureCliOnPath", () => {
+  it("detects an already-configured bin directory and a shadowing binary", () => {
+    const home = makeTempDir();
+    const binDir = path.join(home, ".local", "bin");
+    const shadowDir = path.join(home, "shadow-bin");
+    fs.mkdirSync(shadowDir, { recursive: true });
+    fs.writeFileSync(path.join(shadowDir, "multica"), "shadow");
+
+    const inspection = inspectCliPath({
+      binDir,
+      platform: "darwin",
+      homeDir: home,
+      env: { PATH: `${shadowDir}:${binDir}:/usr/bin`, SHELL: "/bin/zsh" },
+    });
+    expect(inspection.inCurrentPath).toBe(true);
+    expect(inspection.shadowedBy).toBe(path.join(shadowDir, "multica"));
+
+    expect(
+      ensureCliOnPath({
+        binDir,
+        platform: "darwin",
+        homeDir: home,
+        env: { PATH: `${shadowDir}:${binDir}:/usr/bin`, SHELL: "/bin/zsh" },
+      }).status,
+    ).toBe("already_in_path");
+  });
+
+  it("appends an idempotent block to zsh profiles once", () => {
+    const home = makeTempDir();
+    const binDir = path.join(home, ".local", "bin");
+    const env = { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" };
+
+    const first = ensureCliOnPath({
+      binDir,
+      platform: "darwin",
+      homeDir: home,
+      env,
+    });
+    expect(first.status).toBe("added");
+    expect(first.modifiedFiles).toEqual([
+      path.join(home, ".zprofile"),
+      path.join(home, ".zshrc"),
+    ]);
+
+    for (const profile of first.modifiedFiles ?? []) {
+      const content = fs.readFileSync(profile, "utf8");
+      expect(content).toContain(PATH_BLOCK_MARKER);
+      expect(content).toContain(`export PATH="$HOME/.local/bin:$PATH"`);
+    }
+
+    expect(
+      ensureCliOnPath({ binDir, platform: "darwin", homeDir: home, env }).status,
+    ).toBe("already_in_profile");
+  });
+
+  it("writes a custom bin directory and is idempotent", () => {
+    const home = makeTempDir();
+    const binDir = path.join(home, "tools", "bin");
+    const first = ensureCliOnPath({
+      binDir,
+      platform: "linux",
+      homeDir: home,
+      env: { PATH: "/usr/bin", SHELL: "/bin/bash" },
+    });
+    expect(first.status).toBe("added");
+    const profile = path.join(home, ".bash_profile");
+    expect(fs.readFileSync(profile, "utf8")).toContain(binDir);
+    expect(first.modifiedFiles).not.toContain(path.join(home, ".bashrc"));
+  });
+
+  it("respects a previous registration after the user removes it", () => {
+    const home = makeTempDir();
+    const binDir = path.join(home, ".local", "bin");
+    const env = { PATH: "/usr/bin", SHELL: "/bin/zsh" };
+    ensureCliOnPath({ binDir, platform: "darwin", homeDir: home, env });
+    fs.rmSync(path.join(home, ".zprofile"));
+    fs.rmSync(path.join(home, ".zshrc"));
+
+    const result = ensureCliOnPath({
+      binDir,
+      platform: "darwin",
+      homeDir: home,
+      env,
+      state: { pathConfiguredOnce: true },
+    });
+    expect(result.status).toBe("skipped_previously_configured");
+    expect(fs.existsSync(path.join(home, ".zprofile"))).toBe(false);
+  });
+
+  it("honors BAYCLAW_NO_PATH_UPDATE but lets force override it", () => {
+    const home = makeTempDir();
+    const binDir = path.join(home, ".local", "bin");
+    const env = { PATH: "/usr/bin", SHELL: "/bin/zsh", BAYCLAW_NO_PATH_UPDATE: "1" };
+    expect(ensureCliOnPath({ binDir, platform: "darwin", homeDir: home, env }).status).toBe(
+      "disabled",
+    );
+    expect(
+      ensureCliOnPath({ binDir, platform: "darwin", homeDir: home, env, force: true })
+        .status,
+    ).toBe("added");
+  });
+
+  it("passes the Windows bin directory through the environment, not the script", () => {
+    const home = makeTempDir();
+    const binDir = "C:\\Users\\tester\\AppData\\Local\\BayClaw\\bin";
+    const execFileSync = vi.fn().mockReturnValue("");
+
+    const result = ensureCliOnPath({
+      binDir,
+      platform: "win32",
+      homeDir: home,
+      env: { PATH: "C:\\Windows", BAYCLAW_NO_PATH_UPDATE: "0" },
+      execFileSync,
+      existsSync: () => false,
+    });
+
+    expect(result.status).toBe("added");
+    expect(execFileSync).toHaveBeenCalledTimes(2);
+    const [file, args, options] = execFileSync.mock.calls[1] as [
+      string,
+      string[],
+      { env: Record<string, string> },
+    ];
+    expect(file).toBe("powershell.exe");
+    expect(args[0]).toBe("-NoProfile");
+    expect(args[1]).toBe("-NonInteractive");
+    expect(args[2]).toBe("-Command");
+    expect(args[3]).not.toContain(binDir);
+    expect(args[3]).toContain("BAYCLAW_PATH_ENTRY");
+    expect(options.env.BAYCLAW_PATH_ENTRY).toBe(binDir);
+  });
+});
+
+describe("bundle manifest handling and the orchestrator", () => {
+  function prepareResources(): {
+    resourcesDir: string;
+    skillSha: string;
+    cliSha: string;
+  } {
+    const resourcesDir = makeTempDir();
+    const skillDir = path.join(resourcesDir, "skills", "multica-cli");
+    makeSkillTree(skillDir);
+    const cliSource = writeFile(resourcesDir, "cli/multica", "cli-binary");
+    const skillSha = computeDirectorySha256(skillDir);
+    const cliSha = computeFileSha256(cliSource);
+    fs.writeFileSync(
+      path.join(resourcesDir, "bundle-manifest.json"),
+      `${JSON.stringify(
+        {
+          schemaVersion: 1,
+          appVersion: "0.3.0",
+          cli: {
+            relativePath: "cli/multica",
+            version: "v0.3.0-test",
+            commit: "abc1234",
+            sha256: cliSha,
+            platform: "darwin",
+            arch: "arm64",
+          },
+          skills: [
+            {
+              name: "multica-cli",
+              relativePath: "skills/multica-cli",
+              sha256: skillSha,
+              fileCount: 3,
+            },
+          ],
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    return { resourcesDir, skillSha, cliSha };
+  }
+
+  it("rejects a manifest that escapes the resources directory", () => {
+    const resourcesDir = makeTempDir();
+    fs.writeFileSync(
+      path.join(resourcesDir, "bundle-manifest.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        appVersion: "0.3.0",
+        cli: null,
+        skills: [
+          {
+            name: "multica-cli",
+            relativePath: "../evil",
+            sha256: "0".repeat(64),
+            fileCount: 1,
+          },
+        ],
+      }),
+    );
+
+    expect(readBundleManifest(resourcesDir).manifest).toBeNull();
+    const report = seedBundledCliAndSkills({
+      resourcesDir,
+      userDataDir: makeTempDir(),
+      platform: "darwin",
+      homeDir: makeTempDir(),
+      env: {},
+    });
+    expect(report.available).toBe(false);
+    expect(report.error).toMatch(/outside the resources directory/i);
+  });
+
+  it("reports unavailable when the manifest is missing", () => {
+    const report = seedBundledCliAndSkills({
+      resourcesDir: makeTempDir(),
+      userDataDir: makeTempDir(),
+      platform: "darwin",
+      homeDir: makeTempDir(),
+      env: {},
+    });
+    expect(report.available).toBe(false);
+    expect(formatSeedSummary(report).detail).toContain("development build");
+  });
+
+  it("installs CLI and skill, persists state, and is idempotent", () => {
+    const { resourcesDir, cliSha } = prepareResources();
+    const home = makeTempDir();
+    const userDataDir = makeTempDir();
+    const base = {
+      resourcesDir,
+      userDataDir,
+      platform: "darwin" as const,
+      homeDir: home,
+      env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" },
+      applicationsDir: path.join(home, "Applications"),
+    };
+
+    const first = seedBundledCliAndSkills({ ...base, ensurePath: false });
+    expect(first.available).toBe(true);
+    expect(first.cli?.status).toBe("installed");
+    expect(first.cli?.version).toBe("v0.3.0-test");
+    expect(first.path).toEqual({ status: "not_configured", shadowedBy: null });
+    expect(formatSeedSummary(first).needsPathSetup).toBe(true);
+    expect(fs.existsSync(path.join(home, ".zprofile"))).toBe(false);
+    expect(first.skills.map((entry) => entry.target.id)).toEqual(["agents-standard"]);
+    expect(first.counts.installed).toBe(1);
+
+    const statePath = path.join(userDataDir, SEED_STATE_FILENAME);
+    const state = JSON.parse(fs.readFileSync(statePath, "utf8")) as AgentSeedState;
+    expect(state.lastSeededCliSha256).toBe(cliSha);
+    expect(fs.statSync(statePath).mode & 0o777).toBe(0o600);
+
+    const second = seedBundledCliAndSkills({ ...base, ensurePath: false });
+    expect(second.cli?.status).toBe("up_to_date");
+    expect(second.counts.upToDate).toBe(1);
+
+    const withPath = seedBundledCliAndSkills({ ...base, ensurePath: true });
+    expect(withPath.path?.status).toBe("added");
+    const persisted = JSON.parse(
+      fs.readFileSync(statePath, "utf8"),
+    ) as AgentSeedState;
+    expect(persisted.pathConfiguredOnce).toBe(true);
+  });
+
+  it("formats a compact summary with PATH setup and custom skips", () => {
+    const report: SeedRunReport = {
+      available: true,
+      appVersion: "0.3.0",
+      cli: {
+        status: "updated",
+        targetPath: "/home/u/.local/bin/multica",
+        version: "v0.4.19-bayclaw.1",
+        sha256: "a",
+      },
+      path: { status: "not_configured", shadowedBy: "/opt/homebrew/bin/multica" },
+      skills: [
+        {
+          target: { ...targetAt("/home/u/.agents/skills"), label: "Agents Standard" },
+          result: { status: "installed", targetPath: "/a" },
+        },
+        {
+          target: { ...targetAt("/home/u/.cursor/skills"), label: "Cursor" },
+          result: { status: "up_to_date", targetPath: "/b" },
+        },
+        {
+          target: { ...targetAt("/home/u/.claude/skills"), label: "Claude Code" },
+          result: { status: "skipped_user_managed", targetPath: "/c" },
+        },
+      ],
+      counts: {
+        installed: 1,
+        updated: 0,
+        upToDate: 1,
+        skippedSymlink: 0,
+        skippedUserManaged: 1,
+        skippedUserModified: 0,
+        errors: 0,
+      },
+    };
+
+    const summary = formatSeedSummary(report);
+    expect(summary.needsPathSetup).toBe(true);
+    expect(summary.hasSkippedCustom).toBe(true);
+    expect(summary.detail).toContain("v0.4.19-bayclaw.1");
+    expect(summary.detail).toContain("/home/u/.local/bin/multica");
+    expect(summary.detail).toContain("shadowed by /opt/homebrew/bin/multica");
+    expect(summary.detail).toContain("Left untouched: Claude Code");
+    expect(summary.detail).toContain("Changed: Agents Standard");
+    expect(summary.message).toMatch(/custom items were left untouched/);
+
+    const previouslyConfigured = formatSeedSummary({
+      ...report,
+      path: { status: "skipped_previously_configured", shadowedBy: null },
+    });
+    expect(previouslyConfigured.needsPathSetup).toBe(true);
+  });
+
+  it("writes and reloads seed state atomically", () => {
+    const userDataDir = makeTempDir();
+    saveSeedState(userDataDir, { pathConfiguredOnce: true, lastSeededCliSha256: "abc" });
+    const state = JSON.parse(
+      fs.readFileSync(path.join(userDataDir, SEED_STATE_FILENAME), "utf8"),
+    ) as AgentSeedState;
+    expect(state).toMatchObject({ pathConfiguredOnce: true, lastSeededCliSha256: "abc" });
+  });
+});

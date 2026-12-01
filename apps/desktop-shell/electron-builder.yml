@@ -15,9 +15,10 @@ extraResources:
   - from: ../../NOTICE
     to: NOTICE
 
-# Optionally validates and bundles shell-defaults.json (or BAYCLAW_DEFAULTS_FILE)
-# into the packaged app's Resources/ directory before signing and archiving.
-afterPack: ./scripts/bundle-defaults.cjs
+# Bundles optional shell-defaults.json plus the target-native multica CLI and the
+# multica-cli skill into the packaged app's Resources/ directory before signing
+# and archiving.
+afterPack: ./scripts/after-pack.cjs
 
 protocols:
   - name: BayClaw Open

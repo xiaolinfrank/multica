@@ -7,6 +7,7 @@ import {
   Menu,
   screen,
   session,
+  shell,
 } from "electron";
 import path from "node:path";
 import fs from "node:fs";
@@ -58,6 +59,13 @@ import {
   stageAndLaunchMacUpdate,
   type AvailableUpdate,
 } from "./updater";
+import {
+  ensureCliOnPath,
+  formatSeedSummary,
+  loadSeedState,
+  saveSeedState,
+  seedBundledCliAndSkills,
+} from "./agent-seeder";
 
 const APP_NAME = "BayClaw";
 
@@ -70,6 +78,9 @@ let windowStateFile = "";
 let ipcRegistered = false;
 let checkInProgress = false;
 let updateInProgress = false;
+let seedInProgress = false;
+let startupSeedScheduled = false;
+let startupSeedTimer: ReturnType<typeof setTimeout> | null = null;
 let dismissedUpdateVersion = "";
 let startupUpdateTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingProtocolPaths: string[] = [];
@@ -898,6 +909,200 @@ async function openCurrentPageInBrowser(): Promise<void> {
   await openExternalSafely(url);
 }
 
+function runSeed(options: {
+  ensurePath: boolean;
+  forceReplaceCli?: boolean;
+  forceReplaceSkills?: boolean;
+}) {
+  return seedBundledCliAndSkills({
+    resourcesDir: process.resourcesPath,
+    userDataDir: app.getPath("userData"),
+    ...options,
+  });
+}
+
+/**
+ * Seeds the bundled CLI and agent skill shortly after launch. Runs off the
+ * window path: a failure is logged, never surfaced as a startup dialog.
+ */
+async function runStartupAutoSeed(): Promise<void> {
+  if (seedInProgress) return;
+  seedInProgress = true;
+  try {
+    const report = runSeed({ ensurePath: true });
+    if (report.available) {
+      console.log(`[desktop-shell] ${formatSeedSummary(report).message}`);
+    }
+  } catch (error) {
+    console.warn("[desktop-shell] Automatic CLI/skill seeding failed:", error);
+  } finally {
+    seedInProgress = false;
+  }
+}
+
+function scheduleStartupAutoSeed(): void {
+  if (startupSeedScheduled) return;
+  if (!app.isPackaged && process.env.BAYCLAW_AUTO_SEED !== "1") return;
+  startupSeedScheduled = true;
+  startupSeedTimer = setTimeout(() => {
+    startupSeedTimer = null;
+    void runStartupAutoSeed();
+  }, 1500);
+}
+
+function clearStartupSeedTimer(): void {
+  if (!startupSeedTimer) return;
+  clearTimeout(startupSeedTimer);
+  startupSeedTimer = null;
+}
+
+/**
+ * Menu-driven sync. Shows the seed report and offers the two follow-ups the
+ * report can ask for: registering the CLI on PATH and replacing custom files.
+ */
+async function runManualSeedDialog(): Promise<void> {
+  if (seedInProgress) {
+    await showMessageBox({
+      type: "info",
+      title: `${APP_NAME} — Sync CLI & Agent Skills`,
+      message: "A CLI and skill sync is already running.",
+      buttons: ["OK"],
+    });
+    return;
+  }
+
+  seedInProgress = true;
+  try {
+    let report = runSeed({ ensurePath: false });
+
+    while (true) {
+      if (!report.available) {
+        await showMessageBox({
+          type: "info",
+          title: `${APP_NAME} — Sync CLI & Agent Skills`,
+          message: "This build does not contain the bundled CLI or skills.",
+          detail:
+            report.error && report.error !== "No bundle manifest"
+              ? report.error
+              : "Development builds have no bundled resources. Package the app to test CLI and skill distribution.",
+          buttons: ["OK"],
+        });
+        return;
+      }
+
+      const summary = formatSeedSummary(report);
+      const buttons = ["Done"];
+      const actions: Array<"path" | "overwrite" | "reveal"> = [];
+      if (summary.needsPathSetup) {
+        buttons.push("Add CLI to PATH");
+        actions.push("path");
+      }
+      if (summary.hasSkippedCustom) {
+        buttons.push("Overwrite Custom…");
+        actions.push("overwrite");
+      }
+      if (report.cli && report.cli.targetPath && fs.existsSync(report.cli.targetPath)) {
+        buttons.push("Reveal CLI");
+        actions.push("reveal");
+      }
+
+      const choice = await showMessageBox({
+        type: "info",
+        title: `${APP_NAME} — Sync CLI & Agent Skills`,
+        message: summary.message,
+        detail: summary.detail,
+        buttons,
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+
+      const action = actions[choice.response - 1];
+      if (!action) return;
+
+      if (action === "reveal" && report.cli) {
+        shell.showItemInFolder(report.cli.targetPath);
+        return;
+      }
+
+      if (action === "path" && report.cli) {
+        const userDataDir = app.getPath("userData");
+        const state = loadSeedState(userDataDir);
+        const result = ensureCliOnPath({
+          binDir: path.dirname(report.cli.targetPath),
+          platform: process.platform,
+          homeDir: os.homedir(),
+          env: process.env,
+          state,
+          force: true,
+        });
+        if (result.status === "added") {
+          try {
+            saveSeedState(userDataDir, {
+              ...state,
+              pathConfiguredOnce: true,
+              updatedAt: new Date().toISOString(),
+            });
+          } catch {
+            // Non-fatal if userData is read-only.
+          }
+        }
+        const addedMessage =
+          process.platform === "win32"
+            ? "The multica CLI bin directory was added to your user PATH. Open a new terminal to use it."
+            : "The multica CLI bin directory was added to your shell profile. Open a new terminal to use it.";
+        await showMessageBox({
+          type: result.status === "error" ? "error" : "info",
+          title: `${APP_NAME} — Add CLI to PATH`,
+          message:
+            result.status === "added"
+              ? addedMessage
+              : result.status === "already_in_path" ||
+                  result.status === "already_in_profile"
+                ? "The multica CLI bin directory is already available."
+                : "The PATH update did not complete.",
+          ...(result.error ? { detail: result.error } : {}),
+          buttons: ["OK"],
+        });
+        report = runSeed({ ensurePath: false });
+        continue;
+      }
+
+      if (action === "overwrite") {
+        const confirm = await showMessageBox({
+          type: "warning",
+          title: `${APP_NAME} — Overwrite Custom Installations`,
+          message: "Replace existing non-BayClaw CLI and skill files?",
+          detail:
+            "Custom binaries and unmanaged skill directories will be replaced with the bundled versions. Symlinks are always preserved and never touched.",
+          buttons: ["Replace", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        });
+        if (confirm.response !== 0) continue;
+        report = runSeed({
+          ensurePath: false,
+          forceReplaceCli: true,
+          forceReplaceSkills: true,
+        });
+        continue;
+      }
+    }
+  } catch (error) {
+    console.warn("[desktop-shell] CLI/skill sync failed:", error);
+    await showMessageBox({
+      type: "error",
+      title: `${APP_NAME} — Sync CLI & Agent Skills`,
+      message: "The CLI and skill sync could not finish.",
+      detail: error instanceof Error ? error.message : String(error),
+      buttons: ["OK"],
+    });
+  } finally {
+    seedInProgress = false;
+  }
+}
+
 function buildApplicationMenu(): void {
   const template = buildApplicationMenuTemplate({
     platform: process.platform,
@@ -908,6 +1113,9 @@ function buildApplicationMenu(): void {
       },
       checkForUpdates: () => {
         void runUpdateCheck({ manual: true });
+      },
+      syncCliAndSkills: () => {
+        void runManualSeedDialog();
       },
       goBack: () => navigateHistory("back"),
       goForward: () => navigateHistory("forward"),
@@ -957,6 +1165,8 @@ async function start(): Promise<void> {
   const coldStartUrl = extractProtocolUrlFromArgv(process.argv);
   if (coldStartUrl) handleIncomingProtocolUrl(coldStartUrl);
 
+  scheduleStartupAutoSeed();
+
   if (loaded.config) {
     currentConfig = loaded.config;
     createMainWindow(loaded.config);
@@ -1004,6 +1214,7 @@ if (!gotSingleInstanceLock) {
 
   app.on("before-quit", () => {
     clearStartupUpdateTimer();
+    clearStartupSeedTimer();
   });
 
   app.on("activate", () => {

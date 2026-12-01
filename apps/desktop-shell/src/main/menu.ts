@@ -3,6 +3,7 @@ import type { MenuItemConstructorOptions } from "electron";
 export interface ApplicationMenuActions {
   openServerSettings: () => void;
   checkForUpdates: () => void;
+  syncCliAndSkills: () => void;
   goBack: () => void;
   goForward: () => void;
   copyCurrentUrl: () => void;
@@ -78,6 +79,10 @@ function appMenu(
     label: "Check for Updates…",
     click: () => actions.checkForUpdates(),
   };
+  const syncCliAndSkills: MenuItemConstructorOptions = {
+    label: "Sync CLI & Agent Skills…",
+    click: () => actions.syncCliAndSkills(),
+  };
 
   if (!isMac) {
     return {
@@ -85,6 +90,7 @@ function appMenu(
       submenu: [
         serverSettings,
         checkForUpdates,
+        syncCliAndSkills,
         { type: "separator" },
         { role: "close" },
         { role: "quit" },
@@ -99,6 +105,7 @@ function appMenu(
     submenu: [
       { role: "about" },
       checkForUpdates,
+      syncCliAndSkills,
       { type: "separator" },
       serverSettings,
       { type: "separator" },

@@ -133,6 +133,67 @@ Artifacts land in `release/` (`bayclaw-shell-<version>-mac-<arch>.{dmg,zip}`,
 in `electron-builder.yml` keeps local builds unsigned; release pipelines can
 override it through the usual electron-builder environment variables.
 
+## Bundled CLI & Agent skill
+
+Every packaged build ships the BayClaw-customized `multica` CLI for the target
+OS/arch and the `multica-cli` Agent skill:
+
+```text
+BayClaw.app/Contents/Resources/     (or resources/ next to BayClaw.exe)
+  cli/multica[.exe]                 compiled from server/cmd/multica
+  skills/multica-cli/               SKILL.md, agents/, references/
+  bundle-manifest.json              versions, SHA-256 digests, file counts
+```
+
+Packaging builds the CLI from `server/cmd/multica` with the same ldflags as the
+root `Makefile` (cached under `server/bin/desktop-shell/<goos>-<goarch>/`), and
+ad-hoc signs it on macOS. The `afterPack` hook (`scripts/after-pack.cjs`) writes
+the manifest; its digest algorithm is shared verbatim with the runtime seeder.
+
+On launch a packaged build seeds both into the user's machine, off the window
+path and without popups:
+
+- The CLI goes to `~/.local/bin/multica` (macOS/Linux) or
+  `%LOCALAPPDATA%\BayClaw\bin\multica.exe` (Windows).
+- The skill goes to the open-standard `~/.agents/skills/multica-cli` and every
+  detected installed Agent's global skill directory: WorkBuddy, 千问办公
+  (QwenWork), Grok Build, OpenClaw, Hermes, Kimi Code, Kimi CLI, Pi, Kilo Code,
+  Claude Code, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, Windsurf,
+  CodeBuddy, Trae/Trae CN, Roo Code, Cline, Kiro, Qoder, Qwen Work, Qwen Code,
+  and GitHub Copilot.
+- The bin directory is registered on `PATH` once, by appending a marked block to
+  the user's shell profile. A later edit or removal of that block is respected.
+
+`Sync CLI & Agent Skills…` in the app menu runs the same seed on demand and can
+add the CLI to `PATH`, reveal the installed binary, or replace custom
+installations after an explicit confirmation.
+
+Guardrails — the seeder is non-destructive by design:
+
+- **Symlinks are never touched**, even with a forced overwrite; this keeps
+  `skills-hub` and developer symlinks intact.
+- Unmanaged skill directories and foreign CLI binaries are skipped until the
+  user chooses `Overwrite Custom…`.
+- A BayClaw-managed skill the user edited is skipped (`skipped_user_modified`);
+  an untouched managed skill upgrades automatically on the next app update.
+- A bundled CLI whose SHA-256 does not match the manifest is never installed.
+- Config roots are not created for Agents that are not installed, except
+  `~/.agents/skills`.
+
+Packaging flags:
+
+| Variable | Effect |
+| --- | --- |
+| `BAYCLAW_SKIP_CLI_BUNDLE` | `1` packages without the CLI (skill and manifest still ship). |
+| `BAYCLAW_CLI_BINARY_PATH` | Copies a prebuilt CLI instead of compiling one; optional `BAYCLAW_CLI_VERSION` / `BAYCLAW_CLI_COMMIT` label the manifest. |
+
+Runtime flags:
+
+| Variable | Effect |
+| --- | --- |
+| `BAYCLAW_AUTO_SEED` | `1` runs the startup seed from a development build. |
+| `BAYCLAW_NO_PATH_UPDATE` | `1` disables automatic `PATH` registration (the menu action can still force it). |
+
 ## Auto-update (self-hosted)
 
 The shell checks its own server for updates. Nothing phones home: the feed lives

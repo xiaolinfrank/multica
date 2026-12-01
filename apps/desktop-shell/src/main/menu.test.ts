@@ -7,6 +7,7 @@ function createActions() {
   return {
     openServerSettings: vi.fn(),
     checkForUpdates: vi.fn(),
+    syncCliAndSkills: vi.fn(),
     goBack: vi.fn(),
     goForward: vi.fn(),
     copyCurrentUrl: vi.fn(),
@@ -84,6 +85,15 @@ describe("buildApplicationMenuTemplate on macOS", () => {
     expect(submenu[aboutIndex + 1]?.label).toBe("Check for Updates…");
   });
 
+  it("puts Sync CLI & Agent Skills right after Check for Updates", () => {
+    const submenu = submenuOf(findMenu(template, "BayClaw"));
+    const updateIndex = submenu.findIndex(
+      (item) => item.label === "Check for Updates…",
+    );
+    expect(updateIndex).toBeGreaterThanOrEqual(0);
+    expect(submenu[updateIndex + 1]?.label).toBe("Sync CLI & Agent Skills…");
+  });
+
   it("keeps the app menu lifecycle roles", () => {
     const appRoles = roles(findMenu(template, "BayClaw"));
     expect(appRoles).toEqual(
@@ -121,6 +131,7 @@ describe("buildApplicationMenuTemplate on macOS", () => {
 
     invoke(findItem(findMenu(menuTemplate, "BayClaw"), "Server Settings…"));
     invoke(findItem(findMenu(menuTemplate, "BayClaw"), "Check for Updates…"));
+    invoke(findItem(findMenu(menuTemplate, "BayClaw"), "Sync CLI & Agent Skills…"));
     const navigate = findMenu(menuTemplate, "Navigate");
     invoke(findItem(navigate, "Back"));
     invoke(findItem(navigate, "Forward"));
@@ -129,6 +140,7 @@ describe("buildApplicationMenuTemplate on macOS", () => {
 
     expect(actions.openServerSettings).toHaveBeenCalledTimes(1);
     expect(actions.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(actions.syncCliAndSkills).toHaveBeenCalledTimes(1);
     expect(actions.goBack).toHaveBeenCalledTimes(1);
     expect(actions.goForward).toHaveBeenCalledTimes(1);
     expect(actions.copyCurrentUrl).toHaveBeenCalledTimes(1);
@@ -166,6 +178,15 @@ describe("buildApplicationMenuTemplate on Windows and Linux", () => {
         expect(submenu[settingsIndex + 1]?.label).toBe("Check for Updates…");
       });
 
+      it("puts Sync CLI & Agent Skills right after Check for Updates", () => {
+        const submenu = submenuOf(findMenu(template, "BayClaw"));
+        const updateIndex = submenu.findIndex(
+          (item) => item.label === "Check for Updates…",
+        );
+        expect(updateIndex).toBeGreaterThanOrEqual(0);
+        expect(submenu[updateIndex + 1]?.label).toBe("Sync CLI & Agent Skills…");
+      });
+
       it("uses Alt+Left / Alt+Right for Navigate", () => {
         const navigate = findMenu(template, "Navigate");
         expect(findItem(navigate, "Back").accelerator).toBe("Alt+Left");
@@ -182,6 +203,7 @@ describe("buildApplicationMenuTemplate on Windows and Linux", () => {
 
         invoke(findItem(findMenu(menuTemplate, "BayClaw"), "Server Settings…"));
         invoke(findItem(findMenu(menuTemplate, "BayClaw"), "Check for Updates…"));
+        invoke(findItem(findMenu(menuTemplate, "BayClaw"), "Sync CLI & Agent Skills…"));
         const navigate = findMenu(menuTemplate, "Navigate");
         invoke(findItem(navigate, "Back"));
         invoke(findItem(navigate, "Forward"));
@@ -190,6 +212,7 @@ describe("buildApplicationMenuTemplate on Windows and Linux", () => {
 
         expect(localActions.openServerSettings).toHaveBeenCalledTimes(1);
         expect(localActions.checkForUpdates).toHaveBeenCalledTimes(1);
+        expect(localActions.syncCliAndSkills).toHaveBeenCalledTimes(1);
         expect(localActions.goBack).toHaveBeenCalledTimes(1);
         expect(localActions.goForward).toHaveBeenCalledTimes(1);
         expect(localActions.copyCurrentUrl).toHaveBeenCalledTimes(1);

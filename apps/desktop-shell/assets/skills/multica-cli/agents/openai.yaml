@@ -1,0 +1,4 @@
+interface:
+  display_name: "Multica CLI (BayClaw)"
+  short_description: "Operate BayClaw / Multica issues, work items, cockpit and platform through the local multica CLI"
+  default_prompt: "Use $multica-cli to work with BayClaw / Multica through the authenticated local CLI: read or file issues and L3 work items, use the project cockpit, deliver into the resolved collaboration folder, and report any command the installed CLI does not support."
