@@ -35,6 +35,7 @@ mac:
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
     NSAppleEventsUsageDescription: BayClaw uses Apple Events to mount shared NAS folders in Finder when you open a NAS path.
+    NSLocalNetworkUsageDescription: BayClaw needs access to your local network to connect to your organization's internal BayClaw server.
   artifactName: bayclaw-shell-${version}-mac-${arch}.${ext}
   notarize: false
 

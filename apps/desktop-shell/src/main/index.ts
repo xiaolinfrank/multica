@@ -223,12 +223,17 @@ function showLoadFailure(
     ? targetUrl
     : config.serverUrl;
 
+  const localNetworkHint =
+    process.platform === "darwin" && detail.includes("ERR_ADDRESS_UNREACHABLE")
+      ? "\n\nOn macOS, allow BayClaw in System Settings → Privacy & Security → Local Network, then click Retry."
+      : "";
+
   void dialog
     .showMessageBox(win, {
       type: "error",
       title: `${APP_NAME} could not load the server`,
       message: "The server did not respond.",
-      detail: `${targetUrl}\n\n${detail}\n\nCheck the address in Server Settings, or retry once the server is reachable.`,
+      detail: `${targetUrl}\n\n${detail}${localNetworkHint}\n\nCheck the address in Server Settings, or retry once the server is reachable.`,
       buttons: ["Retry", "Server Settings…", "Close"],
       defaultId: 0,
       cancelId: 2,
