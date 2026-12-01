@@ -1064,7 +1064,7 @@ func (q *Queries) LockCockpitInput(ctx context.Context, arg LockCockpitInputPara
 }
 
 const lockCockpitInputAgentAuthority = `-- name: LockCockpitInputAgentAuthority :one
-SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters FROM agent WHERE id=$1 FOR SHARE
+SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility FROM agent WHERE id=$1 FOR SHARE
 `
 
 func (q *Queries) LockCockpitInputAgentAuthority(ctx context.Context, id pgtype.UUID) (Agent, error) {
@@ -1100,6 +1100,10 @@ func (q *Queries) LockCockpitInputAgentAuthority(ctx context.Context, id pgtype.
 		&i.DisabledRuntimeSkills,
 		&i.ServiceTier,
 		&i.ConversationStarters,
+		&i.CustomEnvSealed,
+		&i.CustomArgsSealed,
+		&i.McpConfigSealed,
+		&i.ToolDetailsVisibility,
 	)
 	return i, err
 }

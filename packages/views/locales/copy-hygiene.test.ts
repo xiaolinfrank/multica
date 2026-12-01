@@ -38,6 +38,10 @@ const FORBIDDEN_INTERNAL_TERMS = /\b(Composio|Bohan|PersonalAgent)\b|Богда�
 const RAW_SNAKE_STATUS_RE = /\b(in_progress|in_review)\b/;
 const RAW_CJK_RU_STATUS_RE = /\b(backlog|todo|in_progress|in_review|blocked|cancelled|unstarted)\b/;
 const CJK_AND_RU_LOCALES = new Set<string>(["zh-Hans", "zh-Hant", "ja", "ko", "ru"]);
+// Match parity.test.ts: the fork maintains ja/ko/zh-Hans in lockstep with EN;
+// upstream-only locales (zh-Hant/fr/es/ru/pt-BR) omit fork-only namespaces and
+// keys and fall back to EN at runtime.
+const FORK_PARITY_LOCALES = new Set<string>(["en", "ja", "ko", "zh-Hans"]);
 
 // Known pre-existing plural-variant nuances where a locale's `_one` idiom
 // legitimately omits or retains `{{count}}`/`{{updated}}` differently from EN
@@ -54,18 +58,21 @@ const ALLOWED_PLACEHOLDER_DIFFS = new Set<string>([
 describe("locale copy hygiene and parity", () => {
   const enNamespaces = Object.keys(RESOURCES.en).sort();
 
-  it("ships identical namespace sets and zero dead empty objects across all 8 locales", () => {
+  it("ships identical namespace sets and zero dead empty objects across all supported locales", () => {
     for (const locale of SUPPORTED_LOCALES) {
       const bundle = RESOURCES[locale] as Record<string, unknown>;
-      expect(Object.keys(bundle).sort(), `${locale} namespaces`).toEqual(enNamespaces);
-      for (const ns of enNamespaces) {
+      const localeNamespaces = Object.keys(bundle).sort();
+      if (FORK_PARITY_LOCALES.has(locale)) {
+        expect(localeNamespaces, `${locale} namespaces`).toEqual(enNamespaces);
+      }
+      for (const ns of localeNamespaces) {
         const { emptyObjects } = collectLeaves(bundle[ns]);
         expect(emptyObjects, `${locale}/${ns} empty objects`).toEqual([]);
       }
     }
   });
 
-  it("keeps base keys and interpolation placeholders aligned across all 8 locales", () => {
+  it("keeps base keys and interpolation placeholders aligned across all supported locales", () => {
     const placeholderViolations: string[] = [];
 
     for (const ns of enNamespaces) {
@@ -77,14 +84,18 @@ describe("locale copy hygiene and parity", () => {
 
       for (const locale of SUPPORTED_LOCALES) {
         if (locale === "en") continue;
-        const locLeaves = collectLeaves((RESOURCES[locale] as Record<string, unknown>)[ns]).leaves;
+        const bundle = RESOURCES[locale] as Record<string, unknown>;
+        if (!(ns in bundle)) continue;
+        const locLeaves = collectLeaves(bundle[ns]).leaves;
         const locBases = new Set(locLeaves.map(({ key }) => key.replace(PLURAL_SUFFIX_RE, "")));
 
-        const missing = [...enBases].filter((k) => !locBases.has(k));
-        expect(missing, `${locale}/${ns} missing keys`).toEqual([]);
+        if (FORK_PARITY_LOCALES.has(locale)) {
+          const missing = [...enBases].filter((k) => !locBases.has(k));
+          expect(missing, `${locale}/${ns} missing keys`).toEqual([]);
 
-        const extra = [...locBases].filter((k) => !enBases.has(k));
-        expect(extra, `${locale}/${ns} extra keys`).toEqual([]);
+          const extra = [...locBases].filter((k) => !enBases.has(k));
+          expect(extra, `${locale}/${ns} extra keys`).toEqual([]);
+        }
 
         for (const { key, value } of locLeaves) {
           if (ALLOWED_PLACEHOLDER_DIFFS.has(`${locale}/${ns}:${key}`)) continue;
@@ -148,8 +159,8 @@ describe("locale copy hygiene and parity", () => {
 
       for (const ns of enNamespaces) {
         for (const { key, value } of collectLeaves(bundle[ns]).leaves) {
-          // Ignore literal CLI commands or backtick code snippets.
-          const prose = value.replace(/`[^`]*`/g, "");
+          // Ignore literal CLI commands, backtick code snippets, and i18next placeholders.
+          const prose = value.replace(/`[^`]*`/g, "").replace(/\{\{[^}]*\}\}/g, "");
           if (pattern.test(prose)) {
             violations.push(`${locale}/${ns}:${key} = ${value}`);
           }

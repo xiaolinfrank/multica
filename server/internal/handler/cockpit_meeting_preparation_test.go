@@ -68,7 +68,7 @@ func TestCockpitPreparationHTTPRejectsMalformedAndMachineWrites(t *testing.T) {
 	ws, m := preparationHTTPFixture(t)
 	h := preparationHTTPHandler()
 	request := testutil.WithURLParams(cockpitRequest("POST", "/cancellation", ws, map[string]any{}), "meetingId", m.ID)
-	request.Header.Set("X-Actor-Source", "cloud_pat")
+	request.Header.Set("X-Actor-Source", "task_token")
 	testutil.Call(t, cockpitHandler(h.CancelCockpitMeeting), request).Want(403)
 }
 
@@ -201,7 +201,7 @@ func TestCockpitPreparationHTTPCancellationOperationGuards(t *testing.T) {
 			}
 			if endpoint.method == "POST" {
 				request := testutil.WithURLParams(cockpitRequest(endpoint.method, "/operation", ws, endpoint.body), params...)
-				request.Header.Set("X-Actor-Source", "cloud_pat")
+				request.Header.Set("X-Actor-Source", "task_token")
 				testutil.Call(t, cockpitHandler(endpoint.fn), request).Want(http.StatusForbidden)
 			}
 		})

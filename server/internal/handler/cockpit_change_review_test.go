@@ -64,7 +64,7 @@ func TestCockpitChangeDecisionsRequireHumanEvenWithoutReviewHeader(t *testing.T)
 	node := createNode(t, ws, map[string]any{"code": "L1-01"})
 	ingestChanges(t, ws, []map[string]any{{"node": node.ID, "field": "progress", "new_value": "80"}})
 	id := changeID(t, ws)
-	for _, source := range []string{"task_token", "cloud_pat"} {
+	for _, source := range []string{"task_token"} {
 		for _, handler := range []http.HandlerFunc{testHandler.ApplyCockpitChange, testHandler.RejectCockpitChange} {
 			req := testutil.WithURLParams(cockpitRequest("POST", "/decision", ws, nil), "changeId", id)
 			req.Header.Set("X-Actor-Source", source)

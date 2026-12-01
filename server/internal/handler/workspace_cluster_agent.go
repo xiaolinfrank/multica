@@ -154,7 +154,7 @@ func nodeLabelFromName(name string) string {
 // per-runtime generic worker: workspace-visible, owned by the shared runner,
 // bound to its own runtime, minimal payload (no instructions/mcp/custom env).
 func clusterGenericAgentParams(rt db.AgentRuntime, name string) db.CreateAgentParams {
-	return db.CreateAgentParams{
+	params := db.CreateAgentParams{
 		WorkspaceID:        rt.WorkspaceID,
 		Name:               name,
 		AvatarUrl:          pgtype.Text{String: seed.AvatarURLFor(clusterAgentAvatarSlug(name)), Valid: true},
@@ -167,11 +167,11 @@ func clusterGenericAgentParams(rt db.AgentRuntime, name string) db.CreateAgentPa
 		PermissionMode:     "public_to",
 		MaxConcurrentTasks: 6,
 		OwnerID:            rt.OwnerID,
-		CustomEnv:          []byte("{}"),
-		CustomArgs:         []byte("[]"),
 		Model:              pgtype.Text{},
 		ThinkingLevel:      pgtype.Text{},
 	}
+	setPlainAgentCreateSecrets(&params, []byte("{}"), []byte("[]"), nil)
+	return params
 }
 
 // ensureClusterGenericAgent guarantees that exactly one cluster generic agent

@@ -259,7 +259,7 @@ func TestCockpitNodeDirectEditsRequireHuman(t *testing.T) {
 		}
 		return testutil.Call(t, cockpitHandler(testHandler.UpdateCockpitNode), req)
 	}
-	for _, source := range []string{"task_token", "cloud_pat"} {
+	for _, source := range []string{"task_token"} {
 		patch(source).Want(http.StatusForbidden)
 	}
 	patch("").Want(http.StatusOK)

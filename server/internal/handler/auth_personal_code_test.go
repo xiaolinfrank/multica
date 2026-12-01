@@ -33,7 +33,7 @@ func TestVerifyCodeAcceptsPersonalCodeOutsideProduction(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
-	t.Setenv("APP_ENV", "")
+	t.Setenv("APP_ENV", "development")
 	t.Setenv(devVerificationCodeEnv, "") // isolate from the global dev code
 	t.Setenv(personalVerificationCodesEnv, "alice@personal.test:"+personalTestCode)
 
@@ -78,7 +78,7 @@ func TestVerifyCodeRejectsPersonalCodeForUnlistedEmail(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
-	t.Setenv("APP_ENV", "")
+	t.Setenv("APP_ENV", "development")
 	t.Setenv(devVerificationCodeEnv, "")
 	t.Setenv(personalVerificationCodesEnv, "alice@personal.test:"+personalTestCode)
 
@@ -100,7 +100,7 @@ func TestVerifyCodeRejectsWrongPersonalCode(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
-	t.Setenv("APP_ENV", "")
+	t.Setenv("APP_ENV", "development")
 	t.Setenv(devVerificationCodeEnv, "")
 	t.Setenv(personalVerificationCodesEnv, "carol@personal.test:"+personalTestCode)
 

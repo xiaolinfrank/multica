@@ -17,11 +17,9 @@ export function DesktopLoginPage() {
   const webUrl = requireRuntimeAppUrl();
   const starLoginEnabled = useConfigStore((state) => state.starLoginEnabled);
   const handleGoogleLogin = () => {
-    // Open web login page in the default browser with platform=desktop flag.
-    // The web callback will redirect back via multica:// deep link with the token.
-    window.desktopAPI.openExternal(
-      `${webUrl}/login?platform=desktop`,
-    );
+    // Ask main to mint a one-time nonce and open the web login page in the
+    // default browser. The deep-link callback is accepted only with that nonce.
+    void window.desktopAPI.startBrowserLogin();
   };
 
   return (

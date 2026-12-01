@@ -97,7 +97,7 @@ const graphEntityFixture = {
 
 /** Types a query, picks the search result, and waits for the node menu. */
 async function selectNodeBySearch(query: string, title: string) {
-  const input = screen.getByLabelText("Search issues…");
+  const input = screen.getByLabelText("Search issues...");
   fireEvent.change(input, { target: { value: query } });
   fireEvent.mouseDown(await screen.findByText(title));
   return screen.findByTestId("graph-node-menu");
@@ -159,7 +159,7 @@ describe("GraphPage", () => {
     renderPage();
     await screen.findByTestId("graph-counts");
 
-    const input = screen.getByLabelText("Search issues…");
+    const input = screen.getByLabelText("Search issues...");
     fireEvent.change(input, { target: { value: "Gamma" } });
 
     // Matching nodes keep their labels on the canvas; the result dropdown
@@ -315,7 +315,7 @@ describe("GraphPage", () => {
     renderPage();
     await screen.findByTestId("graph-counts");
 
-    const input = screen.getByLabelText("Search issues…");
+    const input = screen.getByLabelText("Search issues...");
     fireEvent.change(input, { target: { value: "Kickoff" } });
     fireEvent.mouseDown(await screen.findByText("Kickoff meeting"));
 
@@ -331,7 +331,7 @@ describe("GraphPage", () => {
     renderPage();
     await screen.findByTestId("graph-counts");
 
-    const input = screen.getByLabelText("Search issues…");
+    const input = screen.getByLabelText("Search issues...");
     fireEvent.change(input, { target: { value: "Kickoff" } });
     fireEvent.mouseDown(await screen.findByText("Kickoff meeting"));
     fireEvent.click(screen.getByTestId("graph-menu-preview"));
@@ -350,7 +350,7 @@ describe("GraphPage", () => {
     await screen.findByTestId("graph-counts");
 
     // The row's stored code is the address the gantt quotes too.
-    const input = screen.getByLabelText("Search issues…");
+    const input = screen.getByLabelText("Search issues...");
     fireEvent.change(input, { target: { value: "L3-01-01" } });
     fireEvent.mouseDown(await screen.findByText("Site initiation"));
 
@@ -363,7 +363,7 @@ describe("GraphPage", () => {
     renderPage();
     await screen.findByTestId("graph-counts");
 
-    const input = screen.getByLabelText("Search issues…");
+    const input = screen.getByLabelText("Search issues...");
     fireEvent.change(input, { target: { value: "Site initiation" } });
     fireEvent.mouseDown(await screen.findByText("Site initiation"));
 

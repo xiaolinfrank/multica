@@ -4944,7 +4944,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 			StatusChanged:      statusChanged,
 			EnteredHandoffStep: handoff != nil,
 		},
-		h.issueTriggerWriteProbe(r, actorType, actorID, issue),
+		h.issueTriggerWriteProbe(r, actorType, actorID, workspaceID, issue),
 	)
 	logDeclinedIssueRun(r.Context(), issue, trigger)
 	runDecided := willRun
@@ -6181,7 +6181,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 					StatusChanged:      statusChanged,
 					EnteredHandoffStep: handoff != nil,
 				},
-				h.issueTriggerWriteProbe(r, actorType, actorID, issue),
+				h.issueTriggerWriteProbe(r, actorType, actorID, workspaceID, issue),
 			)
 			logDeclinedIssueRun(r.Context(), issue, trigger)
 			runDecided := willRun

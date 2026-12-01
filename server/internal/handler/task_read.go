@@ -43,7 +43,7 @@ func (h *Handler) loadTaskForRead(w http.ResponseWriter, r *http.Request) (db.Ag
 		if err != nil {
 			return fail(err)
 		}
-		if uuidToString(session.CreatorID) != userID {
+		if !h.requestIsUser(r, session.CreatorID) {
 			// A chat transcript belongs to its creator alone; to anyone else it
 			// does not exist rather than being merely forbidden.
 			writeError(w, http.StatusNotFound, "task not found")

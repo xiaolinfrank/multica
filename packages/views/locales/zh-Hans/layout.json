@@ -107,8 +107,7 @@
     "new_issue_shortcut": "C",
     "work_group": "工作",
     "ai_team_group": "AI 团队",
-    "unread_overflow": "99+",
-    "discord_card": {}
+    "unread_overflow": "99+"
   },
   "spaces": {
     "work": "工作",

@@ -21,7 +21,7 @@
   },
   "work": {
     "open": "打开原型",
-    "open_screen": "打开「{{screen}}」原型"
+    "open_screen": "打开\"{{screen}}\"原型"
   },
   "viewer": {
     "reload": "重新开始",

@@ -32,6 +32,10 @@ type AppConfig struct {
 	StarLoginEnabled      bool   `json:"star_login_enabled,omitempty"`
 	LocalDashboardEnabled bool   `json:"local_dashboard_enabled,omitempty"`
 	SingleOwner           bool   `json:"single_owner,omitempty"`
+	// AllowPrivateCliCallback mirrors ALLOW_PRIVATE_CLI_CALLBACK so self-hosted
+	// deployments on a private LAN can explicitly opt in to RFC 1918 IPv4 CLI
+	// callbacks. Omitted when false so loopback-only remains the safe default.
+	AllowPrivateCliCallback bool `json:"allow_private_cli_callback,omitempty"`
 	// WorkspaceCreationDisabled mirrors the server-side
 	// DISABLE_WORKSPACE_CREATION env var so the UI can hide every
 	// "Create workspace" affordance on self-hosted instances. Omitted
@@ -178,6 +182,7 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 		StarLoginEnabled:                   h.StarLoginConfigured,
 		LocalDashboardEnabled:              h.LocalDashboard != nil,
 		SingleOwner:                        singleOwnerMode(),
+		AllowPrivateCliCallback:            os.Getenv("ALLOW_PRIVATE_CLI_CALLBACK") == "true",
 		WorkspaceCreationDisabled:          os.Getenv("DISABLE_WORKSPACE_CREATION") == "true",
 	}
 	if h.Storage != nil {

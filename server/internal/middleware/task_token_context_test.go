@@ -43,7 +43,7 @@ func TestAuthTaskTokenContextCarriesOnlyVerifiedBinding(t *testing.T) {
 	id := func(n byte) pgtype.UUID { return pgtype.UUID{Bytes: [16]byte{n}, Valid: true} }
 	token := db.TaskToken{ID: id(1), TaskID: id(2), AgentID: id(3), WorkspaceID: id(4), UserID: id(5), TokenHash: auth.HashToken("mat_directory-test"), ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true}}
 	var observed TaskTokenIdentity
-	h := Auth(db.New(taskIdentityDB{token: token, t: t}), nil, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := Auth(db.New(taskIdentityDB{token: token, t: t}), nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var ok bool
 		observed, ok = TaskTokenIdentityFromContext(r.Context())
 		if !ok {
@@ -72,7 +72,7 @@ func TestAuthTaskTokenContextCarriesOnlyVerifiedBinding(t *testing.T) {
 }
 func TestAuthTaskTokenContextDoesNotSurviveHumanReauthentication(t *testing.T) {
 	stale := TaskTokenIdentity{ID: pgtype.UUID{Bytes: [16]byte{1}, Valid: true}}
-	h := Auth(nil, nil, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := Auth(nil, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := TaskTokenIdentityFromContext(r.Context()); ok {
 			t.Fatal("task identity survived human authentication")
 		}

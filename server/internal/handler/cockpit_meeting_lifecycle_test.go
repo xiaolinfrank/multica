@@ -42,7 +42,7 @@ func TestCockpitMeetingLifecycleHTTPPreservesLegacyWorkflowAndScope(t *testing.T
 	foreign := cockpitMeetingFixture(t, "other lifecycle")
 	callLifecycle(t, testHandler.GetCockpitMeetingLifecycle, "GET", foreign, m.ID, "", "", nil).Want(404)
 	r := testutil.WithURLParams(cockpitRequest("POST", "/occurrence", ws, map[string]any{"command_key": uuid.NewString(), "expected_revision": h.LifecycleRevision, "transition": "correct_times", "reason": "machine", "actual_ended_at": nil}), "meetingId", m.ID)
-	r.Header.Set("X-Actor-Source", "cloud_pat")
+	r.Header.Set("X-Actor-Source", "task_token")
 	testutil.Call(t, cockpitHandler(testHandler.ChangeCockpitMeetingOccurrence), r).Want(403)
 	callLifecycle(t, testHandler.ChangeCockpitMeetingOccurrence, "POST", ws, m.ID, "", "", map[string]any{"command_key": uuid.NewString(), "expected_revision": h.LifecycleRevision, "transition": "end", "run_id": uuid.NewString()}).Want(400)
 }

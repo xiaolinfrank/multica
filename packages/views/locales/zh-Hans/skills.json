@@ -60,7 +60,6 @@
     "created": "创建时间",
     "lock_tooltip": "只读——只有创建者或管理员能编辑",
     "unused": "— 未使用",
-    "by_creator": "由 {{name}} 创建",
     "source_manual": "手动创建",
     "source_runtime_named": "来自 {{name}}",
     "source_runtime_provider": "来自 {{provider}} 运行时",
@@ -281,7 +280,7 @@
     "delete_aria": "删除 skill",
     "delete_tooltip": "删除 skill",
     "tabs": {
-      "aria": "技能分区",
+      "aria": "skill 分区",
       "overview": "概览",
       "files_other": "文件 {{count}}"
     }
@@ -327,8 +326,6 @@
     "local": {
       "choose_folder": "选择文件夹",
       "choose_archive": "选择 .skill / .zip",
-      "folder_label": "文件夹",
-      "archive_label": "压缩包",
       "files_other": "{{count}} 个文件",
       "missing_skill_md": "这个文件夹不是 skill——里面没有 SKILL.md。",
       "too_large": "这个 skill 太大，无法导入。",
@@ -473,7 +470,7 @@
     }
   },
   "runtime_browse": {
-    "hint": "每个已连接运行时本机上安装的 skill（例如 ~/.claude/skills、~/.codex/skills）。仅供浏览——如需添加到本工作区，请用「新建 skill → 从运行时」。",
+    "hint": "每个已连接运行时本机上安装的 skill（例如 ~/.claude/skills、~/.codex/skills）。仅供浏览——如需添加到本工作区，请用\"新建 skill → 从运行时\"。",
     "refresh": "刷新"
   }
 }

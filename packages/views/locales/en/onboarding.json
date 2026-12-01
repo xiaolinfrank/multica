@@ -256,7 +256,7 @@
   },
   "welcome_after_onboarding": {
     "skip": {
-      "loading": "Setting up your workspace…",
+      "loading": "Setting up your workspace...",
       "title": "Welcome to BayClaw!",
       "subtitle": "We've added one issue to help you connect a runtime. When it's ready, start with Mika from Runtimes.",
       "got_it": "Got it",

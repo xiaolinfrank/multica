@@ -34,7 +34,7 @@ func TestSendCode_CooldownSkippedInDevCodeMode(t *testing.T) {
 	}
 
 	t.Run("dev code active: back-to-back sends both succeed", func(t *testing.T) {
-		t.Setenv("APP_ENV", "")
+		t.Setenv("APP_ENV", "development")
 		t.Setenv(devVerificationCodeEnv, "831204")
 		if code := sendCode(); code != http.StatusOK {
 			t.Fatalf("first send: expected 200, got %d", code)

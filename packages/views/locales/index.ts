@@ -4,6 +4,7 @@ import es from "./es";
 import fr from "./fr";
 import ja from "./ja";
 import ko from "./ko";
+import ptBR from "./pt-BR";
 import ru from "./ru";
 import zhHans from "./zh-Hans";
 import zhHant from "./zh-Hant";
@@ -21,4 +22,5 @@ export const RESOURCES: Record<SupportedLocale, LocaleResources> = {
   ru,
   fr,
   es,
+  "pt-BR": ptBR,
 };

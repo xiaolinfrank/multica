@@ -258,6 +258,7 @@ var concurrentIndexCleanups = map[string]string{
 	"963_cockpit_minutes_review_issue_index":                    "cockpit_minutes_review_issue_idx",
 	"964_cockpit_minutes_submission_index":                      "cockpit_minutes_submission_idx",
 	"965_cockpit_minutes_number_index":                          "cockpit_minutes_number_idx",
+	"758_verification_code_lockout_email_idx":                   "uq_verification_code_lockout_email",
 	"753_agent_task_queue_doc_idx":                              "idx_agent_task_queue_doc",
 	"749_app_tool_call_quota_period_scope_idx":                  "uq_app_tool_call_quota_period_scope",
 	"751_app_tool_call_workspace_metered_idx":                   "idx_app_tool_call_workspace_metered",

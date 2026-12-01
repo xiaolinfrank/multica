@@ -102,11 +102,7 @@
     "new_issue_shortcut": "C",
     "work_group": "Travail",
     "ai_team_group": "Équipe IA",
-    "unread_overflow": "99+",
-    "discord_card": {
-      "title": "Rejoignez notre Discord",
-      "dismiss": "Ignorer"
-    }
+    "unread_overflow": "99+"
   },
   "spaces": {
     "work": "Travail",

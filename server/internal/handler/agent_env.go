@@ -134,7 +134,7 @@ func (h *Handler) authorizeAgentEnv(w http.ResponseWriter, r *http.Request) (db.
 	// the task belongs to that agent — so this guard is precise and
 	// cannot be tricked by a member-supplied header.
 	actorType, _ := h.resolveActor(r, userID, workspaceID)
-	if actorType == "agent" {
+	if actsAsAgent(r, actorType) {
 		writeError(w, http.StatusForbidden, "agents may not access env management endpoints")
 		return db.Agent{}, db.Member{}, false
 	}
@@ -189,7 +189,11 @@ func (h *Handler) GetAgentEnv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	customEnv := unmarshalCustomEnv(agent)
+	customEnv, err := h.agentCustomEnv(agent)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to read env")
+		return
+	}
 
 	revealedKeys := sortedKeys(customEnv)
 	details, _ := json.Marshal(map[string]any{
@@ -247,7 +251,11 @@ func (h *Handler) UpdateAgentEnv(w http.ResponseWriter, r *http.Request) {
 		req.CustomEnv = map[string]string{}
 	}
 
-	existing := unmarshalCustomEnv(agent)
+	existing, err := h.agentCustomEnv(agent)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to read env")
+		return
+	}
 	merged, audit := mergeAgentEnv(existing, req.CustomEnv)
 	if len(merged) > 0 && h.rejectQoderOverrides(w, r, agent, qoderOverrides{customEnv: len(merged)}) {
 		return
@@ -256,6 +264,11 @@ func (h *Handler) UpdateAgentEnv(w http.ResponseWriter, r *http.Request) {
 	envBytes, err := json.Marshal(merged)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to encode env")
+		return
+	}
+	envBytes, envSealed, err := h.sealAgentCustomEnv(agent.WorkspaceID, envBytes)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to encrypt env")
 		return
 	}
 
@@ -270,8 +283,9 @@ func (h *Handler) UpdateAgentEnv(w http.ResponseWriter, r *http.Request) {
 	qtx := h.Queries.WithTx(tx)
 
 	updated, err := qtx.UpdateAgentCustomEnv(r.Context(), db.UpdateAgentCustomEnvParams{
-		ID:        agent.ID,
-		CustomEnv: envBytes,
+		ID:              agent.ID,
+		CustomEnv:       envBytes,
+		CustomEnvSealed: envSealed,
 	})
 	if err != nil {
 		slog.Warn("update agent custom_env failed",
@@ -374,17 +388,19 @@ func (h *Handler) ListWorkspaceEnv(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, WorkspaceEnvListResponse{
-		Agents:    buildWorkspaceEnvGroups(agents),
+		Agents:    h.buildWorkspaceEnvGroups(agents),
 		SharedEnv: sharedEnv,
 	})
 }
 
 // buildWorkspaceEnvGroups projects a list of agents into the env
 // overview wire shape: one group per non-archived agent, carrying its
-// sorted env var key names and never the values. Pure (no DB, no
-// request) so the value-omission and archived-skip invariants are unit
-// testable without a fixture.
+// sorted env var key names and never the values.
 func buildWorkspaceEnvGroups(agents []db.Agent) []WorkspaceEnvAgentGroup {
+	return (&Handler{}).buildWorkspaceEnvGroups(agents)
+}
+
+func (h *Handler) buildWorkspaceEnvGroups(agents []db.Agent) []WorkspaceEnvAgentGroup {
 	groups := make([]WorkspaceEnvAgentGroup, 0, len(agents))
 	for _, a := range agents {
 		if a.ArchivedAt.Valid {
@@ -394,14 +410,16 @@ func buildWorkspaceEnvGroups(agents []db.Agent) []WorkspaceEnvAgentGroup {
 		// JSON `null`. A null here would fail a strict client array schema
 		// (zod's `.default([])` only fills `undefined`, not `null`), which
 		// would degrade the whole overview to its empty fallback.
-		mcpServers := mcpServerEnvKeys(a.McpConfig)
+		rawMcpConfig, _ := h.agentMcpConfig(a)
+		mcpServers := mcpServerEnvKeys(rawMcpConfig)
 		if mcpServers == nil {
 			mcpServers = []WorkspaceEnvMcpServer{}
 		}
+		customEnv, _ := h.agentCustomEnv(a)
 		groups = append(groups, WorkspaceEnvAgentGroup{
 			AgentID:      uuidToString(a.ID),
 			AgentName:    a.Name,
-			Keys:         sortedKeys(unmarshalCustomEnv(a)),
+			Keys:         sortedKeys(customEnv),
 			McpServers:   mcpServers,
 			GatewayToken: hasGatewayToken(a.RuntimeConfig),
 		})
@@ -549,24 +567,6 @@ func mergeAgentEnv(existing, request map[string]string) (map[string]string, envA
 	sort.Strings(audit.changed)
 	sort.Strings(audit.preserved)
 	return merged, audit
-}
-
-// unmarshalCustomEnv decodes an agent's stored custom_env bytea into a
-// map, returning an empty (never nil) map so callers can iterate
-// safely.
-func unmarshalCustomEnv(a db.Agent) map[string]string {
-	out := map[string]string{}
-	if len(a.CustomEnv) == 0 {
-		return out
-	}
-	if err := json.Unmarshal(a.CustomEnv, &out); err != nil {
-		slog.Warn("failed to unmarshal agent custom_env", "agent_id", uuidToString(a.ID), "error", err)
-		return map[string]string{}
-	}
-	if out == nil {
-		return map[string]string{}
-	}
-	return out
 }
 
 func sortedKeys(m map[string]string) []string {

@@ -314,7 +314,7 @@ describe("CockpitPlanNodePicker", () => {
     const onSelect = vi.fn();
     show(onSelect);
     open();
-    fireEvent.change(screen.getByRole("textbox", { name: "Search by code or name…" }), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Search by code or name..." }), {
       target: { value: "01.02" },
     });
     expect(await screen.findByRole("button", { name: /01\.02\.01 Interface draft/ })).toBeInTheDocument();
@@ -332,7 +332,7 @@ describe("CockpitPlanNodePicker", () => {
     fireEvent.click(await screen.findByRole("button", { name: "01.02 Docking" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("the link could not be saved");
     // The tree is still there to try another row.
-    expect(screen.getByRole("textbox", { name: "Search by code or name…" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Search by code or name..." })).toBeInTheDocument();
   });
 
   it("displays plan codes on projects and modules when titles are stripped of prefixes", async () => {

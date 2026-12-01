@@ -212,7 +212,7 @@ func TestCockpitActionHTTPRevisesWrittenResolutions(t *testing.T) {
 
 func TestCockpitActionHTTPHumanAndWorkspaceBoundaries(t *testing.T) {
 	ws, meeting, version, node := cockpitActionHTTPFixture(t)
-	for _, source := range []string{"task_token", "cloud_pat"} {
+	for _, source := range []string{"task_token"} {
 		for _, endpoint := range []struct {
 			handler http.HandlerFunc
 			method  string

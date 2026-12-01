@@ -129,7 +129,13 @@ func (h *Handler) seedDefaultWorkspaceTeam(wsID, runtimeID pgtype.UUID, runtimeM
 		a := &preset.Agents[i]
 		id, ok := agentIDByName[a.Name]
 		if !ok {
-			created, err := h.Queries.CreateAgent(ctx, seedAgentParams(wsID, runtimeID, runtimeMode, ownerID, a))
+			params := seedAgentParams(wsID, runtimeID, runtimeMode, ownerID, a)
+			if err := h.sealAgentCreateSecrets(&params); err != nil {
+				slog.Warn("seed: seal agent secrets failed", "agent", a.Name, "error", err)
+				complete = false
+				continue
+			}
+			created, err := h.Queries.CreateAgent(ctx, params)
 			if err != nil {
 				slog.Warn("seed: create agent failed", "agent", a.Name, "error", err)
 				complete = false
@@ -187,7 +193,7 @@ func seedAgentParams(wsID, runtimeID pgtype.UUID, runtimeMode string, ownerID pg
 	if len(a.McpConfig) > 0 {
 		mc = []byte(a.McpConfig)
 	}
-	return db.CreateAgentParams{
+	params := db.CreateAgentParams{
 		WorkspaceID:   wsID,
 		Name:          a.Name,
 		Description:   a.Description,
@@ -206,12 +212,11 @@ func seedAgentParams(wsID, runtimeID pgtype.UUID, runtimeMode string, ownerID pg
 		PermissionMode:     "public_to",
 		MaxConcurrentTasks: maxTasks,
 		OwnerID:            ownerID,
-		CustomEnv:          []byte("{}"),
-		CustomArgs:         []byte("[]"),
-		McpConfig:          mc,
 		Model:              pgtype.Text{},
 		ThinkingLevel:      pgtype.Text{},
 	}
+	setPlainAgentCreateSecrets(&params, []byte("{}"), []byte("[]"), mc)
+	return params
 }
 
 func (h *Handler) seedInlineSkill(ctx context.Context, wsID, ownerID pgtype.UUID, s *seed.PresetSkillInline) (pgtype.UUID, error) {

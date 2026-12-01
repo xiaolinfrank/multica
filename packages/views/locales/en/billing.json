@@ -406,7 +406,7 @@
   "balance": {
     "title": "Balance",
     "credits_suffix": "credits",
-    "meta": "raw micro: {{micro}} · owner: {{owner}}… · updated {{updated}}"
+    "meta": "raw micro: {{micro}} · owner: {{owner}}... · updated {{updated}}"
   },
   "buy": {
     "title": "Buy credits / Manage billing",
@@ -423,12 +423,12 @@
     "toast_portal_failed": "Portal failed"
   },
   "checkout": {
-    "session_label": "Checkout session {{prefix}}…",
-    "loading": "Loading order status…",
+    "session_label": "Checkout session {{prefix}}...",
+    "loading": "Loading order status...",
     "fetch_failed": "Failed to fetch status: {{error}}",
     "fetch_failed_unknown": "unknown error",
     "final_status": "Final status: {{status}}",
-    "polling_status": "Polling status… current: {{status}}",
+    "polling_status": "Polling status... current: {{status}}",
     "status_unknown": "unknown",
     "label_order": "Order",
     "label_tier": "Tier",
@@ -448,7 +448,7 @@
     "title": "Credit batches",
     "empty": "No batches yet.",
     "remaining_over_total": "{{remaining}} / {{total}} credits",
-    "id_suffix": "{{id}}…",
+    "id_suffix": "{{id}}...",
     "consumed": "Consumed: {{value}} credits",
     "expires_suffix": " · expires {{value}}",
     "never_expires_suffix": " · never expires"

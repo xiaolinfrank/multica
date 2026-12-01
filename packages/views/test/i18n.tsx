@@ -14,16 +14,16 @@ import type { LocaleResources, SupportedLocale } from "@multica/core/i18n";
 // keeps Testing Library's API without importing every language into each file.
 // Discover namespaces from disk; the parity test checks production registration.
 const localesDir = join(dirname(fileURLToPath(import.meta.url)), "../locales");
-const namespaces = readdirSync(join(localesDir, "en"))
-  .filter((name) => name.endsWith(".json"));
 const localeCache = new Map<SupportedLocale, LocaleResources>();
 
 function loadLocale(locale: SupportedLocale): LocaleResources {
   let resources = localeCache.get(locale);
   if (!resources) {
+    const localeDir = join(localesDir, locale);
+    const namespaces = readdirSync(localeDir).filter((name) => name.endsWith(".json"));
     resources = Object.fromEntries(namespaces.map((filename) => [
       filename.slice(0, -5),
-      JSON.parse(readFileSync(join(localesDir, locale, filename), "utf8")),
+      JSON.parse(readFileSync(join(localeDir, filename), "utf8")),
     ]));
     localeCache.set(locale, resources);
   }

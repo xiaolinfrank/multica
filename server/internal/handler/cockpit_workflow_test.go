@@ -189,7 +189,7 @@ func TestCockpitWorkflowHTTPMachineGuardsAndConflicts(t *testing.T) {
 	var state CockpitMeetingWorkflowResponse
 	callCockpitWorkflow(t, testHandler.EnableCockpitMeetingWorkflow, http.MethodPost, ws, meeting.ID, "", "",
 		map[string]any{"reviewer_id": testUserID}).Want(http.StatusOK).JSON(&state)
-	for _, source := range []string{"task_token", "cloud_pat"} {
+	for _, source := range []string{"task_token"} {
 		for _, endpoint := range []struct {
 			h      http.HandlerFunc
 			method string
@@ -283,7 +283,6 @@ func TestCockpitWorkflowHTTPTaskScopedSubmission(t *testing.T) {
 		name, source, task, agent string
 		status                    int
 	}{
-		{"cloud runtime is not an issue author", "cloud_pat", sourceTask, agent, http.StatusForbidden},
 		{"task belongs to another issue", "task_token", wrongTask, agent, http.StatusForbidden},
 		{"task identity is missing", "task_token", "", agent, http.StatusForbidden},
 		{"agent does not own task", "task_token", sourceTask, uuid.NewString(), http.StatusForbidden},

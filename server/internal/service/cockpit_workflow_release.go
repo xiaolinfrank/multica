@@ -70,7 +70,10 @@ func (s *IssueService) ReleaseCockpitMeetingMinutes(ctx context.Context, p Cockp
 		if !allowed {
 			return ErrCockpitWorkflowForbidden
 		}
-		overlay = s.TaskService.buildRuntimeMCPOverlay(ctx, p.ActorID, agent)
+		overlay, err = s.TaskService.buildRuntimeMCPOverlay(ctx, p.ActorID, agent)
+		if err != nil {
+			return err
+		}
 	}
 	tx, q, work, err := s.beginCockpitWorkflow(ctx, p)
 	if err != nil {

@@ -327,7 +327,7 @@ describe("IssueScopePicker", () => {
 
     show(vi.fn());
     fireEvent.click(screen.getByRole("button", { name: "Ownership" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Search work items…" }), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Search work items..." }), {
       target: { value: "01.02" },
     });
 
@@ -468,7 +468,7 @@ describe("IssueScopePicker", () => {
     show(vi.fn(), { project_id: null, module_id: null, work_item_id: null },
       { scopeConstraint: { projectId: PROJECT_ID, moduleId: MODULE_ID } });
     fireEvent.click(screen.getByRole("button", { name: "Ownership" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Search work items…" }), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Search work items..." }), {
       target: { value: "draft" },
     });
     // Bounded server-side: another project's rows must not fill the first
