@@ -9,6 +9,8 @@ import {
   session,
 } from "electron";
 import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
 import type {
   OpenLocalPathResult,
   ShellConfig,
@@ -47,6 +49,15 @@ import {
   openExternalSafely,
   shouldTrustCertificateError,
 } from "./window-security";
+import {
+  canReplaceMacAppInPlace,
+  checkForUpdates,
+  downloadAndVerifyUpdate,
+  launchWindowsUpdate,
+  resolveMacAppBundlePath,
+  stageAndLaunchMacUpdate,
+  type AvailableUpdate,
+} from "./updater";
 
 const APP_NAME = "BayClaw";
 
@@ -57,6 +68,10 @@ let mainWindow: BrowserWindow | null = null;
 let setupWindow: BrowserWindow | null = null;
 let windowStateFile = "";
 let ipcRegistered = false;
+let checkInProgress = false;
+let updateInProgress = false;
+let dismissedUpdateVersion = "";
+let startupUpdateTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingProtocolPaths: string[] = [];
 
 function configPath(): string {
@@ -305,6 +320,7 @@ function createMainWindow(config: ShellConfig): BrowserWindow {
 
   attachNavigationGuards(win);
   configureContentWindow(win);
+  scheduleStartupUpdateCheck(win);
   loadServerIntoWindow(win, config);
   return win;
 }
@@ -442,11 +458,308 @@ function destroyMainWindowPreservingState(): void {
   mainWindow = null;
 }
 
+/** Persists geometry before the process exits for an update. */
+function flushWindowState(): void {
+  if (!windowStateFile || !mainWindow || mainWindow.isDestroyed()) return;
+  const state = snapshotWindowState(mainWindow);
+  if (state) saveWindowStateSync(windowStateFile, state);
+}
+
+function showMessageBox(
+  options: Electron.MessageBoxOptions,
+): Promise<Electron.MessageBoxReturnValue> {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    return dialog.showMessageBox(mainWindow, options);
+  }
+  return dialog.showMessageBox(options);
+}
+
+/**
+ * Reflects download progress on the taskbar/dock. `progress` of -1 clears it;
+ * anything above 1 renders the platform's indeterminate state.
+ */
+function setUpdateProgress(
+  win: BrowserWindow | null,
+  progress: number,
+  label?: string,
+): void {
+  if (!win || win.isDestroyed()) return;
+  win.setProgressBar(progress);
+  win.setTitle(label ? `${APP_NAME} — ${label}` : APP_NAME);
+}
+
+function canPerformInPlaceUpdate(): boolean {
+  if (!app.isPackaged) return false;
+  if (process.platform === "darwin") {
+    const bundlePath = resolveMacAppBundlePath(process.execPath);
+    return !!bundlePath && canReplaceMacAppInPlace(bundlePath).ok;
+  }
+  return process.platform === "win32";
+}
+
+function inPlaceUnavailableExplanation(): string {
+  if (!app.isPackaged) {
+    return "This copy is running from a development build, so it cannot replace itself.";
+  }
+  if (process.platform === "darwin") {
+    const bundlePath = resolveMacAppBundlePath(process.execPath);
+    if (bundlePath && canReplaceMacAppInPlace(bundlePath).reason === "translocated_or_volume") {
+      return "The app is running from a read-only disk image or a translocated location. Move it to Applications, or download the update instead.";
+    }
+    return "The app bundle is not writable. Move it to Applications, or download the update instead.";
+  }
+  return "One-click updates are not supported on this platform.";
+}
+
+async function performOneClickUpdate(
+  config: ShellConfig,
+  update: AvailableUpdate,
+): Promise<void> {
+  if (updateInProgress) return;
+  updateInProgress = true;
+
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "bayclaw-update-"));
+  fs.chmodSync(workDir, 0o700);
+
+  try {
+    const fileName =
+      update.target.kind === "macos-zip" ? "update.zip" : "update-setup.exe";
+    const destinationPath = path.join(workDir, fileName);
+    let lastProgressAt = 0;
+
+    await downloadAndVerifyUpdate({
+      url: update.target.url,
+      serverUrl: config.serverUrl,
+      allowSelfSignedCert: config.allowSelfSignedCert,
+      expectedSha256: update.target.sha256,
+      ...(update.target.size !== undefined ? { expectedSize: update.target.size } : {}),
+      destinationPath,
+      onProgress: ({ receivedBytes, totalBytes }) => {
+        const now = Date.now();
+        if (now - lastProgressAt < 200) return;
+        lastProgressAt = now;
+        const ratio = totalBytes > 0 ? Math.min(1, receivedBytes / totalBytes) : -1;
+        const percent =
+          totalBytes > 0 ? Math.floor((receivedBytes / totalBytes) * 100) : 0;
+        setUpdateProgress(
+          mainWindow,
+          ratio,
+          `Downloading update v${update.version} (${percent}%)…`,
+        );
+      },
+    });
+
+    if (process.platform === "darwin") {
+      const bundlePath = resolveMacAppBundlePath(process.execPath);
+      if (!bundlePath) throw new Error("Could not locate the BayClaw application bundle");
+      setUpdateProgress(mainWindow, 2, "Installing update…");
+      await stageAndLaunchMacUpdate({
+        zipPath: destinationPath,
+        appBundlePath: bundlePath,
+        workDir,
+      });
+      setUpdateProgress(mainWindow, -1);
+      flushWindowState();
+      app.quit();
+      return;
+    }
+
+    if (process.platform === "win32") {
+      launchWindowsUpdate({
+        installerPath: destinationPath,
+        isPortable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
+      });
+      setUpdateProgress(mainWindow, -1);
+      flushWindowState();
+      app.quit();
+      return;
+    }
+
+    throw new Error("One-click updates are not supported on this platform");
+  } catch (error) {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    setUpdateProgress(mainWindow, -1);
+    updateInProgress = false;
+
+    const detail = error instanceof Error ? error.message : String(error);
+    const fallback = update.target.fallbackUrl ?? update.target.url;
+    const result = await showMessageBox({
+      type: "error",
+      title: `${APP_NAME} could not install the update`,
+      message: "The update could not be downloaded or installed.",
+      detail,
+      buttons: fallback ? ["Download in Browser", "Close"] : ["Close"],
+      defaultId: 0,
+      cancelId: fallback ? 1 : 0,
+    });
+    if (fallback && result.response === 0) {
+      await openExternalSafely(fallback);
+    }
+  }
+}
+
+async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
+  if (updateInProgress) {
+    if (options.manual) {
+      await showMessageBox({
+        type: "info",
+        title: `${APP_NAME} update`,
+        message: "An update is already being downloaded.",
+        buttons: ["OK"],
+      });
+    }
+    return;
+  }
+  if (checkInProgress) return;
+  checkInProgress = true;
+
+  try {
+    const config = currentConfig;
+    if (!config) {
+      if (options.manual) {
+        await showMessageBox({
+          type: "info",
+          title: `${APP_NAME} update`,
+          message: "Set the server address in Server Settings before checking for updates.",
+          buttons: ["OK"],
+        });
+      }
+      return;
+    }
+
+    const result = await checkForUpdates({
+      serverUrl: config.serverUrl,
+      allowSelfSignedCert: config.allowSelfSignedCert,
+      currentVersion: app.getVersion(),
+    });
+
+    switch (result.status) {
+      case "not-configured":
+        if (options.manual) {
+          await showMessageBox({
+            type: "info",
+            title: `${APP_NAME} update`,
+            message: "No update feed is configured on this server.",
+            buttons: ["OK"],
+          });
+        }
+        return;
+
+      case "error":
+        if (options.manual) {
+          await showMessageBox({
+            type: "error",
+            title: `${APP_NAME} update`,
+            message: "Could not check for updates.",
+            detail: result.error,
+            buttons: ["OK"],
+          });
+        }
+        return;
+
+      case "up-to-date":
+        if (options.manual) {
+          await showMessageBox({
+            type: "info",
+            title: `${APP_NAME} update`,
+            message: `${APP_NAME} v${result.currentVersion} is up to date.`,
+            buttons: ["OK"],
+          });
+        }
+        return;
+
+      case "unsupported-platform":
+        if (options.manual) {
+          await showMessageBox({
+            type: "info",
+            title: `${APP_NAME} update`,
+            message: `Version ${result.latestVersion} is available, but this server has no package for ${result.targetKey}.`,
+            buttons: ["OK"],
+          });
+        }
+        return;
+
+      case "update-available": {
+        const update = result.update;
+        if (!options.manual && dismissedUpdateVersion === update.version) return;
+
+        const detailParts = [
+          update.notes,
+          `Current version: v${update.currentVersion}`,
+        ].filter(Boolean);
+
+        if (canPerformInPlaceUpdate()) {
+          const choice = await showMessageBox({
+            type: "info",
+            title: `${APP_NAME} update available`,
+            message: `${APP_NAME} v${update.version} is available.`,
+            detail: detailParts.join("\n\n"),
+            buttons: ["Update & Restart", "Later"],
+            defaultId: 0,
+            cancelId: 1,
+            noLink: true,
+          });
+          if (choice.response !== 0) {
+            dismissedUpdateVersion = update.version;
+            return;
+          }
+          await performOneClickUpdate(config, update);
+          return;
+        }
+
+        const unavailable = await showMessageBox({
+          type: "info",
+          title: `${APP_NAME} update available`,
+          message: `${APP_NAME} v${update.version} is available, but it cannot install itself here.`,
+          detail: [inPlaceUnavailableExplanation(), ...detailParts].join("\n\n"),
+          buttons: ["Download in Browser", "Later"],
+          defaultId: 0,
+          cancelId: 1,
+          noLink: true,
+        });
+        if (unavailable.response === 0) {
+          await openExternalSafely(update.target.fallbackUrl ?? update.target.url);
+        }
+        return;
+      }
+
+      default:
+        return;
+    }
+  } finally {
+    checkInProgress = false;
+  }
+}
+
+/**
+ * A packaged build checks silently once shortly after launch. Development and
+ * unconfigured checkouts stay quiet unless explicitly opted in.
+ */
+function scheduleStartupUpdateCheck(win: BrowserWindow): void {
+  if (!app.isPackaged && process.env.BAYCLAW_CHECK_UPDATES_ON_START !== "1") return;
+  win.webContents.once("did-finish-load", () => {
+    if (startupUpdateTimer) {
+      clearTimeout(startupUpdateTimer);
+    }
+    startupUpdateTimer = setTimeout(() => {
+      startupUpdateTimer = null;
+      void runUpdateCheck({ manual: false });
+    }, 8000);
+  });
+}
+
+function clearStartupUpdateTimer(): void {
+  if (!startupUpdateTimer) return;
+  clearTimeout(startupUpdateTimer);
+  startupUpdateTimer = null;
+}
+
 function applyConfig(config: ShellConfig): void {
   currentConfig = config;
   collabSpaceHostCache = "";
   collabSpaceHostPromise = null;
 
+  clearStartupUpdateTimer();
   if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
   setupWindow = null;
   destroyMainWindowPreservingState();
@@ -588,6 +901,9 @@ function buildApplicationMenu(): void {
       openServerSettings: () => {
         void showSetupWindow();
       },
+      checkForUpdates: () => {
+        void runUpdateCheck({ manual: true });
+      },
       goBack: () => navigateHistory("back"),
       goForward: () => navigateHistory("forward"),
       copyCurrentUrl: () => {
@@ -679,6 +995,10 @@ if (!gotSingleInstanceLock) {
 
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") app.quit();
+  });
+
+  app.on("before-quit", () => {
+    clearStartupUpdateTimer();
   });
 
   app.on("activate", () => {

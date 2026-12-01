@@ -29,6 +29,7 @@ apps/desktop-shell/
   src/main/downloads.ts        Attachment download URL guard + save naming
   src/main/context-menu.ts     Native right-click menu for unhandled clicks
   src/main/menu.ts             Application menu template
+  src/main/updater.ts          Self-hosted update check, download, and apply
   src/main/nas-path.ts         macOS mount/stat and Windows UNC handling
   src/main/setup-page.ts       Self-contained first-run settings screen
   src/main/index.ts            Lifecycle, protocol registration, IPC, menus
@@ -131,6 +132,67 @@ Artifacts land in `release/` (`bayclaw-shell-<version>-mac-<arch>.{dmg,zip}`,
 `bayclaw-shell-<version>-win-<arch>-{setup,portable}.exe`). `notarize: false`
 in `electron-builder.yml` keeps local builds unsigned; release pipelines can
 override it through the usual electron-builder environment variables.
+
+## Auto-update (self-hosted)
+
+The shell checks its own server for updates. Nothing phones home: the feed lives
+at `${serverUrl}/downloads/shell/latest.json`, and every artifact must resolve to
+the same origin as `serverUrl`.
+
+```bash
+# Write latest.json next to the packaged artifacts (default directory).
+pnpm --filter @bayclaw/desktop-shell manifest
+
+# Or point at another directory / version, and choose a base path.
+node apps/desktop-shell/scripts/generate-update-manifest.mjs \
+  --dir=release/enterprise-preconfigured \
+  --version=0.2.0 \
+  --base-path=/downloads/shell \
+  --notes="Release notes"
+```
+
+The generated manifest records the real SHA-256 and byte size of every artifact:
+
+```json
+{
+  "version": "0.2.0",
+  "targets": {
+    "darwin-arm64": {
+      "url": "/downloads/shell/bayclaw-shell-0.2.0-mac-arm64.zip",
+      "sha256": "<64 lowercase hex chars>",
+      "size": 123456789,
+      "kind": "macos-zip",
+      "fallbackUrl": "/downloads/shell/bayclaw-shell-0.2.0-mac-arm64.dmg"
+    }
+  }
+}
+```
+
+Behavior:
+
+- **Same-origin only.** The manifest URL, every artifact URL, and every HTTP
+  redirect hop must stay on the configured server origin. Cross-origin and
+  protocol-relative URLs are refused, so a compromised feed cannot send the shell
+  to another host.
+- **Verified before applied.** The download is streamed while hashing and the
+  SHA-256 must match (`crypto.timingSafeEqual`) before anything is extracted or
+  executed. A size mismatch, checksum mismatch, or oversized payload removes the
+  partial file and aborts.
+- **macOS.** A packaged `.app` in a writable location downloads the zip, unpacks
+  it, and a detached helper script swaps the bundle after the app quits, clears
+  the quarantine attribute, and relaunches. Read-only volumes and Gatekeeper
+  App Translocation cannot be replaced in place, so the shell offers the
+  browser download from `fallbackUrl` instead.
+- **Windows.** A packaged install runs the NSIS installer silently
+  (`--updated --force-run /S`) and relaunches. Portable builds open the
+  interactive installer so the user can choose the destination.
+- **No downgrades.** The advertised version must be strictly newer than the
+  running `app.getVersion()`.
+
+A packaged build checks silently a few seconds after launch. Set
+`BAYCLAW_CHECK_UPDATES_ON_START=1` to run the same check from a development
+build. `Check for Updates…` in the app menu runs it on demand and reports the
+result.
 
 ## `bayclaw-open://` protocol
 

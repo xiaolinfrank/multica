@@ -2,6 +2,7 @@ import type { MenuItemConstructorOptions } from "electron";
 
 export interface ApplicationMenuActions {
   openServerSettings: () => void;
+  checkForUpdates: () => void;
   goBack: () => void;
   goForward: () => void;
   copyCurrentUrl: () => void;
@@ -73,11 +74,21 @@ function appMenu(
     accelerator: "CmdOrCtrl+,",
     click: () => actions.openServerSettings(),
   };
+  const checkForUpdates: MenuItemConstructorOptions = {
+    label: "Check for Updates…",
+    click: () => actions.checkForUpdates(),
+  };
 
   if (!isMac) {
     return {
       label: appName,
-      submenu: [serverSettings, { type: "separator" }, { role: "close" }, { role: "quit" }],
+      submenu: [
+        serverSettings,
+        checkForUpdates,
+        { type: "separator" },
+        { role: "close" },
+        { role: "quit" },
+      ],
     };
   }
 
@@ -87,6 +98,7 @@ function appMenu(
     label: appName,
     submenu: [
       { role: "about" },
+      checkForUpdates,
       { type: "separator" },
       serverSettings,
       { type: "separator" },

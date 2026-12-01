@@ -6,6 +6,7 @@ import { buildApplicationMenuTemplate } from "./menu";
 function createActions() {
   return {
     openServerSettings: vi.fn(),
+    checkForUpdates: vi.fn(),
     goBack: vi.fn(),
     goForward: vi.fn(),
     copyCurrentUrl: vi.fn(),
@@ -76,6 +77,13 @@ describe("buildApplicationMenuTemplate on macOS", () => {
     expect(settings.accelerator).toBe("CmdOrCtrl+,");
   });
 
+  it("puts Check for Updates directly after about", () => {
+    const submenu = submenuOf(findMenu(template, "BayClaw"));
+    const aboutIndex = submenu.findIndex((item) => item.role === "about");
+    expect(aboutIndex).toBe(0);
+    expect(submenu[aboutIndex + 1]?.label).toBe("Check for Updates…");
+  });
+
   it("keeps the app menu lifecycle roles", () => {
     const appRoles = roles(findMenu(template, "BayClaw"));
     expect(appRoles).toEqual(
@@ -112,6 +120,7 @@ describe("buildApplicationMenuTemplate on macOS", () => {
     });
 
     invoke(findItem(findMenu(menuTemplate, "BayClaw"), "Server Settings…"));
+    invoke(findItem(findMenu(menuTemplate, "BayClaw"), "Check for Updates…"));
     const navigate = findMenu(menuTemplate, "Navigate");
     invoke(findItem(navigate, "Back"));
     invoke(findItem(navigate, "Forward"));
@@ -119,6 +128,7 @@ describe("buildApplicationMenuTemplate on macOS", () => {
     invoke(findItem(navigate, "Open Current Page in Browser"));
 
     expect(actions.openServerSettings).toHaveBeenCalledTimes(1);
+    expect(actions.checkForUpdates).toHaveBeenCalledTimes(1);
     expect(actions.goBack).toHaveBeenCalledTimes(1);
     expect(actions.goForward).toHaveBeenCalledTimes(1);
     expect(actions.copyCurrentUrl).toHaveBeenCalledTimes(1);
@@ -147,6 +157,15 @@ describe("buildApplicationMenuTemplate on Windows and Linux", () => {
         expect(roles(appMenu)).toEqual(expect.arrayContaining(["close", "quit"]));
       });
 
+      it("puts Check for Updates directly after Server Settings", () => {
+        const submenu = submenuOf(findMenu(template, "BayClaw"));
+        const settingsIndex = submenu.findIndex(
+          (item) => item.label === "Server Settings…",
+        );
+        expect(settingsIndex).toBeGreaterThanOrEqual(0);
+        expect(submenu[settingsIndex + 1]?.label).toBe("Check for Updates…");
+      });
+
       it("uses Alt+Left / Alt+Right for Navigate", () => {
         const navigate = findMenu(template, "Navigate");
         expect(findItem(navigate, "Back").accelerator).toBe("Alt+Left");
@@ -162,6 +181,7 @@ describe("buildApplicationMenuTemplate on Windows and Linux", () => {
         });
 
         invoke(findItem(findMenu(menuTemplate, "BayClaw"), "Server Settings…"));
+        invoke(findItem(findMenu(menuTemplate, "BayClaw"), "Check for Updates…"));
         const navigate = findMenu(menuTemplate, "Navigate");
         invoke(findItem(navigate, "Back"));
         invoke(findItem(navigate, "Forward"));
@@ -169,6 +189,7 @@ describe("buildApplicationMenuTemplate on Windows and Linux", () => {
         invoke(findItem(navigate, "Open Current Page in Browser"));
 
         expect(localActions.openServerSettings).toHaveBeenCalledTimes(1);
+        expect(localActions.checkForUpdates).toHaveBeenCalledTimes(1);
         expect(localActions.goBack).toHaveBeenCalledTimes(1);
         expect(localActions.goForward).toHaveBeenCalledTimes(1);
         expect(localActions.copyCurrentUrl).toHaveBeenCalledTimes(1);
