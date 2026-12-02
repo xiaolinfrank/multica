@@ -16,6 +16,7 @@ Dans un [espace de travail](/workspaces), les rôles `owner`, `admin` et `member
 | Modifier les paramètres de l'espace de travail | ✓ | ✓ | — |
 | Inviter un `admin` ou un `member` | ✓ | ✓ | — |
 | Modifier ou retirer un `admin` ou un `member` | ✓ | ✓ | — |
+| Examiner les demandes d'adhésion | ✓ | ✓ | — |
 | Accorder ou révoquer le rôle `owner`, retirer un `owner` | ✓ | — | — |
 | Supprimer l'espace de travail | ✓ | — | — |
 
@@ -43,6 +44,10 @@ Le lien d'invitation n'apparaît que dans l'e-mail ; il n'existe aucun endroit d
 
 Pour obtenir un lien à transmettre directement, générez-en un dans l'onglet **Liens de partage** de **Paramètres → Membres** en choisissant un rôle et une durée de validité. Toute personne qui a ce lien peut rejoindre l'espace de travail avec le rôle choisi, jusqu'à ce qu'il expire ou soit révoqué.
 
+## Examiner les demandes d'adhésion [#review-join-requests]
+
+Un espace de travail découvrable ([Espaces de travail](/workspaces#discover-and-join)) permet aux personnes connectées de demander à le rejoindre. `owner` et `admin` répondent dans **Paramètres → Membres → Demandes d'adhésion**, où l'onglet et l'élément de la barre latérale affichent le nombre en attente, ou depuis la carte d'approbation dans la boîte de réception. **Approuver** ajoute la personne avec `member` par défaut ou `admin` ; **Refuser** enregistre une note facultative. Le demandeur voit le résultat dans **Découvrir les espaces de travail**, et une approbation lui ouvre l'espace de travail.
+
 ## Invités
 
 Un invité ne voit que les projets partagés avec lui. Dans ces projets, il peut lire les tâches, les commenter, y réagir et les suivre ; il ne peut ni créer ni modifier de tâches, ni lancer ou mentionner d'agents, ni ouvrir les paramètres de l'espace de travail, et il ne voit aucun autre projet, agent, autopilot ou runtime.
@@ -55,6 +60,10 @@ Dans la liste des membres, ouvrez le menu d'actions à droite d'un membre et cho
 
 Un `admin` peut faire passer un membre de `admin` à `member` et inversement, et peut retirer les membres qui ont l'un de ces deux rôles. Tout changement impliquant `owner` — promotion, modification ou retrait — ne peut être effectué que par un `owner`.
 
+## Transférer la propriété [#transfer-ownership]
+
+Un `owner` peut confier l'espace de travail à un membre qui n'est pas invité depuis **Paramètres → Général → Zone de danger → Transférer la propriété**, en choisissant de rester `admin` ou `member`. Le transfert est atomique : l'espace de travail n'est jamais sans propriétaire. Utilisez-le quand le seul `owner` veut partir sans supprimer l'espace de travail.
+
 ## Retirer un membre
 
 Un membre retiré perd immédiatement l'accès à l'espace de travail. Les tâches, commentaires et autres traces de collaboration qu'il a créés restent dans l'espace de travail.
@@ -62,6 +71,10 @@ Un membre retiré perd immédiatement l'accès à l'espace de travail. Les tâch
 <Callout type="warning">
 Retirer un membre désactive aussi les runtimes dont il est propriétaire, archive les agents qui y sont liés et annule les exécutions non terminées. Les agents qu'il possède sur les runtimes d'autres membres sont aussi archivés, les exécutions qu'il a lancées sur n'importe quel agent sont annulées, ses autopilots sont mis en pause et ses réveils sont arrêtés. Les agents intégrés qu'il possède, comme Mika, sont transférés à un administrateur de l'espace de travail. Les autorisations que le membre avait reçues dans les périmètres d'accès des agents sont également supprimées, et ne sont pas rétablies automatiquement s'il rejoint de nouveau l'espace de travail.
 </Callout>
+
+## Quitter un espace de travail [#leave-workspace]
+
+Tout membre qui n'est pas le dernier `owner`, invités compris, peut quitter depuis le menu d'une tuile d'espace de travail dans le sélecteur ; les membres peuvent aussi utiliser leur propre ligne dans **Paramètres → Membres**. Le dernier `owner` doit d'abord transférer la propriété. Quitter retire votre appartenance et désactive les runtimes dont vous êtes propriétaire ; les tâches et commentaires restent dans l'espace de travail, et revenir exige une nouvelle invitation ou une demande d'adhésion approuvée. Consultez [Espaces de travail](/workspaces#switch-and-leave).
 
 ## Étapes suivantes
 

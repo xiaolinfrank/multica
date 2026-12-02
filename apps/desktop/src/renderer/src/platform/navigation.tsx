@@ -55,6 +55,21 @@ function tryRouteToOverlay(path: string): boolean {
     overlay.open({ type: "invitations" });
     return true;
   }
+  if (path === paths.discoverWorkspaces()) {
+    overlay.open({ type: "discover-workspaces" });
+    return true;
+  }
+  {
+    const { pathname, suffix } = splitTabUrl(path);
+    if (pathname === "/join") {
+      const query = suffix.split("#")[0];
+      const code = new URLSearchParams(
+        query.startsWith("?") ? query.slice(1) : "",
+      ).get("code") ?? "";
+      overlay.open({ type: "join-share-link", code });
+      return true;
+    }
+  }
   if (path.startsWith("/invite/") && !workspaceSlugForPath(path)) {
     let id = "";
     try {

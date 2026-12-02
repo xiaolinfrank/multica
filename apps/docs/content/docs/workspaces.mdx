@@ -38,13 +38,25 @@ The creator automatically becomes an `owner`.
 After the issue prefix changes, every issue immediately switches to the new number (`MUL-5` becomes `NEW-5`), but the old numbers in PRs, branch names, and chat history do not update.
 </Callout>
 
-## Switch and leave
+### NAS shared directory [#nas-directory]
+
+A workspace can keep meeting folders and delivery directories on a NAS share instead of the machine running the desktop app. `owner` and `admin` turn that on with **NAS shared directory** in **Settings → General → Workspace access**. When it is off, a new meeting is created without a directory, and folder scanning, directory columns, and NAS export stay hidden; existing folders are never moved or deleted. If the deployment configures no NAS host, the switch warns and paths open locally.
+
+## Discover and join workspaces [#discover-and-join]
+
+Workspaces are discoverable by default. A signed-in person opens **Discover workspaces** from the workspace switcher, searches the directory, and chooses **Request to join** on a workspace they can see; the request may carry a short message. `owner` and `admin` can turn **List in workspace directory** off in **Settings → General → Workspace access** to keep a personal or test workspace out of the directory. Existing members keep their access either way.
+
+**Discover workspaces** lists pending invitations first, then your own requests, then the directory with each workspace's member count and administrators. An administrator approves a request with the `member` or `admin` role, and the page opens that workspace for you when the approval arrives. You can withdraw a pending request at any time.
+
+People with no workspace land on **Discover workspaces** after signing in, including people who just left their last workspace, so nobody has to log out to find a team again. When workspace creation is enabled, the page also offers **Didn't find your team? Create a new workspace**.
+
+## Switch and leave [#switch-and-leave]
 
 One account can join multiple workspaces. Switching only changes what you are currently viewing; it moves no data.
 
-After leaving a workspace, you need a new invitation to return. Leaving also deactivates the runtimes you own, archives the agents bound to them, and cancels their unfinished runs.
+After leaving a workspace, you need a new invitation or an approved join request to return. Leaving also deactivates the runtimes you own, archives the agents bound to them, and cancels their unfinished runs.
 
-The last `owner` cannot leave; promote another member to `owner` first.
+The last `owner` cannot leave; [transfer ownership](/members-roles#transfer-ownership) or promote another member first. Any other member, including a guest, can leave from a workspace tile's menu in the workspace switcher; members can also leave from their own row in **Settings → Members**.
 
 ## Delete a workspace
 

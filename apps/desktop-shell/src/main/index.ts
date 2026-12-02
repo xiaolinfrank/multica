@@ -19,6 +19,7 @@ import os from "node:os";
 import type {
   InboxOpenPayload,
   NativeNotificationPayload,
+  OpenLocalPathOptions,
   OpenLocalPathResult,
   ShellConfig,
   ShellInfo,
@@ -1276,13 +1277,26 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     "shell:open-local-path",
-    async (event, rawPath: unknown): Promise<OpenLocalPathResult> => {
+    async (
+      event,
+      rawPath: unknown,
+      rawOptions?: unknown,
+    ): Promise<OpenLocalPathResult> => {
       const config = currentConfig;
       if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
         return { ok: false, reason: "untrusted_origin" };
       }
-      const trustedHost =
-        config.collabSpaceHostOverride?.trim() || (await ensureCollabSpaceHost());
+      // The web UI sets allowNasMount: false for workspaces that keep their
+      // shared directory off the NAS. An empty trusted host makes the opener
+      // treat the path as local, and skips resolving the host over the network.
+      const allowNasMount = !(
+        typeof rawOptions === "object" &&
+        rawOptions !== null &&
+        (rawOptions as OpenLocalPathOptions).allowNasMount === false
+      );
+      const trustedHost = allowNasMount
+        ? config.collabSpaceHostOverride?.trim() || (await ensureCollabSpaceHost())
+        : "";
       return openNasPathSafely(rawPath, { source: "ipc", trustedHost });
     },
   );

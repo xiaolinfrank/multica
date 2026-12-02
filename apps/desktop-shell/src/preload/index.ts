@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type {
   InboxOpenPayload,
   NativeNotificationPayload,
+  OpenLocalPathOptions,
   OpenLocalPathResult,
   ShellInfo,
 } from "../shared/types";
@@ -28,8 +29,11 @@ function setInboxOpenReady(ready: boolean): void {
 const desktopAPI = {
   /** Distinguishes the remote-loading web shell from the full multi-tab Electron app. */
   shellKind: "thin" as const,
-  openLocalPath: (targetPath: string): Promise<OpenLocalPathResult> =>
-    ipcRenderer.invoke("shell:open-local-path", targetPath),
+  openLocalPath: (
+    targetPath: string,
+    options?: OpenLocalPathOptions,
+  ): Promise<OpenLocalPathResult> =>
+    ipcRenderer.invoke("shell:open-local-path", targetPath, options),
   openExternal: (url: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke("shell:open-external", url),
   getShellInfo: (): Promise<ShellInfo> => ipcRenderer.invoke("shell:get-info"),

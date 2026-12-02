@@ -23,7 +23,9 @@ multica config show
 ```
 
 BayClaw is a **fork**. Its CLI carries BayClaw-specific surfaces (`cockpit`,
-`todo`, `module`, `issue directory`, `--work-item`, `--collab-path`, and batch
+`todo`, `module`, `issue directory`, workspace governance
+(`workspace transfer-ownership`, `join-requests`, `member role`,
+`--discoverable`/`--nas-enabled`), `--work-item`, `--collab-path`, and batch
 `--module`/`--work-item`) that upstream `multica-ai/multica` does not, alongside
 newer surfaces (`doc`, `inbox`, `quick-action`, `--blocked-by`) absent from
 older upstream binaries (such as Homebrew 0.10.0).
@@ -31,9 +33,10 @@ older upstream binaries (such as Homebrew 0.10.0).
 **Never run `multica update`. Never recommend an upstream tap upgrade on a
 BayClaw setup. Never overwrite or ad-hoc `codesign` a host `.app` binary.** All
 three resolve to upstream artifacts and replace the fork CLI, silently removing
-the BayClaw commands (`cockpit`, `module`, `issue directory`, `--work-item`,
-`--collab-path`). A source build refuses `multica update` anyway, and a
-daemon-managed task is refused too.
+three resolve to upstream artifacts and replace the fork CLI, silently removing
+the BayClaw commands (`cockpit`, `module`, `issue directory`, workspace
+governance, `--work-item`, `--collab-path`). A source build refuses
+`multica update` anyway, and a daemon-managed task is refused too.
 
 Do not gate on a numeric version floor: fork `git describe` builds and upstream
 releases do not compare. Probe what you need:
@@ -41,6 +44,7 @@ releases do not compare. Probe what you need:
 ```bash
 multica cockpit --help
 multica module --help
+multica workspace --help
 multica issue batch update --help
 multica issue directory --help
 ```

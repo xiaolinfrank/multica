@@ -101,5 +101,9 @@ function overlayPath(overlay: WindowOverlay): string {
       return "/onboarding";
     case "invitations":
       return overlay.invitationId ? `/invite/${overlay.invitationId}` : "/invitations";
+    case "discover-workspaces":
+      return "/workspaces/discover";
+    case "join-share-link":
+      return "/join";
   }
 }

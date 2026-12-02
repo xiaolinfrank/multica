@@ -38,13 +38,25 @@ Quem cria o espaço de trabalho se torna automaticamente um `owner` (Proprietár
 Depois que o prefixo de tarefas muda, todas as tarefas passam imediatamente a usar o novo número (`MUL-5` vira `NEW-5`), mas os números antigos em PRs, nomes de branches e histórico de chat não são atualizados.
 </Callout>
 
-## Alternar e sair
+### Diretório compartilhado NAS [#nas-directory]
+
+Um espaço de trabalho pode manter pastas de reunião e diretórios de entrega em um compartilhamento NAS em vez da máquina que executa o aplicativo de desktop. `owner` (Proprietário) e `admin` (Administrador) ativam isso com **Diretório compartilhado NAS** em **Configurações → Geral → Acesso ao espaço de trabalho**. Quando está desativado, uma nova reunião é criada sem diretório, e a varredura de pastas, as colunas de diretório e a exportação NAS ficam ocultas; pastas existentes nunca são movidas nem excluídas. Se a implantação não configura um host NAS, o botão mostra um aviso e os caminhos abrem localmente.
+
+## Descobrir e entrar em espaços de trabalho [#discover-and-join]
+
+Os espaços de trabalho são descobríveis por padrão. Uma pessoa conectada abre **Descobrir espaços de trabalho** no seletor de espaços de trabalho, pesquisa o diretório e escolhe **Solicitar entrada** em um espaço de trabalho visível; a solicitação pode incluir uma mensagem curta. `owner` (Proprietário) e `admin` (Administrador) podem desativar **Exibir no diretório** em **Configurações → Geral → Acesso ao espaço de trabalho** para manter um espaço pessoal ou de teste fora do diretório. Os membros atuais mantêm o acesso nos dois casos.
+
+**Descobrir espaços de trabalho** lista primeiro os convites pendentes, depois as suas próprias solicitações e, por fim, o diretório com o número de membros e os administradores de cada espaço de trabalho. Um administrador aprova uma solicitação com a função `member` ou `admin`, e a página abre esse espaço de trabalho assim que a aprovação chega. Você pode retirar uma solicitação pendente a qualquer momento.
+
+Quem não tem espaço de trabalho chega a **Descobrir espaços de trabalho** após entrar, inclusive quem acabou de sair do último espaço; ninguém precisa sair da conta para encontrar uma equipe. Quando a criação de espaços de trabalho está habilitada, a página também oferece **Não encontrou sua equipe? Crie um novo espaço de trabalho**.
+
+## Alternar e sair [#switch-and-leave]
 
 Uma mesma conta pode participar de vários espaços de trabalho. Alternar entre eles muda apenas o que você está visualizando no momento; nenhum dado é movido.
 
-Depois de sair de um espaço de trabalho, você precisa de um novo convite para voltar. Sair também desativa os runtimes dos quais você é proprietário, arquiva os agentes vinculados a eles e cancela suas execuções inacabadas.
+Depois de sair de um espaço de trabalho, você precisa de um novo convite ou de uma solicitação de entrada aprovada para voltar. Sair também desativa os runtimes dos quais você é proprietário, arquiva os agentes vinculados a eles e cancela suas execuções inacabadas.
 
-O último `owner` não pode sair; promova outro membro para `owner` antes.
+O último `owner` não pode sair; [transfira a propriedade](/members-roles#transfer-ownership) antes ou promova outro membro. Qualquer outro membro, inclusive um convidado, pode sair pelo menu de um bloco de espaço de trabalho no seletor; membros também podem sair pela própria linha em **Configurações → Membros**.
 
 ## Excluir um espaço de trabalho
 

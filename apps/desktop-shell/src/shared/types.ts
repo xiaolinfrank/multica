@@ -11,6 +11,15 @@ export interface ShellConfig {
   collabSpaceHostOverride?: string;
 }
 
+/**
+ * `allowNasMount: false` keeps the shell away from the deployment's NAS host:
+ * the web UI sets it for workspaces whose shared directory is not a NAS share,
+ * so a `/Volumes/*` or `/Users/*` path opens on this machine as-is.
+ */
+export interface OpenLocalPathOptions {
+  allowNasMount?: boolean;
+}
+
 export type OpenLocalPathResult =
   | { ok: true; action: "opened" | "revealed" }
   | {

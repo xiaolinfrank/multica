@@ -16,6 +16,7 @@ In a [workspace](/workspaces), `owner`, `admin`, and `member` can create issues 
 | Change workspace settings | ✓ | ✓ | — |
 | Invite an `admin` or `member` | ✓ | ✓ | — |
 | Change or remove an `admin` or `member` | ✓ | ✓ | — |
+| Review join requests | ✓ | ✓ | — |
 | Grant, revoke, or remove `owner` | ✓ | — | — |
 | Delete the workspace | ✓ | — | — |
 
@@ -43,6 +44,10 @@ The invitation link appears only in the email; there is no place in the product 
 
 When you need a link you can pass along yourself, generate one under **Share links** in **Settings → Members** by choosing a role and an expiry. Anyone with the link can join with that role until it expires or is revoked.
 
+## Review join requests [#review-join-requests]
+
+A discoverable workspace ([Workspaces](/workspaces#discover-and-join)) lets signed-in people ask to join it. `owner` and `admin` answer in **Settings → Members → Join requests**, where the tab and the sidebar item show the pending count, or from the approval card in the Inbox. **Approve** adds the person with `member` by default or `admin`; **Reject** records an optional note. The requester sees the outcome in **Discover workspaces**, and an approval opens the workspace for them.
+
 ## Guests
 
 A guest sees only the projects shared with it. In those projects it can read issues, comment, react, and follow them; it cannot create or edit issues, run or mention agents, or open workspace settings, and it sees no other projects, agents, autopilots, or runtimes.
@@ -55,6 +60,10 @@ In the member list, open the actions menu at the right of a member's row and cho
 
 An `admin` can move roles between `admin` and `member`, and can remove members holding those two roles. Any change involving `owner` — promoting, changing, or removing — can only be performed by an `owner`.
 
+## Transfer ownership [#transfer-ownership]
+
+An `owner` can hand the workspace to a non-guest member from **Settings → General → Danger zone → Transfer ownership**, choosing whether to stay as `admin` or `member`. The transfer is atomic, so the workspace never lacks an owner. Use it when the only owner wants to leave without deleting the workspace.
+
 ## Remove a member
 
 A removed member loses workspace access immediately. Issues, comments, and other collaboration records they created stay in the workspace.
@@ -62,6 +71,10 @@ A removed member loses workspace access immediately. Issues, comments, and other
 <Callout type="warning">
 Removing a member also deactivates the runtimes they own, archives the agents bound to them, and cancels runs that have not finished. Agents they own on other members' runtimes are archived too, runs they started on any agent are cancelled, their autopilots are paused, and their wakeups stop. Built-in agents they own, such as Mika, are handed to a workspace admin. Grants the member received in agent Access scopes are cleared as well and are not restored automatically if they rejoin.
 </Callout>
+
+## Leave a workspace [#leave-workspace]
+
+Any member who is not the last `owner`, including a guest, can leave from a workspace tile's menu in the workspace switcher; members can also use their own row in **Settings → Members**. The last `owner` must transfer ownership first. Leaving removes your membership and deactivates the runtimes you own, while issues and comments stay in the workspace; returning needs a new invitation or an approved join request. See [Workspaces](/workspaces#switch-and-leave).
 
 ## Next steps
 

@@ -1,6 +1,6 @@
 ---
 name: multica-platform
-description: "Use for Multica actions the runtime brief does not fully cover: issue contracts, sub-issues, batch changes, saved views, comment charts, mentions, team todos, inbox, docs, agents, squads, autopilots, projects, modules/work items, runtimes, local environments, skill import, themes. Not for code."
+description: "Use for Multica actions the runtime brief does not cover: issue contracts, sub-issues, batch changes, saved views, comment charts, mentions, team todos, inbox, docs, agents, squads, autopilots, projects, modules/work items, workspaces, runtimes, local environments, skills, themes. Not for code."
 user-invocable: false
 allowed-tools: Bash(multica *), Bash(git *), Bash(gh *)
 ---
@@ -31,6 +31,7 @@ Read the invariants below, then open the reference(s) your task actually needs
 | `references/autopilots.md` | Autopilots: schedule / webhook / manual triggers, `create_issue` vs `run_only`, why one did not fire |
 | `references/projects.md` | Projects, their durable resources (`github_repo`, `local_directory`, worktree mode), and the project collaboration space a deliverable is written to; project workflows — status columns, handoffs, a `[Project workflow]` block in your prompt, reading or changing a workflow (`multica workflow`, `multica project workflow`) |
 | `references/modules.md` | Filing issues into a project's ownership hierarchy (`project → module → work item`): `module_id` and `work_item_id` rules, sub-issue inheritance, `child_module_mismatch` / `child_work_item_mismatch`, module filtering and grouping, `multica issue directory` |
+| `references/workspaces.md` | Workspace reads and membership, the NAS and discoverable settings a task may rely on, and which governance commands (`leave`, `transfer-ownership`, `member role/remove`, `join-requests`) are human-only |
 | `references/runtimes.md` | Runtimes, daemons, `repo checkout`, and the task CLI boundary |
 | `references/environments.md` | Local environments in the issue sidebar: writing `.multica/environments.toml`, `multica env start` / `stop` / `list`, detected servers |
 | `references/skill-import.md` | Importing a skill into this workspace from a URL or a local archive; editing a workspace skill's content without overwriting someone else's save (`--base-revision`) |

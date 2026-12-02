@@ -145,6 +145,8 @@ In the opt-in single-owner macOS deployment, all project paths use the internal
 disk. Missing `collab_path` on project creation gets a directory under the
 instance's configured projects home. Internal task scratch and Git checkouts
 remain under the daemon workspaces root; they are distinct from these files.
+Check `settings.nas_enabled` before promising a shared-directory path; see
+[workspaces.md](workspaces.md).
 
 Validation (HTTP 400 on failure): the value is trimmed, must be absolute, at
 most 1024 characters, and must not contain control characters. Absolute means

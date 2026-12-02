@@ -1,5 +1,9 @@
 # Fixed published minutes on NAS
 
+A workspace with `settings.nas_enabled` false has no NAS surface: the product hides the NAS export checkbox,
+destination and recovery controls, and cannot confirm a target. Read `multica workspace get --output json`
+before offering an export; report the setting instead of inventing a path or working around a hidden control.
+
 An authorized human manager or that version's reviewer can request a NAS copy.
 They must remain a workspace member. Agents and other machine credentials cannot
 publish, export or retry; do not replace credentials to bypass a refusal. Export

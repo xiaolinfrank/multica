@@ -224,6 +224,36 @@ describe("push", () => {
     expect(overlay.open).toHaveBeenCalledWith({ type: "new-workspace" });
     expect(acmeGroup()).toBe(before);
   });
+
+  it("routes zero-workspace discovery to the discover overlay", () => {
+    const getAdapter = renderProvider();
+
+    getAdapter().push("/workspaces/discover");
+
+    expect(overlay.open).toHaveBeenCalledWith({ type: "discover-workspaces" });
+  });
+
+  it("carries the share code from /join into the join overlay", () => {
+    const getAdapter = renderProvider();
+
+    getAdapter().push("/join?code=abc123");
+
+    expect(overlay.open).toHaveBeenCalledWith({
+      type: "join-share-link",
+      code: "abc123",
+    });
+  });
+
+  it("opens the join overlay with an empty code when /join carries none", () => {
+    const getAdapter = renderProvider();
+
+    getAdapter().push("/join");
+
+    expect(overlay.open).toHaveBeenCalledWith({
+      type: "join-share-link",
+      code: "",
+    });
+  });
 });
 
 describe("push with pinned active tab", () => {

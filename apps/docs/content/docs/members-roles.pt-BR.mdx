@@ -16,6 +16,7 @@ Em um [espaço de trabalho](/workspaces), `owner` (Proprietário), `admin` (Admi
 | Alterar configurações do espaço de trabalho | ✓ | ✓ | — |
 | Convidar um `admin` (Administrador) ou `member` (Membro) | ✓ | ✓ | — |
 | Alterar ou remover um `admin` (Administrador) ou `member` (Membro) | ✓ | ✓ | — |
+| Revisar solicitações de entrada | ✓ | ✓ | — |
 | Conceder, revogar ou remover `owner` (Proprietário) | ✓ | — | — |
 | Excluir o espaço de trabalho | ✓ | — | — |
 
@@ -43,6 +44,10 @@ O link de convite aparece apenas no e-mail; não há lugar no produto para visua
 
 Quando você precisar de um link que possa repassar por conta própria, gere um em **Links compartilháveis** em **Configurações → Membros**, escolhendo uma função e um prazo de expiração. Qualquer pessoa com o link pode entrar com essa função até ele expirar ou ser revogado.
 
+## Revisar solicitações de entrada [#review-join-requests]
+
+Um espaço de trabalho descobrível ([Espaços de trabalho](/workspaces#discover-and-join)) permite que pessoas conectadas solicitem entrada. `owner` (Proprietário) e `admin` (Administrador) respondem em **Configurações → Membros → Solicitações de entrada**, onde a aba e o item da barra lateral mostram o total pendente, ou pelo cartão de aprovação na caixa de entrada. **Aprovar** adiciona a pessoa com `member` (Membro) por padrão ou `admin` (Administrador); **Recusar** registra uma observação opcional. O solicitante vê o resultado em **Descobrir espaços de trabalho**, e uma aprovação abre o espaço de trabalho para ele.
+
 ## Convidados [#guests]
 
 Um convidado vê apenas os projetos compartilhados com ele. Nesses projetos ele pode ler tarefas, comentar, reagir e acompanhar; não pode criar nem editar tarefas, executar nem mencionar agentes ou abrir configurações do espaço de trabalho, e não vê outros projetos, agentes, automações nem runtimes.
@@ -55,6 +60,10 @@ Na lista de membros, abra o menu de ações à direita da linha do membro e esco
 
 Um `admin` (Administrador) pode alternar funções entre `admin` e `member` (Membro), além de remover membros com essas duas funções. Qualquer alteração envolvendo `owner` (Proprietário) — promover, alterar ou remover — só pode ser feita por um `owner`.
 
+## Transferir a propriedade [#transfer-ownership]
+
+Um `owner` (Proprietário) pode entregar o espaço de trabalho a um membro que não seja convidado em **Configurações → Geral → Zona de perigo → Transferir propriedade**, escolhendo se permanece como `admin` (Administrador) ou `member` (Membro). A transferência é atômica: o espaço de trabalho nunca fica sem proprietário. Use quando o único `owner` quiser sair sem excluir o espaço de trabalho.
+
 ## Remover um membro
 
 Um membro removido perde o acesso ao espaço de trabalho imediatamente. Tarefas, comentários e outros registros de colaboração criados por ele permanecem no espaço de trabalho.
@@ -62,6 +71,10 @@ Um membro removido perde o acesso ao espaço de trabalho imediatamente. Tarefas,
 <Callout type="warning">
 Remover um membro também desativa os runtimes pertencentes a ele, arquiva os agentes vinculados a eles e cancela execuções ainda não concluídas. Agentes pertencentes a ele em runtimes de outros membros também são arquivados, execuções iniciadas por ele em qualquer agente são canceladas, suas automações são pausadas e seus despertares são interrompidos. Agentes integrados pertencentes a ele, como a Mika, são transferidos para um administrador do espaço de trabalho. As concessões que o membro recebeu em escopos de acesso de agentes também são limpas e não são restauradas automaticamente se ele voltar ao espaço de trabalho.
 </Callout>
+
+## Sair de um espaço de trabalho [#leave-workspace]
+
+Qualquer membro que não seja o último `owner`, incluindo convidados, pode sair pelo menu de um bloco de espaço de trabalho no seletor; membros também podem usar a própria linha em **Configurações → Membros**. O último `owner` precisa transferir a propriedade primeiro. Sair remove sua participação e desativa os runtimes dos quais você é proprietário; tarefas e comentários permanecem no espaço de trabalho, e voltar exige um novo convite ou uma solicitação de entrada aprovada. Veja [Espaços de trabalho](/workspaces#switch-and-leave).
 
 ## Próximos passos
 

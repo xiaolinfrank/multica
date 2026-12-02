@@ -3,6 +3,31 @@
 Quick contracts for the namespaces outside issues and cockpit. Each also answers `--help`; confirm a flag
 there rather than guessing. All reads take `--output json`.
 
+## Workspaces (`workspace`)
+
+Membership, discovery and governance. Every command accepts a workspace id, slug or prefix; omit it to use
+the current default workspace.
+
+```bash
+multica workspace list --output json
+multica workspace get [workspace] --output json
+multica workspace update [workspace] --name ... --discoverable true|false --nas-enabled true|false
+multica workspace member list [workspace] --output json
+multica workspace member role <member-id-or-email> --role owner|admin|member
+multica workspace member remove <member-id-or-email>
+multica workspace transfer-ownership <member-id-or-email> [--demote-to admin|member]
+multica workspace leave
+multica workspace join-requests list [--status pending|all] --output json
+multica workspace join-requests approve <request-id> [--role member|admin] [--note ...]
+multica workspace join-requests reject <request-id> [--note ...]
+```
+
+- **Discovery:** `--discoverable false` hides the workspace from `Discover workspaces` so no one can request to join it; existing members are unaffected.
+- **NAS flag:** `--nas-enabled` merges `settings.nas_enabled` instead of replacing the rest of `settings`. Read it with `workspace get` before promising a meeting directory, folder scan or NAS minutes export; the product hides those controls when it is false.
+- **Ownership:** `transfer-ownership` is atomic and owner-only. The target must be a non-guest member, and you become `admin` (default) or `member`; the workspace always keeps an owner.
+- **Leaving:** `leave` removes only your own membership. The last owner must transfer ownership first.
+- **Join requests:** `join-requests list|approve|reject` are owner/admin only. Approval adds the applicant with the chosen role and is refused once the request is no longer pending; rejection records the optional note.
+
 ## Team todos (`todo`)
 
 Workspace-shared human hand-off ledger next to issues — assign a person something to confirm, supply, or decide until they mark it done. Work an agent should execute belongs in an issue (`todo promote` turns a todo into one).

@@ -6,10 +6,12 @@ import { UI_EASE_IN, UI_EASE_OUT } from "@multica/ui/lib/motion";
 import { cn } from "@multica/ui/lib/utils";
 import { InvitationsPage } from "@multica/views/invitations";
 import { OnboardingFlow } from "@multica/views/onboarding";
+import { DiscoverWorkspacesPage } from "@multica/views/workspace/discover-workspaces-page";
 import { useNavigation } from "@multica/views/navigation";
 import { paths } from "@multica/core/paths";
 import { workspaceListOptions } from "@multica/core/workspace/queries";
 import { useWindowOverlayStore, type WindowOverlay as WindowOverlayData } from "@/stores/window-overlay-store";
+import { JoinShareLinkOverlay } from "./join-share-link-overlay";
 import { useLocalRuntimesPending } from "../platform/use-local-runtimes-pending";
 
 const OVERLAY_ENTER_DURATION = 0.18;
@@ -63,6 +65,7 @@ function WindowOverlayInner({
 }) {
   const isPresent = useIsPresent();
   const close = useWindowOverlayStore((s) => s.close);
+  const open = useWindowOverlayStore((s) => s.open);
   const { push } = useNavigation();
   const { data: wsList = [] } = useQuery(workspaceListOptions());
   // Live local-daemon signal for the onboarding runtime step so it doesn't
@@ -146,6 +149,26 @@ function WindowOverlayInner({
           // Restart the bundled daemon when the user hits Refresh on
           onRuntimeRefresh={restartDaemon}
           runtimesPending={runtimesPending}
+        />
+      )}
+      {overlay.type === "discover-workspaces" && (
+        <DiscoverWorkspacesPage
+          onSelectWorkspace={(slug) => {
+            close();
+            push(preferredWorkspacePath(slug));
+          }}
+          onCreateWorkspace={() => open({ type: "new-workspace" })}
+          onClose={onBack}
+        />
+      )}
+      {overlay.type === "join-share-link" && (
+        <JoinShareLinkOverlay
+          code={overlay.code}
+          onBack={onBack}
+          onJoined={(slug) => {
+            close();
+            push(paths.workspace(slug).issues());
+          }}
         />
       )}
     </motion.div>

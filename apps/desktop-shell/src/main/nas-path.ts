@@ -418,6 +418,8 @@ async function openOnDarwin(
     return finishOpen(posixPath.join(existingRoot.mountPoint, ...subSegments), deps);
   }
 
+  // An empty host means this path is local to the machine (the workspace keeps
+  // its shared directory off the NAS): never mount, just open the volume.
   if (trustedHost) {
     let mountError: unknown = null;
     try {
@@ -494,8 +496,11 @@ export async function openNasPathSafely(
     if (source === "protocol" && !trustedHost) {
       return { ok: false, reason: "untrusted_host" };
     }
+    // macOS can fall through to a local volume, but a `/Volumes/*` path on
+    // Windows names a share that needs a host to resolve; with no host there is
+    // nothing local to open, so report it as unsupported rather than untrusted.
     if (platform === "win32" && !trustedHost) {
-      return { ok: false, reason: "untrusted_host" };
+      return { ok: false, reason: "unsupported" };
     }
   }
   if (target.kind === "windows" && source === "protocol") {

@@ -38,13 +38,25 @@ Le créateur devient automatiquement `owner`.
 Après un changement de préfixe des tâches, chaque tâche passe immédiatement au nouveau numéro (`MUL-5` devient `NEW-5`), mais les anciens numéros figurant dans les PR, les noms de branches et l'historique des discussions ne sont pas mis à jour.
 </Callout>
 
-## Changer d'espace de travail et le quitter
+### Répertoire partagé NAS [#nas-directory]
+
+Un espace de travail peut conserver les dossiers de réunion et les répertoires de livraison sur un partage NAS plutôt que sur la machine qui exécute l'application de bureau. `owner` et `admin` l'activent avec **Répertoire partagé NAS** dans **Paramètres → Général → Accès à l'espace de travail**. Lorsque l'option est désactivée, une nouvelle réunion est créée sans répertoire, et l'analyse des dossiers, les colonnes de répertoire et l'export NAS restent masqués ; les dossiers existants ne sont ni déplacés ni supprimés. Si le déploiement ne configure aucun hôte NAS, l'interrupteur affiche un avertissement et les chemins s'ouvrent localement.
+
+## Découvrir et rejoindre des espaces de travail [#discover-and-join]
+
+Les espaces de travail sont découvrables par défaut. Une personne connectée ouvre **Découvrir les espaces de travail** depuis le sélecteur d'espace de travail, recherche dans l'annuaire et choisit **Demander à rejoindre** sur un espace de travail visible ; la demande peut contenir un court message. `owner` et `admin` peuvent désactiver **Afficher dans l'annuaire** dans **Paramètres → Général → Accès à l'espace de travail** pour garder un espace personnel ou de test hors de l'annuaire. Les membres existants conservent leur accès dans les deux cas.
+
+**Découvrir les espaces de travail** affiche d'abord les invitations en attente, puis vos propres demandes, puis l'annuaire avec le nombre de membres et les administrateurs de chaque espace de travail. Un administrateur approuve une demande avec le rôle `member` ou `admin`, et la page ouvre cet espace de travail dès que l'approbation arrive. Vous pouvez retirer une demande en attente à tout moment.
+
+Les personnes sans espace de travail arrivent sur **Découvrir les espaces de travail** après connexion, y compris celles qui viennent de quitter leur dernier espace de travail : personne n'a besoin de se déconnecter pour retrouver une équipe. Lorsque la création d'espaces de travail est autorisée, la page propose aussi **Vous ne trouvez pas votre équipe ? Créez un espace de travail**.
+
+## Changer d'espace de travail et le quitter [#switch-and-leave]
 
 Un même compte peut rejoindre plusieurs espaces de travail. Changer d'espace de travail change seulement ce que vous consultez ; les données ne bougent pas.
 
-Après avoir quitté un espace de travail, il vous faut une nouvelle invitation pour y revenir. Quitter un espace de travail désactive aussi les runtimes dont vous êtes propriétaire, archive les agents qui y sont liés et annule leurs exécutions non terminées.
+Après avoir quitté un espace de travail, il vous faut une nouvelle invitation ou une demande de participation approuvée pour y revenir. Quitter un espace de travail désactive aussi les runtimes dont vous êtes propriétaire, archive les agents qui y sont liés et annule leurs exécutions non terminées.
 
-Le dernier `owner` ne peut pas quitter l'espace de travail ; promouvez d'abord un autre membre au rôle `owner`.
+Le dernier `owner` ne peut pas quitter l'espace de travail ; [transférez d'abord la propriété](/members-roles#transfer-ownership) ou promouvez un autre membre. Tout autre membre, y compris un invité, peut quitter depuis le menu d'une tuile d'espace de travail dans le sélecteur ; les membres peuvent aussi le faire depuis leur propre ligne dans **Paramètres → Membres**.
 
 ## Supprimer un espace de travail
 

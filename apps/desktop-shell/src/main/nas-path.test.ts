@@ -162,7 +162,7 @@ describe("openNasPathSafely host whitelist lock", () => {
     expect(realpath).not.toHaveBeenCalled();
   });
 
-  it("rejects /Volumes on Windows when no NAS host is configured", async () => {
+  it("treats /Volumes on Windows as unsupported when no NAS host is configured", async () => {
     const realpath = vi.fn(async (value: string) => value);
     await expect(
       openNasPathSafely(
@@ -170,8 +170,24 @@ describe("openNasPathSafely host whitelist lock", () => {
         { source: "ipc", trustedHost: "" },
         makeDeps({ platform: "win32", realpath }),
       ),
-    ).resolves.toEqual({ ok: false, reason: "untrusted_host" });
+    ).resolves.toEqual({ ok: false, reason: "unsupported" });
     expect(realpath).not.toHaveBeenCalled();
+  });
+
+  it("opens a local volume on macOS without mounting when no NAS host is configured", async () => {
+    const realpath = vi.fn(async (value: string) => value);
+    const openPath = vi.fn(async () => "");
+    const mountSmbRoot = vi.fn(async () => undefined);
+
+    const result = await openNasPathSafely(
+      "/Volumes/Team Disk/Docs",
+      { source: "ipc", trustedHost: "" },
+      makeDeps({ realpath, openPath, mountSmbRoot }),
+    );
+
+    expect(result).toEqual({ ok: true, action: "opened" });
+    expect(openPath).toHaveBeenCalledWith("/Volumes/Team Disk/Docs");
+    expect(mountSmbRoot).not.toHaveBeenCalled();
   });
 
   it("rejects a UNC path to another host even with a trusted host configured", async () => {

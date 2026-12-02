@@ -2,6 +2,8 @@
 
 Use `multica cockpit meeting directory` to inspect or prepare a meeting directory in the workspace's deployment-approved storage root. The standard single-owner deployment uses the Mac's internal disk when this capability is configured; shared storage is optional. This is separate from directory contacts, minutes exports, materials readiness and Agent dispatch.
 
+A workspace with `settings.nas_enabled` false has no directory surface: meeting creation skips provisioning, and the directory, scan and delivery-path controls are hidden. Check `multica workspace get --output json` first; a workspace owner or admin enables **NAS shared directory** in Settings → General → Workspace access. Do not force a path for a non-NAS workspace.
+
 Meeting creation uses the persistent collaboration directory and fixed subdirectory layout. These commands are for inspection, explicit recovery and diagnostics, not alternative material-collection methods. Never delete or relocate existing meeting files as part of simplifying the workspace.
 
 ## Read first

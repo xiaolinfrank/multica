@@ -125,6 +125,7 @@ multica cockpit meeting add --title "20260908-01 工作组周例会" --code 2026
 
 Each kind has `update <id> --flag value` and `remove <id>`; milestones and meetings also have `list`. A payment has no `list` — read it from its node. Meeting associations have focused commands — see [meeting tasks](references/meeting-tasks.md); folder preparation and recovery use `meeting directory`, never an invented shell copy.
 Where the board sets `meeting_dir`/`nas_dir`, use that value exactly — some archive folders carry no space, and a near-duplicate created from a display name must never be written.
+A workspace with `settings.nas_enabled` false has no NAS surface (`multica workspace get` shows the flag): new meetings are created without a directory, and scan, directory columns and export controls are hidden. A legacy non-empty path may still be displayed; read it, but do not promise new NAS work for that workspace.
 
 ## Meeting minutes workflow
 
