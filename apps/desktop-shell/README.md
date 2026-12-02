@@ -163,10 +163,24 @@ path and without popups:
   and GitHub Copilot.
 - The bin directory is registered on `PATH` once, by appending a marked block to
   the user's shell profile. A later edit or removal of that block is respected.
+  On Windows the directory is prepended to the User `PATH`, so BayClaw's
+  `multica.exe` wins over an older user-scoped binary.
+- When an older `multica` earlier in `PATH` shadows the bundled CLI, the prompt
+  and the menu can move BayClaw's bin directory to the front (`Prioritize CLI in
+  PATH`), appending the block at the end of each shell profile so it runs after
+  `brew shellenv` and other earlier assignments.
+
+On the first launch after an update, the shell shows a one-time, non-intrusive
+prompt when an unmanaged legacy CLI, an unmanaged/modified `multica-cli` skill
+folder, or a shadowing `multica` binary is detected. Accepting it upgrades the
+unmanaged files and/or prioritizes the bundled CLI; dismissing it leaves
+everything untouched. Symlink-managed skills (such as `skills-hub`) never
+trigger this prompt, and the prompt is not shown again for the same legacy state
+until the bundled app version changes or a new conflict appears.
 
 `Sync CLI & Agent Skills…` in the app menu runs the same seed on demand and can
-add the CLI to `PATH`, reveal the installed binary, or replace custom
-installations after an explicit confirmation.
+add or prioritize the CLI in `PATH`, reveal the installed binary, or replace
+custom installations after an explicit confirmation.
 
 Guardrails — the seeder is non-destructive by design:
 
@@ -195,6 +209,7 @@ Runtime flags:
 | --- | --- |
 | `BAYCLAW_AUTO_SEED` | `1` runs the startup seed from a development build. |
 | `BAYCLAW_NO_PATH_UPDATE` | `1` disables automatic `PATH` registration (the menu action can still force it). |
+| `BAYCLAW_NO_LEGACY_PROMPT` | `1` suppresses the one-time legacy CLI/skill migration prompt. |
 
 ## Auto-update (self-hosted)
 

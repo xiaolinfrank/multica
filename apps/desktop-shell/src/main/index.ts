@@ -60,11 +60,15 @@ import {
   type AvailableUpdate,
 } from "./updater";
 import {
+  computeLegacyPromptKey,
   ensureCliOnPath,
+  formatLegacyMigrationPrompt,
   formatSeedSummary,
   loadSeedState,
   saveSeedState,
   seedBundledCliAndSkills,
+  shouldShowLegacyMigrationPrompt,
+  type SeedRunReport,
 } from "./agent-seeder";
 
 const APP_NAME = "BayClaw";
@@ -909,6 +913,143 @@ async function openCurrentPageInBrowser(): Promise<void> {
   await openExternalSafely(url);
 }
 
+function persistLastLegacyPromptKey(key: string): void {
+  const userDataDir = app.getPath("userData");
+  try {
+    saveSeedState(userDataDir, {
+      ...loadSeedState(userDataDir),
+      lastLegacyPromptKey: key,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch {
+    // Non-fatal if userData is read-only.
+  }
+}
+
+function isHomebrewShadowPath(shadowedBy: string | null | undefined): shadowedBy is string {
+  return (
+    process.platform === "darwin" &&
+    typeof shadowedBy === "string" &&
+    (shadowedBy.startsWith("/opt/homebrew/") || shadowedBy.startsWith("/usr/local/"))
+  );
+}
+
+/**
+ * One-time startup offer to replace older unmanaged CLI/skill files and to
+ * prioritize the bundled CLI over an older binary earlier in PATH. Every
+ * legacy state is remembered, so the same prompt never appears twice.
+ */
+async function promptLegacyMigration(report: SeedRunReport): Promise<void> {
+  if (process.env.BAYCLAW_NO_LEGACY_PROMPT === "1") return;
+  if (!currentConfig) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+
+  const userDataDir = app.getPath("userData");
+  const { show, key } = shouldShowLegacyMigrationPrompt(
+    report,
+    loadSeedState(userDataDir),
+  );
+  if (!show || !key) return;
+
+  const prompt = formatLegacyMigrationPrompt(report, process.platform);
+  const upgradeLabel = prompt.hasCustomItems
+    ? prompt.hasShadowing
+      ? "Upgrade & Prioritize CLI"
+      : "Upgrade & Sync Now"
+    : "Prioritize BayClaw CLI";
+  const choice = await showMessageBox({
+    type: "question",
+    title: prompt.title,
+    message: prompt.message,
+    detail: prompt.detail,
+    buttons: [upgradeLabel, "Keep Current"],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  });
+
+  // Persist after either answer so this exact legacy state never nags again.
+  persistLastLegacyPromptKey(key);
+  if (choice.response !== 0) return;
+
+  let updatedReport = report;
+  if (prompt.hasCustomItems) {
+    updatedReport = runSeed({
+      ensurePath: false,
+      forceReplaceCli: true,
+      forceReplaceSkills: true,
+    });
+  }
+
+  let pathUpdated = false;
+  let pathError: string | undefined;
+  if (prompt.hasShadowing && updatedReport.cli) {
+    const state = loadSeedState(userDataDir);
+    const result = ensureCliOnPath({
+      binDir: path.dirname(updatedReport.cli.targetPath),
+      platform: process.platform,
+      homeDir: os.homedir(),
+      env: process.env,
+      state,
+      force: true,
+      prioritize: true,
+    });
+    if (result.status === "added") {
+      pathUpdated = true;
+      try {
+        saveSeedState(userDataDir, {
+          ...state,
+          pathConfiguredOnce: true,
+          updatedAt: new Date().toISOString(),
+        });
+      } catch {
+        // Non-fatal if userData is read-only.
+      }
+    } else if (result.status === "error") {
+      pathError = result.error ?? "PATH update failed";
+    }
+  }
+
+  // Also record any post-upgrade fingerprint (e.g. a Homebrew shadow still in
+  // the current process PATH) so the next launch does not re-prompt for it.
+  const postKey = computeLegacyPromptKey(updatedReport);
+  if (postKey && postKey !== key) {
+    persistLastLegacyPromptKey(postKey);
+  }
+
+  const hasErrors =
+    updatedReport.cli?.status === "error" ||
+    updatedReport.counts.errors > 0 ||
+    Boolean(pathError);
+
+  const detailLines: string[] = [];
+  if (hasErrors) {
+    detailLines.push(formatSeedSummary(updatedReport, process.platform).detail);
+    if (pathError) detailLines.push(`PATH error: ${pathError}`);
+  } else {
+    if (pathUpdated) {
+      detailLines.push("Open a new terminal for PATH changes to take effect.");
+    }
+    const shadowedBy = updatedReport.path?.shadowedBy;
+    if (isHomebrewShadowPath(shadowedBy)) {
+      detailLines.push(
+        `A Homebrew multica at ${shadowedBy} is still earlier on this PATH. Run "brew uninstall multica" to remove it from future terminals.`,
+      );
+    }
+  }
+  await showMessageBox({
+    type: hasErrors ? "warning" : "info",
+    title: `${APP_NAME} — CLI & Skills Updated`,
+    message: hasErrors
+      ? "BayClaw CLI & skills upgrade finished with errors."
+      : prompt.hasCustomItems
+        ? "BayClaw CLI and agent skills were updated."
+        : "BayClaw CLI was prioritized in PATH.",
+    ...(detailLines.length > 0 ? { detail: detailLines.join("\n") } : {}),
+    buttons: ["OK"],
+  });
+}
+
 function runSeed(options: {
   ensurePath: boolean;
   forceReplaceCli?: boolean;
@@ -922,17 +1063,18 @@ function runSeed(options: {
 }
 
 /**
- * Seeds the bundled CLI and agent skill shortly after launch. Runs off the
- * window path: a failure is logged, never surfaced as a startup dialog.
+ * Seeds the bundled CLI and agent skill shortly after launch. A seed failure
+ * is logged; the only dialog it can raise is the one-time legacy migration
+ * prompt, which is suppressed until the configured main window exists.
  */
 async function runStartupAutoSeed(): Promise<void> {
   if (seedInProgress) return;
   seedInProgress = true;
   try {
     const report = runSeed({ ensurePath: true });
-    if (report.available) {
-      console.log(`[desktop-shell] ${formatSeedSummary(report).message}`);
-    }
+    if (!report.available) return;
+    console.log(`[desktop-shell] ${formatSeedSummary(report).message}`);
+    await promptLegacyMigration(report);
   } catch (error) {
     console.warn("[desktop-shell] Automatic CLI/skill seeding failed:", error);
   } finally {
@@ -990,12 +1132,15 @@ async function runManualSeedDialog(): Promise<void> {
         return;
       }
 
-      const summary = formatSeedSummary(report);
+      const summary = formatSeedSummary(report, process.platform);
       const buttons = ["Done"];
-      const actions: Array<"path" | "overwrite" | "reveal"> = [];
+      const actions: Array<"path" | "prioritize" | "overwrite" | "reveal"> = [];
       if (summary.needsPathSetup) {
         buttons.push("Add CLI to PATH");
         actions.push("path");
+      } else if (summary.hasShadowing) {
+        buttons.push("Prioritize CLI in PATH");
+        actions.push("prioritize");
       }
       if (summary.hasSkippedCustom) {
         buttons.push("Overwrite Custom…");
@@ -1025,9 +1170,10 @@ async function runManualSeedDialog(): Promise<void> {
         return;
       }
 
-      if (action === "path" && report.cli) {
+      if ((action === "path" || action === "prioritize") && report.cli) {
         const userDataDir = app.getPath("userData");
         const state = loadSeedState(userDataDir);
+        const prioritize = action === "prioritize" || summary.hasShadowing;
         const result = ensureCliOnPath({
           binDir: path.dirname(report.cli.targetPath),
           platform: process.platform,
@@ -1035,6 +1181,7 @@ async function runManualSeedDialog(): Promise<void> {
           env: process.env,
           state,
           force: true,
+          ...(prioritize ? { prioritize: true } : {}),
         });
         if (result.status === "added") {
           try {
@@ -1047,19 +1194,25 @@ async function runManualSeedDialog(): Promise<void> {
             // Non-fatal if userData is read-only.
           }
         }
-        const addedMessage =
-          process.platform === "win32"
+        const addedMessage = prioritize
+          ? process.platform === "win32"
+            ? "BayClaw's multica bin directory was moved to the front of your user PATH. Open a new terminal to use it."
+            : "BayClaw's multica bin directory was placed at the end of your shell profile, ahead of older entries. Open a new terminal to use it."
+          : process.platform === "win32"
             ? "The multica CLI bin directory was added to your user PATH. Open a new terminal to use it."
             : "The multica CLI bin directory was added to your shell profile. Open a new terminal to use it.";
+        const alreadyMessage = prioritize
+          ? "Your shell profile already prioritizes BayClaw's bin directory. Open a new terminal; an older multica still on this session's PATH may keep winning."
+          : "The multica CLI bin directory is already available.";
         await showMessageBox({
           type: result.status === "error" ? "error" : "info",
-          title: `${APP_NAME} — Add CLI to PATH`,
+          title: `${APP_NAME} — ${prioritize ? "Prioritize CLI in PATH" : "Add CLI to PATH"}`,
           message:
             result.status === "added"
               ? addedMessage
               : result.status === "already_in_path" ||
                   result.status === "already_in_profile"
-                ? "The multica CLI bin directory is already available."
+                ? alreadyMessage
                 : "The PATH update did not complete.",
           ...(result.error ? { detail: result.error } : {}),
           buttons: ["OK"],

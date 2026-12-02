@@ -8,16 +8,21 @@ import {
   SEED_STATE_FILENAME,
   computeDirectorySha256,
   computeFileSha256,
+  computeLegacyPromptKey,
   detectAgentSkillTargets,
   ensureCliOnPath,
+  formatLegacyMigrationPrompt,
   formatSeedSummary,
+  formatShadowHint,
   inspectCliPath,
+  loadSeedState,
   readBundleManifest,
   resolveCliInstallPath,
   saveSeedState,
   seedBundledCliAndSkills,
   seedCliBinary,
   seedSkillToTarget,
+  shouldShowLegacyMigrationPrompt,
   type AgentSeedState,
   type AgentSkillTarget,
   type SeedRunReport,
@@ -968,5 +973,361 @@ describe("bundle manifest handling and the orchestrator", () => {
     expect(summary.detail).toContain("failed (Permission denied)");
     expect(summary.detail).toContain("PATH: failed (Profile read-only)");
     expect(summary.detail).toContain("Failed: Cursor (EACCES).");
+  });
+});
+
+describe("Windows PATH prepending and prioritization", () => {
+  const binDir = "C:\\Users\\tester\\AppData\\Local\\BayClaw\\bin";
+
+  function runWindowsPathUpdate(
+    env: Record<string, string>,
+    prioritize?: boolean,
+  ): {
+    result: ReturnType<typeof ensureCliOnPath>;
+    execFileSync: ReturnType<typeof vi.fn>;
+  } {
+    const execFileSync = vi.fn().mockReturnValue("");
+    const result = ensureCliOnPath({
+      binDir,
+      platform: "win32",
+      homeDir: makeTempDir(),
+      env,
+      execFileSync,
+      existsSync: () => false,
+      ...(prioritize === undefined ? {} : { prioritize }),
+    });
+    return { result, execFileSync };
+  }
+
+  function commandCall(execFileSync: ReturnType<typeof vi.fn>): {
+    script: string;
+    env: Record<string, string>;
+  } {
+    const calls = execFileSync.mock.calls as Array<
+      [string, string[], { env: Record<string, string> }]
+    >;
+    const [file, args, options] = calls[1]!;
+    expect(file).toBe("powershell.exe");
+    return { script: args[3]!, env: options.env };
+  }
+
+  it("prepends a new entry and passes the bin directory through the environment", () => {
+    const { result, execFileSync } = runWindowsPathUpdate({
+      PATH: "C:\\Windows",
+      BAYCLAW_NO_PATH_UPDATE: "0",
+    });
+
+    expect(result.status).toBe("added");
+    const { script, env } = commandCall(execFileSync);
+    expect(script).not.toContain(binDir);
+    expect(script).toContain("BAYCLAW_PATH_ENTRY");
+    expect(script).toContain("$prioritize = ($env:BAYCLAW_PATH_PRIORITIZE -eq '1')");
+    expect(script).toContain("$new = $entry + ';' + ($parts -join ';')");
+    expect(script).not.toContain("$current.TrimEnd(';') + ';' + $entry");
+    expect(env.BAYCLAW_PATH_ENTRY).toBe(binDir);
+    expect(env.BAYCLAW_PATH_PRIORITIZE).toBe("0");
+  });
+
+  it("leaves an existing non-first entry alone unless prioritizing", () => {
+    const env = {
+      PATH: `C:\\Windows;${binDir}`,
+      BAYCLAW_NO_PATH_UPDATE: "0",
+    };
+
+    const plain = runWindowsPathUpdate(env);
+    expect(plain.result.status).toBe("already_in_path");
+    expect(plain.execFileSync).toHaveBeenCalledTimes(1);
+
+    const prioritized = runWindowsPathUpdate(env, true);
+    expect(prioritized.result.status).toBe("added");
+    const { script, env: passedEnv } = commandCall(prioritized.execFileSync);
+    expect(passedEnv.BAYCLAW_PATH_PRIORITIZE).toBe("1");
+    expect(script).toContain("if ($index -gt 0 -and -not $prioritize) { exit 0 }");
+    expect(script).toContain("Where-Object { $_.TrimEnd('\\') -ine $normalized }");
+  });
+});
+
+describe("macOS PATH prioritization for a shadowed CLI", () => {
+  it("appends the BayClaw block after earlier PATH assignments and is idempotent", () => {
+    const home = makeTempDir();
+    const binDir = path.join(home, ".local", "bin");
+    const shadowDir = path.join(home, "homebrew-bin");
+    fs.mkdirSync(shadowDir, { recursive: true });
+    fs.writeFileSync(path.join(shadowDir, "multica"), "shadow");
+    const zshrc = path.join(home, ".zshrc");
+    fs.writeFileSync(
+      zshrc,
+      `export PATH="$HOME/.local/bin:$PATH"\neval "$(/opt/homebrew/bin/brew shellenv)"\n`,
+    );
+    const env = { PATH: `${shadowDir}:${binDir}:/usr/bin`, SHELL: "/bin/zsh" };
+
+    expect(
+      ensureCliOnPath({ binDir, platform: "darwin", homeDir: home, env }).status,
+    ).toBe("already_in_path");
+
+    const first = ensureCliOnPath({
+      binDir,
+      platform: "darwin",
+      homeDir: home,
+      env,
+      force: true,
+      prioritize: true,
+    });
+    expect(first.status).toBe("added");
+    expect(first.modifiedFiles).toEqual([path.join(home, ".zprofile"), zshrc]);
+
+    const content = fs.readFileSync(zshrc, "utf8");
+    expect(
+      content
+        .trimEnd()
+        .endsWith(
+          `${PATH_BLOCK_MARKER}\nexport PATH="$HOME/.local/bin:$PATH"`,
+        ),
+    ).toBe(true);
+    expect(content.indexOf("brew shellenv")).toBeLessThan(
+      content.indexOf(PATH_BLOCK_MARKER),
+    );
+    expect(fs.readFileSync(path.join(home, ".zprofile"), "utf8")).toContain(
+      PATH_BLOCK_MARKER,
+    );
+
+    const second = ensureCliOnPath({
+      binDir,
+      platform: "darwin",
+      homeDir: home,
+      env,
+      force: true,
+      prioritize: true,
+    });
+    expect(second.status).toBe("already_in_profile");
+    const afterSecond = fs.readFileSync(zshrc, "utf8");
+    expect(afterSecond).toBe(content);
+    expect(afterSecond.split(PATH_BLOCK_MARKER)).toHaveLength(2);
+  });
+});
+
+describe("legacy migration detection and prompts", () => {
+  function makeSeedReport(overrides: Partial<SeedRunReport> = {}): SeedRunReport {
+    const base: SeedRunReport = {
+      available: true,
+      appVersion: "0.3.1",
+      cli: {
+        status: "up_to_date",
+        targetPath: "/home/u/.local/bin/multica",
+        version: "v0.4.19-bayclaw.1",
+        sha256: "current-sha",
+      },
+      path: { status: "already_in_path", shadowedBy: null },
+      skills: [
+        {
+          target: targetAt("/home/u/.agents/skills", "agents-standard", "Agents Standard"),
+          result: { status: "up_to_date", targetPath: "/a" },
+        },
+      ],
+      counts: {
+        installed: 0,
+        updated: 0,
+        upToDate: 1,
+        skippedSymlink: 0,
+        skippedUserManaged: 0,
+        skippedUserModified: 0,
+        errors: 0,
+      },
+    };
+    return { ...base, ...overrides };
+  }
+
+  function customSkillReport(
+    status: "skipped_user_managed" | "skipped_user_modified" | "skipped_symlink",
+  ): SeedRunReport {
+    return makeSeedReport({
+      skills: [
+        {
+          target: targetAt("/home/u/.claude/skills", "claude-code", "Claude Code"),
+          result: { status, targetPath: "/home/u/.claude/skills/multica-cli" },
+        },
+      ],
+    });
+  }
+
+  function customCliReport(): SeedRunReport {
+    return makeSeedReport({
+      cli: {
+        status: "skipped_user_managed",
+        targetPath: "/home/u/.local/bin/multica",
+        version: "v0.4.19-bayclaw.1",
+        sha256: "old-sha",
+      },
+    });
+  }
+
+  it("never prompts when everything is current or only symlinks are present", () => {
+    const current = makeSeedReport();
+    expect(computeLegacyPromptKey(current)).toBeNull();
+    expect(shouldShowLegacyMigrationPrompt(current, {})).toEqual({
+      show: false,
+      key: null,
+    });
+
+    const symlinked = customSkillReport("skipped_symlink");
+    expect(computeLegacyPromptKey(symlinked)).toBeNull();
+    expect(
+      shouldShowLegacyMigrationPrompt(symlinked, { lastLegacyPromptKey: "stale" }),
+    ).toEqual({ show: false, key: null });
+  });
+
+  it("returns null when the bundle is unavailable", () => {
+    expect(computeLegacyPromptKey({ ...makeSeedReport(), available: false })).toBeNull();
+  });
+
+  it("keys each legacy conflict deterministically", () => {
+    const customCli = customCliReport();
+    const key = computeLegacyPromptKey(customCli);
+    expect(key).toMatch(/^[a-f0-9]{64}$/);
+    expect(computeLegacyPromptKey(customCli)).toBe(key);
+    expect(shouldShowLegacyMigrationPrompt(customCli, {})).toEqual({
+      show: true,
+      key,
+    });
+
+    for (const status of ["skipped_user_managed", "skipped_user_modified"] as const) {
+      const report = customSkillReport(status);
+      expect(computeLegacyPromptKey(report)).toMatch(/^[a-f0-9]{64}$/);
+      expect(shouldShowLegacyMigrationPrompt(report, {}).show).toBe(true);
+    }
+
+    const shadowed = makeSeedReport({
+      path: { status: "already_in_path", shadowedBy: "/opt/homebrew/bin/multica" },
+    });
+    expect(shouldShowLegacyMigrationPrompt(shadowed, {}).show).toBe(true);
+    expect(computeLegacyPromptKey(shadowed)).not.toBe(key);
+  });
+
+  it("stays quiet for a dismissed state until the version or a conflict changes", () => {
+    const report = customCliReport();
+    const key = computeLegacyPromptKey(report)!;
+
+    expect(
+      shouldShowLegacyMigrationPrompt(report, { lastLegacyPromptKey: key }),
+    ).toEqual({ show: false, key });
+
+    expect(
+      shouldShowLegacyMigrationPrompt(
+        { ...report, appVersion: "0.3.2" },
+        { lastLegacyPromptKey: key },
+      ).show,
+    ).toBe(true);
+
+    const newConflict = makeSeedReport({
+      ...report,
+      path: { status: "already_in_path", shadowedBy: "/opt/homebrew/bin/multica" },
+    });
+    expect(computeLegacyPromptKey(newConflict)).not.toBe(key);
+    expect(
+      shouldShowLegacyMigrationPrompt(newConflict, { lastLegacyPromptKey: key }).show,
+    ).toBe(true);
+  });
+
+  it("reports PATH shadowing in formatSeedSummary with an actionable hint", () => {
+    const summary = formatSeedSummary(
+      makeSeedReport({
+        path: { status: "already_in_path", shadowedBy: "/opt/homebrew/bin/multica" },
+      }),
+      "darwin",
+    );
+    expect(summary.hasShadowing).toBe(true);
+    expect(summary.needsPathSetup).toBe(false);
+    expect(summary.detail).toContain("brew uninstall multica");
+  });
+
+  it("explains Homebrew, Windows, and generic shadowing", () => {
+    expect(formatShadowHint("/opt/homebrew/bin/multica", "darwin")).toContain(
+      "brew uninstall multica",
+    );
+    expect(formatShadowHint("/usr/local/bin/multica", "darwin")).toContain(
+      "brew uninstall multica",
+    );
+    const windows = formatShadowHint("C:\\old\\multica.exe", "win32");
+    expect(windows).toContain("multica.exe");
+    expect(windows).toContain('Click "Prioritize BayClaw CLI"');
+    expect(formatShadowHint("/home/u/bin/multica", "linux")).toContain(
+      "prioritize BayClaw's bin directory",
+    );
+  });
+
+  it("describes custom-only, shadow-only, and combined legacy states", () => {
+    const customOnly = formatLegacyMigrationPrompt(
+      makeSeedReport({
+        cli: {
+          status: "skipped_user_managed",
+          targetPath: "/home/u/.local/bin/multica",
+          version: "v0.4.19-bayclaw.1",
+          sha256: "old-sha",
+        },
+        skills: [
+          {
+            target: targetAt("/home/u/.claude/skills", "claude-code", "Claude Code"),
+            result: {
+              status: "skipped_user_modified",
+              targetPath: "/home/u/.claude/skills/multica-cli",
+              sha256: "edited",
+            },
+          },
+        ],
+      }),
+      "darwin",
+    );
+    expect(customOnly.title).toBe("BayClaw — Upgrade Existing CLI & Skills");
+    expect(customOnly.hasCustomItems).toBe(true);
+    expect(customOnly.hasShadowing).toBe(false);
+    expect(customOnly.message).toContain("existing multica CLI or agent skill");
+    expect(customOnly.detail).toContain("/home/u/.local/bin/multica");
+    expect(customOnly.detail).toContain("bundled version v0.4.19-bayclaw.1");
+    expect(customOnly.detail).toContain("Claude Code");
+    expect(customOnly.detail).toContain(
+      "Symlink-managed skills (e.g. skills-hub) are never touched.",
+    );
+    expect(customOnly.detail).toContain(
+      "future app updates keep them in sync automatically",
+    );
+
+    const shadowOnly = formatLegacyMigrationPrompt(
+      makeSeedReport({
+        path: { status: "already_in_path", shadowedBy: "/opt/homebrew/bin/multica" },
+      }),
+      "darwin",
+    );
+    expect(shadowOnly.hasCustomItems).toBe(false);
+    expect(shadowOnly.hasShadowing).toBe(true);
+    expect(shadowOnly.message).toContain("shadowing BayClaw's CLI");
+    expect(shadowOnly.detail).toContain("brew uninstall multica");
+
+    const combined = formatLegacyMigrationPrompt(
+      makeSeedReport({
+        cli: {
+          status: "skipped_user_managed",
+          targetPath: "/home/u/.local/bin/multica",
+          sha256: "old-sha",
+        },
+        path: { status: "already_in_path", shadowedBy: "/opt/homebrew/bin/multica" },
+      }),
+      "darwin",
+    );
+    expect(combined.hasCustomItems).toBe(true);
+    expect(combined.hasShadowing).toBe(true);
+    expect(combined.message).toContain("and an older CLI on PATH");
+  });
+
+  it("round-trips lastLegacyPromptKey through the seed state file", () => {
+    const dir = makeTempDir();
+    saveSeedState(dir, {
+      pathConfiguredOnce: true,
+      lastLegacyPromptKey: "legacy-key",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(loadSeedState(dir)).toEqual({
+      pathConfiguredOnce: true,
+      lastLegacyPromptKey: "legacy-key",
+    });
   });
 });

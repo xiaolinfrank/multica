@@ -82,6 +82,7 @@ export interface AgentSeedState {
   pathConfiguredOnce?: boolean;
   lastSeededCliSha256?: string;
   seededSkills?: Record<string, string>;
+  lastLegacyPromptKey?: string;
   updatedAt?: string;
 }
 
@@ -145,6 +146,7 @@ export interface SeedSummary {
   detail: string;
   hasSkippedCustom: boolean;
   needsPathSetup: boolean;
+  hasShadowing: boolean;
 }
 
 type Env = Record<string, string | undefined>;
@@ -1070,6 +1072,8 @@ export interface EnsureCliOnPathOptions {
   env?: Env;
   state?: AgentSeedState;
   force?: boolean;
+  /** Explicit user action: move BayClaw's bin directory ahead of older binaries. */
+  prioritize?: boolean;
   execFileSync?: ExecFileSyncFn;
   existsSync?: (target: string) => boolean;
 }
@@ -1077,14 +1081,26 @@ export interface EnsureCliOnPathOptions {
 const WINDOWS_PATH_SCRIPT = [
   "$entry = $env:BAYCLAW_PATH_ENTRY",
   "if ([string]::IsNullOrWhiteSpace($entry)) { exit 1 }",
+  "$prioritize = ($env:BAYCLAW_PATH_PRIORITIZE -eq '1')",
   "$normalized = $entry.TrimEnd('\\')",
   "$current = [Environment]::GetEnvironmentVariable('Path', 'User')",
   "if ($null -eq $current) { $current = '' }",
+  "$parts = @()",
   "foreach ($part in ($current -split ';')) {",
-  "  if ($part.TrimEnd('\\') -ieq $normalized) { exit 0 }",
+  "  $trimmed = $part.Trim()",
+  "  if (-not [string]::IsNullOrWhiteSpace($trimmed)) { $parts += $trimmed }",
   "}",
-  "if ([string]::IsNullOrWhiteSpace($current)) { $new = $entry }",
-  "else { $new = $current.TrimEnd(';') + ';' + $entry }",
+  "$index = -1",
+  "for ($i = 0; $i -lt $parts.Count; $i++) {",
+  "  if ($parts[$i].TrimEnd('\\') -ieq $normalized) { $index = $i; break }",
+  "}",
+  "if ($index -eq 0) { exit 0 }",
+  "if ($index -gt 0 -and -not $prioritize) { exit 0 }",
+  "if ($index -gt 0) {",
+  "  $parts = @($parts | Where-Object { $_.TrimEnd('\\') -ine $normalized })",
+  "}",
+  "if ($parts.Count -eq 0) { $new = $entry }",
+  "else { $new = $entry + ';' + ($parts -join ';') }",
   "[Environment]::SetEnvironmentVariable('Path', $new, 'User')",
 ].join("\n");
 
@@ -1095,7 +1111,9 @@ function escapeDoubleQuotedShell(value: string): string {
 /**
  * Registers the CLI bin directory on PATH exactly once. It never edits an
  * existing profile line, and a later deletion of the block is respected
- * because the seed state remembers the registration.
+ * because the seed state remembers the registration. With `prioritize`, an
+ * explicit user action appends the block at the end of each profile so the
+ * directory wins over older binaries earlier in `PATH`.
  */
 export function ensureCliOnPath(
   options: EnsureCliOnPathOptions,
@@ -1105,9 +1123,10 @@ export function ensureCliOnPath(
   const env = options.env ?? process.env;
   const state = options.state ?? {};
   const force = options.force ?? false;
+  const prioritize = options.prioritize ?? false;
   const existsSync = options.existsSync ?? fs.existsSync;
 
-  if (env.BAYCLAW_NO_PATH_UPDATE === "1" && !force) {
+  if (env.BAYCLAW_NO_PATH_UPDATE === "1" && !force && !prioritize) {
     return { status: "disabled" };
   }
 
@@ -1120,17 +1139,19 @@ export function ensureCliOnPath(
     ...(options.execFileSync ? { execFileSync: options.execFileSync } : {}),
   });
 
-  if (inspection.inCurrentPath) {
-    return { status: "already_in_path", shadowedBy: inspection.shadowedBy };
-  }
-  if (inspection.inShellProfile) {
-    return { status: "already_in_profile", shadowedBy: inspection.shadowedBy };
-  }
-  if (state.pathConfiguredOnce === true && !force) {
-    return {
-      status: "skipped_previously_configured",
-      shadowedBy: inspection.shadowedBy,
-    };
+  if (!prioritize) {
+    if (inspection.inCurrentPath) {
+      return { status: "already_in_path", shadowedBy: inspection.shadowedBy };
+    }
+    if (inspection.inShellProfile) {
+      return { status: "already_in_profile", shadowedBy: inspection.shadowedBy };
+    }
+    if (state.pathConfiguredOnce === true && !force) {
+      return {
+        status: "skipped_previously_configured",
+        shadowedBy: inspection.shadowedBy,
+      };
+    }
   }
 
   if (platform === "win32") {
@@ -1146,7 +1167,11 @@ export function ensureCliOnPath(
         ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PATH_SCRIPT],
         {
           stdio: "pipe",
-          env: { ...env, BAYCLAW_PATH_ENTRY: options.binDir } as NodeJS.ProcessEnv,
+          env: {
+            ...env,
+            BAYCLAW_PATH_ENTRY: options.binDir,
+            BAYCLAW_PATH_PRIORITIZE: prioritize ? "1" : "0",
+          } as NodeJS.ProcessEnv,
         },
       );
       return { status: "added", shadowedBy: inspection.shadowedBy };
@@ -1179,6 +1204,9 @@ export function ensureCliOnPath(
         (profile) => profile.endsWith(".bash_profile") || existsSync(profile),
       )
     : candidates;
+  const blockWithoutTrailingWhitespace = block.replace(/\s+$/, "");
+  const endsWithPathBlock = (content: string) =>
+    content.replace(/\s+$/, "").endsWith(blockWithoutTrailingWhitespace);
 
   for (const profile of filesToWrite) {
     const fileExists = existsSync(profile);
@@ -1190,7 +1218,12 @@ export function ensureCliOnPath(
       } catch {
         continue;
       }
-      if (
+      if (prioritize) {
+        // Appending at the very end is what moves this directory ahead of a
+        // `brew shellenv` or any other earlier PATH assignment. A profile that
+        // already ends with our block is left alone.
+        if (endsWithPathBlock(existing)) continue;
+      } else if (
         existing.includes(PATH_BLOCK_MARKER) ||
         existing.includes(options.binDir) ||
         (isDefaultBinDir && existing.includes(".local/bin"))
@@ -1219,6 +1252,140 @@ export function ensureCliOnPath(
     return { status: "already_in_profile", shadowedBy: inspection.shadowedBy };
   }
   return { status: "added", modifiedFiles, shadowedBy: inspection.shadowedBy };
+}
+
+/** Human-readable, actionable explanation of a shadowed `multica` binary. */
+export function formatShadowHint(
+  shadowedBy: string,
+  platform: NodeJS.Platform,
+): string {
+  if (
+    platform === "darwin" &&
+    (shadowedBy.startsWith("/opt/homebrew/") ||
+      shadowedBy.startsWith("/usr/local/"))
+  ) {
+    return `Another multica at ${shadowedBy} runs before BayClaw's CLI. Run "brew uninstall multica" or click "Prioritize BayClaw CLI" so new terminals use the bundled version.`;
+  }
+  if (platform === "win32") {
+    return `Another multica.exe at ${shadowedBy} runs before BayClaw's CLI. Click "Prioritize BayClaw CLI" (or remove the older binary if it lives in System PATH) so new terminals use the bundled version.`;
+  }
+  return `Another multica at ${shadowedBy} runs before BayClaw's CLI. Remove it or prioritize BayClaw's bin directory in your shell PATH.`;
+}
+
+export interface LegacyMigrationPrompt {
+  title: string;
+  message: string;
+  detail: string;
+  hasCustomItems: boolean;
+  hasShadowing: boolean;
+}
+
+function legacyConflictSkillIds(report: SeedRunReport): string[] {
+  return [
+    ...new Set(
+      report.skills
+        .filter(
+          (entry) =>
+            entry.result.status === "skipped_user_managed" ||
+            entry.result.status === "skipped_user_modified",
+        )
+        .map((entry) => entry.target.id),
+    ),
+  ].sort(comparePaths);
+}
+
+/**
+ * Stable fingerprint of the legacy conflicts worth prompting about, or `null`
+ * when there is nothing to migrate. Symlink-managed finds never count.
+ */
+export function computeLegacyPromptKey(report: SeedRunReport): string | null {
+  if (!report.available) return null;
+
+  const hasCustomCli = report.cli?.status === "skipped_user_managed";
+  const customSkillIds = legacyConflictSkillIds(report);
+  const shadowedBy = report.path?.shadowedBy || null;
+  if (!hasCustomCli && customSkillIds.length === 0 && !shadowedBy) return null;
+
+  return crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify({
+        appVersion: report.appVersion,
+        hasCustomCli,
+        cliSha256: hasCustomCli ? (report.cli?.sha256 ?? "") : "",
+        customSkillIds,
+        shadowedBy,
+      }),
+    )
+    .digest("hex");
+}
+
+/** Shows the prompt at most once per distinct legacy state. */
+export function shouldShowLegacyMigrationPrompt(
+  report: SeedRunReport,
+  state: AgentSeedState,
+): { show: boolean; key: string | null } {
+  const key = computeLegacyPromptKey(report);
+  return { show: Boolean(key && state.lastLegacyPromptKey !== key), key };
+}
+
+/** Builds the one-time startup migration prompt and its breakdown. */
+export function formatLegacyMigrationPrompt(
+  report: SeedRunReport,
+  platform: NodeJS.Platform = process.platform,
+): LegacyMigrationPrompt {
+  const customSkillIds = legacyConflictSkillIds(report);
+  const hasCustomCli = report.cli?.status === "skipped_user_managed";
+  const hasCustomItems = Boolean(hasCustomCli || customSkillIds.length > 0);
+  const shadowedBy = report.path?.shadowedBy || null;
+  const hasShadowing = Boolean(shadowedBy);
+
+  let message: string;
+  if (hasCustomItems && hasShadowing) {
+    message =
+      "Existing multica CLI/skills and an older CLI on PATH were detected.";
+  } else if (hasCustomItems) {
+    message = "An existing multica CLI or agent skill was found on this computer.";
+  } else {
+    message = "An older multica CLI earlier in PATH is shadowing BayClaw's CLI.";
+  }
+
+  const lines: string[] = [];
+  if (hasCustomCli && report.cli) {
+    const version = report.cli.version ? ` (bundled version ${report.cli.version})` : "";
+    lines.push(`Existing CLI: ${report.cli.targetPath}${version}`);
+  }
+  if (customSkillIds.length > 0) {
+    const labels = [
+      ...new Set(
+        report.skills
+          .filter((entry) => customSkillIds.includes(entry.target.id))
+          .map((entry) => entry.target.label),
+      ),
+    ];
+    lines.push(`Existing agent skills: ${labels.join(", ")}`);
+    lines.push("Symlink-managed skills (e.g. skills-hub) are never touched.");
+  }
+  if (shadowedBy) {
+    lines.push(formatShadowHint(shadowedBy, platform));
+  }
+  if (hasCustomItems) {
+    lines.push(
+      "Upgrading replaces these unmanaged CLI/skill files with BayClaw's bundled versions, so future app updates keep them in sync automatically.",
+    );
+  } else if (hasShadowing) {
+    lines.push(
+      "Prioritizing puts BayClaw's bin directory first in your PATH, so new terminals use the bundled CLI.",
+    );
+  }
+
+  return {
+    title: "BayClaw — Upgrade Existing CLI & Skills",
+    message,
+    detail: lines.join("\n"),
+    hasCustomItems,
+    hasShadowing,
+  };
 }
 
 function resolveInside(rootDir: string, relativePath: string): string | null {
@@ -1324,6 +1491,9 @@ export function loadSeedState(userDataDir: string): AgentSeedState {
         : {}),
       ...(state.seededSkills && typeof state.seededSkills === "object"
         ? { seededSkills: state.seededSkills }
+        : {}),
+      ...(typeof state.lastLegacyPromptKey === "string" && state.lastLegacyPromptKey
+        ? { lastLegacyPromptKey: state.lastLegacyPromptKey }
         : {}),
     };
   } catch {
@@ -1595,7 +1765,10 @@ function pathStatusLabel(status: PathConfigStatus): string {
 }
 
 /** Builds a compact, scannable dialog summary from a seed report. */
-export function formatSeedSummary(report: SeedRunReport): SeedSummary {
+export function formatSeedSummary(
+  report: SeedRunReport,
+  platform: NodeJS.Platform = process.platform,
+): SeedSummary {
   if (!report.available) {
     return {
       message: "No bundled CLI or agent skills were found.",
@@ -1605,6 +1778,7 @@ export function formatSeedSummary(report: SeedRunReport): SeedSummary {
           : "This development build does not contain the bundled multica CLI or multica-cli skill. Package the app to test distribution.",
       hasSkippedCustom: false,
       needsPathSetup: false,
+      hasShadowing: false,
     };
   }
 
@@ -1646,6 +1820,9 @@ export function formatSeedSummary(report: SeedRunReport): SeedSummary {
         ? ` (${report.path.error})`
         : "";
     lines.push(`PATH: ${pathStatusLabel(report.path.status)}${pathErr}${shadow}`);
+    if (report.path.shadowedBy) {
+      lines.push(formatShadowHint(report.path.shadowedBy, platform));
+    }
   }
 
   const { counts } = report;
@@ -1703,5 +1880,6 @@ export function formatSeedSummary(report: SeedRunReport): SeedSummary {
     detail: lines.join("\n"),
     hasSkippedCustom,
     needsPathSetup,
+    hasShadowing: Boolean(report.path?.shadowedBy),
   };
 }
