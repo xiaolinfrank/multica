@@ -981,7 +981,7 @@ const cockpitSkillName = "multica-cockpit"
 // description, repeated in the brief's recall hint for agents that never read
 // the skill listing. TestPlatformSkillDomainsMatchDescription keeps it equal to
 // the description, so a new reference cannot ship without reaching the brief.
-const platformSkillDomains = "issue contracts, sub-issues, batch changes, saved views, comment charts, mentions, team todos, inbox, docs, agents, squads, autopilots, projects, modules/work items, runtimes, local environments, skill import, themes"
+const platformSkillDomains = "issue contracts, sub-issues, batch changes, saved views, comment charts, mentions, team todos, inbox, docs, agents, squads, autopilots, projects, modules/work items, workspaces, runtimes, local environments, skills, themes"
 
 // subIssueContractsSkill returns how the brief should refer to the skill
 // carrying the sub-issue contracts, and whether any such skill is installed.

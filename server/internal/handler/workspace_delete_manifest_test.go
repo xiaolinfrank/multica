@@ -245,6 +245,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"app_tool_class_override":            workspaceDelete,
 	"workspace":                          workspaceDelete,
 	"workspace_invitation":               workspaceDelete,
+	"workspace_join_request":             workspaceDelete,
 	"workspace_share_link":               workspaceDelete,
 }
 
