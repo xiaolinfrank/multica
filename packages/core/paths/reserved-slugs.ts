@@ -27,6 +27,7 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   "callback",
   "invite",
   "invitations",
+  "join",
   "verify",
   "reset",
   "password",

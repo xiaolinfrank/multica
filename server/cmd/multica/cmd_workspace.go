@@ -157,6 +157,64 @@ var workspaceMcpRemoveCmd = &cobra.Command{
 	RunE: runWorkspaceMcpRemove,
 }
 
+var workspaceLeaveCmd = &cobra.Command{
+	Use:   "leave [workspace-id|slug|prefix]",
+	Short: "Leave a workspace",
+	Long: "Removes your own membership. An owner must transfer ownership first " +
+		"unless another owner remains.",
+	Args: cobra.MaximumNArgs(1),
+	RunE: runWorkspaceLeave,
+}
+
+var workspaceTransferOwnershipCmd = &cobra.Command{
+	Use:   "transfer-ownership <member-id-or-email> [workspace-id|slug|prefix]",
+	Short: "Transfer workspace ownership (owner only)",
+	Long: "Promotes a non-guest member to owner and demotes you to admin (or " +
+		"member with --demote-to). Atomic: the workspace always keeps an owner.",
+	Args: cobra.RangeArgs(1, 2),
+	RunE: runWorkspaceTransferOwnership,
+}
+
+var workspaceMemberRoleCmd = &cobra.Command{
+	Use:   "role <member-id-or-email> --role <owner|admin|member> [workspace-id|slug|prefix]",
+	Short: "Change a workspace member's role (owner/admin only)",
+	Args:  cobra.RangeArgs(1, 2),
+	RunE:  runWorkspaceMemberRole,
+}
+
+var workspaceMemberRemoveCmd = &cobra.Command{
+	Use:   "remove <member-id-or-email> [workspace-id|slug|prefix]",
+	Short: "Remove a workspace member (owner/admin only)",
+	Args:  cobra.RangeArgs(1, 2),
+	RunE:  runWorkspaceMemberRemove,
+}
+
+var workspaceJoinRequestsCmd = &cobra.Command{
+	Use:   "join-requests",
+	Short: "Review requests to join the workspace",
+}
+
+var workspaceJoinRequestsListCmd = &cobra.Command{
+	Use:   "list [workspace-id|slug|prefix]",
+	Short: "List join requests (admin/owner only)",
+	Args:  cobra.MaximumNArgs(1),
+	RunE:  runWorkspaceJoinRequestsList,
+}
+
+var workspaceJoinRequestsApproveCmd = &cobra.Command{
+	Use:   "approve <request-id> [workspace-id|slug|prefix]",
+	Short: "Approve a join request (admin/owner only)",
+	Args:  cobra.RangeArgs(1, 2),
+	RunE:  runWorkspaceJoinRequestsApprove,
+}
+
+var workspaceJoinRequestsRejectCmd = &cobra.Command{
+	Use:   "reject <request-id> [workspace-id|slug|prefix]",
+	Short: "Reject a join request (admin/owner only)",
+	Args:  cobra.RangeArgs(1, 2),
+	RunE:  runWorkspaceJoinRequestsReject,
+}
+
 func init() {
 	workspaceCmd.AddCommand(workspaceListCmd)
 	workspaceCmd.AddCommand(workspaceCreateCmd)
@@ -164,8 +222,16 @@ func init() {
 	workspaceCmd.AddCommand(workspaceMemberCmd)
 	workspaceMemberCmd.AddCommand(workspaceMemberListCmd)
 	workspaceMemberCmd.AddCommand(workspaceMemberInviteCmd)
+	workspaceMemberCmd.AddCommand(workspaceMemberRoleCmd)
+	workspaceMemberCmd.AddCommand(workspaceMemberRemoveCmd)
 	workspaceCmd.AddCommand(workspaceUpdateCmd)
 	workspaceCmd.AddCommand(workspaceSwitchCmd)
+	workspaceCmd.AddCommand(workspaceLeaveCmd)
+	workspaceCmd.AddCommand(workspaceTransferOwnershipCmd)
+	workspaceCmd.AddCommand(workspaceJoinRequestsCmd)
+	workspaceJoinRequestsCmd.AddCommand(workspaceJoinRequestsListCmd)
+	workspaceJoinRequestsCmd.AddCommand(workspaceJoinRequestsApproveCmd)
+	workspaceJoinRequestsCmd.AddCommand(workspaceJoinRequestsRejectCmd)
 	workspaceCmd.AddCommand(workspaceMcpCmd)
 	workspaceMcpCmd.AddCommand(workspaceMcpListCmd)
 	workspaceMcpCmd.AddCommand(workspaceMcpAddCmd)
@@ -193,7 +259,17 @@ func init() {
 	workspaceUpdateCmd.Flags().String("context", "", "New workspace context (preserves literal text. Use --context-stdin for multi-line input)")
 	workspaceUpdateCmd.Flags().Bool("context-stdin", false, "Read context from stdin (preserves multi-line content verbatim)")
 	workspaceUpdateCmd.Flags().String("issue-prefix", "", "New issue prefix (uppercased server-side)")
+	workspaceUpdateCmd.Flags().String("discoverable", "", "List the workspace in discovery: true or false")
+	workspaceUpdateCmd.Flags().String("nas-enabled", "", "Enable or disable the workspace NAS: true or false (merged into settings)")
 	workspaceUpdateCmd.Flags().String("output", "json", "Output format: table or json")
+
+	workspaceTransferOwnershipCmd.Flags().String("demote-to", "admin", "Your role after the transfer: admin or member")
+	workspaceMemberRoleCmd.Flags().String("role", "", "New role: owner, admin, or member")
+	workspaceJoinRequestsListCmd.Flags().String("status", "pending", "Filter: pending or all")
+	workspaceJoinRequestsListCmd.Flags().String("output", "table", "Output format: table or json")
+	workspaceJoinRequestsApproveCmd.Flags().String("role", "member", "Role to grant: member or admin")
+	workspaceJoinRequestsApproveCmd.Flags().String("note", "", "Optional note recorded with the approval")
+	workspaceJoinRequestsRejectCmd.Flags().String("note", "", "Optional note recorded with the rejection")
 
 	workspaceMcpListCmd.Flags().String("output", "json", "Output format: table or json")
 	// Same three mutually-exclusive secret-safe channels as `agent update`,
@@ -570,7 +646,26 @@ func buildWorkspaceUpdateBody(cmd *cobra.Command) (map[string]any, error) {
 		}
 		body["issue_prefix"] = v
 	}
+	if cmd.Flags().Changed("discoverable") {
+		value, _ := cmd.Flags().GetString("discoverable")
+		parsed, err := parseBoolFlagValue("--discoverable", value)
+		if err != nil {
+			return nil, err
+		}
+		body["discoverable"] = parsed
+	}
 	return body, nil
+}
+
+func parseBoolFlagValue(name, value string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false", name)
+	}
 }
 
 func runWorkspaceUpdate(cmd *cobra.Command, args []string) error {
@@ -586,9 +681,6 @@ func runWorkspaceUpdate(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(body) == 0 {
-		return fmt.Errorf("no fields to update; use --name, --description, --context, or --issue-prefix")
-	}
 
 	client, err := newAPIClient(cmd)
 	if err != nil {
@@ -597,6 +689,30 @@ func runWorkspaceUpdate(cmd *cobra.Command, args []string) error {
 
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
+
+	// settings is replaced wholesale by the server, so the NAS toggle merges
+	// into the workspace's current settings rather than sending only the key.
+	if cmd.Flags().Changed("nas-enabled") {
+		value, _ := cmd.Flags().GetString("nas-enabled")
+		enabled, err := parseBoolFlagValue("--nas-enabled", value)
+		if err != nil {
+			return err
+		}
+		var current map[string]any
+		if err := client.GetJSON(ctx, "/api/workspaces/"+wsID, &current); err != nil {
+			return fmt.Errorf("load workspace settings: %w", err)
+		}
+		settings, _ := current["settings"].(map[string]any)
+		if settings == nil {
+			settings = map[string]any{}
+		}
+		settings["nas_enabled"] = enabled
+		body["settings"] = settings
+	}
+
+	if len(body) == 0 {
+		return fmt.Errorf("no fields to update; use --name, --description, --context, --issue-prefix, --discoverable, or --nas-enabled")
+	}
 
 	var ws map[string]any
 	if err := client.PatchJSON(ctx, "/api/workspaces/"+wsID, body, &ws); err != nil {
@@ -879,5 +995,255 @@ func runWorkspaceMemberInvite(cmd *cobra.Command, args []string) error {
 
 	fmt.Fprintf(os.Stdout, "Invitation sent to %s (role: %s, status: %s)\n",
 		strVal(inv, "invitee_email"), strVal(inv, "role"), strVal(inv, "status"))
+	return nil
+}
+
+// resolveWorkspaceMemberRef resolves a member id or an email address to a
+// member id. Ids pass through untouched; an email is matched against the
+// workspace's member list.
+func resolveWorkspaceMemberRef(ctx context.Context, client *cli.APIClient, wsID, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", fmt.Errorf("member id or email is required")
+	}
+	if !strings.Contains(ref, "@") {
+		return ref, nil
+	}
+	var members []map[string]any
+	if err := client.GetJSON(ctx, "/api/workspaces/"+wsID+"/members", &members); err != nil {
+		return "", fmt.Errorf("list members: %w", err)
+	}
+	for _, member := range members {
+		if strings.EqualFold(strVal(member, "email"), ref) {
+			if id := strVal(member, "id"); id != "" {
+				return id, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("member %q not found in this workspace", ref)
+}
+
+func runWorkspaceLeave(cmd *cobra.Command, args []string) error {
+	wsID, err := resolveWorkspaceArg(cmd, args)
+	if err != nil {
+		return err
+	}
+	if wsID == "" {
+		return fmt.Errorf("workspace ID is required: pass an id/slug/prefix as argument or set MULTICA_WORKSPACE_ID")
+	}
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+	if err := client.PostJSON(ctx, "/api/workspaces/"+wsID+"/leave", map[string]any{}, nil); err != nil {
+		return fmt.Errorf("leave workspace: %w", err)
+	}
+	fmt.Fprintf(os.Stdout, "Left workspace %s\n", wsID)
+	return nil
+}
+
+func runWorkspaceTransferOwnership(cmd *cobra.Command, args []string) error {
+	demoteTo, _ := cmd.Flags().GetString("demote-to")
+	demoteTo = strings.ToLower(strings.TrimSpace(demoteTo))
+	if demoteTo != "admin" && demoteTo != "member" {
+		return fmt.Errorf("--demote-to must be admin or member")
+	}
+	wsID, err := resolveWorkspaceArg(cmd, args[1:])
+	if err != nil {
+		return err
+	}
+	if wsID == "" {
+		return fmt.Errorf("workspace ID is required: pass an id/slug/prefix as argument or set MULTICA_WORKSPACE_ID")
+	}
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+
+	memberID, err := resolveWorkspaceMemberRef(ctx, client, wsID, args[0])
+	if err != nil {
+		return err
+	}
+	body := map[string]any{"target_member_id": memberID, "demote_self_to": demoteTo}
+	var resp map[string]any
+	if err := client.PostJSON(ctx, "/api/workspaces/"+wsID+"/transfer-ownership", body, &resp); err != nil {
+		return fmt.Errorf("transfer ownership: %w", err)
+	}
+	output, _ := cmd.Flags().GetString("output")
+	if output == "json" {
+		return cli.PrintJSON(os.Stdout, resp)
+	}
+	target, _ := resp["target"].(map[string]any)
+	actor, _ := resp["actor"].(map[string]any)
+	fmt.Fprintf(os.Stdout, "Ownership transferred to %s (%s); you are now %s\n",
+		strVal(target, "name"), strVal(target, "email"), strVal(actor, "role"))
+	return nil
+}
+
+func runWorkspaceMemberRole(cmd *cobra.Command, args []string) error {
+	role, _ := cmd.Flags().GetString("role")
+	role = strings.ToLower(strings.TrimSpace(role))
+	switch role {
+	case "owner", "admin", "member":
+	case "":
+		return fmt.Errorf("--role is required (owner, admin, or member)")
+	default:
+		return fmt.Errorf("invalid --role %q; expected owner, admin, or member", role)
+	}
+	wsID, err := resolveWorkspaceArg(cmd, args[1:])
+	if err != nil {
+		return err
+	}
+	if wsID == "" {
+		return fmt.Errorf("workspace ID is required: pass an id/slug/prefix as argument or set MULTICA_WORKSPACE_ID")
+	}
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+
+	memberID, err := resolveWorkspaceMemberRef(ctx, client, wsID, args[0])
+	if err != nil {
+		return err
+	}
+	var member map[string]any
+	if err := client.PatchJSON(ctx, "/api/workspaces/"+wsID+"/members/"+memberID, map[string]any{"role": role}, &member); err != nil {
+		return fmt.Errorf("update member role: %w", err)
+	}
+	fmt.Fprintf(os.Stdout, "Set %s (%s) to %s\n", strVal(member, "name"), strVal(member, "email"), strVal(member, "role"))
+	return nil
+}
+
+func runWorkspaceMemberRemove(cmd *cobra.Command, args []string) error {
+	wsID, err := resolveWorkspaceArg(cmd, args[1:])
+	if err != nil {
+		return err
+	}
+	if wsID == "" {
+		return fmt.Errorf("workspace ID is required: pass an id/slug/prefix as argument or set MULTICA_WORKSPACE_ID")
+	}
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+
+	memberID, err := resolveWorkspaceMemberRef(ctx, client, wsID, args[0])
+	if err != nil {
+		return err
+	}
+	if err := client.DeleteJSON(ctx, "/api/workspaces/"+wsID+"/members/"+memberID); err != nil {
+		return fmt.Errorf("remove member: %w", err)
+	}
+	fmt.Fprintf(os.Stdout, "Removed member %s\n", memberID)
+	return nil
+}
+
+func runWorkspaceJoinRequestsList(cmd *cobra.Command, args []string) error {
+	wsID, err := resolveWorkspaceArg(cmd, args)
+	if err != nil {
+		return err
+	}
+	if wsID == "" {
+		return fmt.Errorf("workspace ID is required: pass an id/slug/prefix as argument or set MULTICA_WORKSPACE_ID")
+	}
+	status, _ := cmd.Flags().GetString("status")
+	status = strings.ToLower(strings.TrimSpace(status))
+	if status != "pending" && status != "all" {
+		return fmt.Errorf("--status must be pending or all")
+	}
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+
+	var resp struct {
+		Items []map[string]any `json:"items"`
+		Total int64            `json:"total"`
+	}
+	if err := client.GetJSON(ctx, "/api/workspaces/"+wsID+"/join-requests?status="+url.QueryEscape(status), &resp); err != nil {
+		return fmt.Errorf("list join requests: %w", err)
+	}
+	output, _ := cmd.Flags().GetString("output")
+	if output == "json" {
+		return cli.PrintJSON(os.Stdout, resp)
+	}
+	rows := make([][]string, 0, len(resp.Items))
+	for _, item := range resp.Items {
+		rows = append(rows, []string{
+			strVal(item, "id"),
+			strVal(item, "user_name"),
+			strVal(item, "user_email"),
+			strVal(item, "status"),
+			strVal(item, "created_at"),
+		})
+	}
+	cli.PrintTable(os.Stdout, []string{"ID", "APPLICANT", "EMAIL", "STATUS", "CREATED"}, rows)
+	return nil
+}
+
+func runWorkspaceJoinRequestsApprove(cmd *cobra.Command, args []string) error {
+	role, _ := cmd.Flags().GetString("role")
+	role = strings.ToLower(strings.TrimSpace(role))
+	if role != "member" && role != "admin" {
+		return fmt.Errorf("--role must be member or admin")
+	}
+	note, _ := cmd.Flags().GetString("note")
+	wsID, err := resolveWorkspaceArg(cmd, args[1:])
+	if err != nil {
+		return err
+	}
+	if wsID == "" {
+		return fmt.Errorf("workspace ID is required: pass an id/slug/prefix as argument or set MULTICA_WORKSPACE_ID")
+	}
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+
+	body := map[string]any{"role": role, "review_note": note}
+	var resp map[string]any
+	if err := client.PostJSON(ctx, "/api/workspaces/"+wsID+"/join-requests/"+args[0]+"/approve", body, &resp); err != nil {
+		return fmt.Errorf("approve join request: %w", err)
+	}
+	request, _ := resp["request"].(map[string]any)
+	fmt.Fprintf(os.Stdout, "Approved join request %s (role: %s)\n", strVal(request, "id"), role)
+	return nil
+}
+
+func runWorkspaceJoinRequestsReject(cmd *cobra.Command, args []string) error {
+	note, _ := cmd.Flags().GetString("note")
+	wsID, err := resolveWorkspaceArg(cmd, args[1:])
+	if err != nil {
+		return err
+	}
+	if wsID == "" {
+		return fmt.Errorf("workspace ID is required: pass an id/slug/prefix as argument or set MULTICA_WORKSPACE_ID")
+	}
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+
+	body := map[string]any{"review_note": note}
+	var resp map[string]any
+	if err := client.PostJSON(ctx, "/api/workspaces/"+wsID+"/join-requests/"+args[0]+"/reject", body, &resp); err != nil {
+		return fmt.Errorf("reject join request: %w", err)
+	}
+	request, _ := resp["request"].(map[string]any)
+	fmt.Fprintf(os.Stdout, "Rejected join request %s\n", strVal(request, "id"))
 	return nil
 }

@@ -2039,6 +2039,13 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Route("/api/workspaces", func(r chi.Router) {
 			r.Get("/", h.ListWorkspaces)
 			r.With(h.RequireSelf).Post("/", h.CreateWorkspace)
+			// Static route before /{id}: otherwise "discover" would be read as
+			// a workspace UUID.
+			r.Get("/discover", h.DiscoverWorkspaces)
+			// Joining a discoverable workspace is the person's own decision and
+			// is open to users who are not members, so it sits outside the
+			// member-scoped /{id} tree.
+			r.With(handler.RequireHumanActor).Post("/{id}/join-requests", h.CreateJoinRequest)
 			r.Route("/{id}", func(r chi.Router) {
 				// Member-level access
 				r.Group(func(r chi.Router) {
@@ -2106,6 +2113,13 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 						r.Put("/projects", h.SetMemberProjects)
 					})
 					r.With(handler.RequireHumanActor).Delete("/invitations/{invitationId}", h.RevokeInvitation)
+					// Join requests against discoverable workspaces: the
+					// decision belongs to a human owner/admin, never an agent
+					// run acting with their authority.
+					r.With(handler.RequireHumanActor).Get("/join-requests", h.ListWorkspaceJoinRequests)
+					r.With(handler.RequireHumanActor).Get("/join-requests/{requestId}", h.GetWorkspaceJoinRequest)
+					r.With(handler.RequireHumanActor).Post("/join-requests/{requestId}/approve", h.ApproveJoinRequest)
+					r.With(handler.RequireHumanActor).Post("/join-requests/{requestId}/reject", h.RejectJoinRequest)
 					// Curating the shared MCP library is an admin action.
 					// Creating an entry binds it to no agent; an agent owner
 					// adds it to their own agent through the agent routes.
@@ -2152,6 +2166,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				})
 				// Owner-only access
 				r.With(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner")).Delete("/", h.DeleteWorkspace)
+				// Handing the workspace to another owner is a human, owner-only
+				// decision that also demotes the caller.
+				r.With(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner")).
+					With(handler.RequireHumanActor).
+					Post("/transfer-ownership", h.TransferWorkspaceOwnership)
 
 				// GitHub integration — connect / disconnect remain admin-only;
 				// the read-only list endpoint lives in the member-level group
@@ -2321,6 +2340,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Post("/api/invitations/{id}/accept", h.AcceptInvitation)
 			r.Post("/api/invitations/{id}/decline", h.DeclineInvitation)
 			r.Post("/api/share-links/join", h.JoinByShareLink)
+			// The caller's own join requests: reads, withdrawal, and the
+			// directory of discoverable workspaces needs no workspace context.
+			r.Get("/api/join-requests", h.ListMyJoinRequests)
+			r.Delete("/api/join-requests/{id}", h.CancelJoinRequest)
 		})
 
 		// PAT management is human-only (MUL-8154): a machine credential must

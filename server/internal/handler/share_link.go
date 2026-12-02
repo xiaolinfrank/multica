@@ -441,6 +441,15 @@ func (h *Handler) JoinByShareLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to finalize onboarding")
 		return
 	}
+	// A share-link join supersedes any self-service join request, so the
+	// applicant is never left with a dangling pending row.
+	if err := qtx.CancelPendingJoinRequestsForWorkspaceAndUser(r.Context(), db.CancelPendingJoinRequestsForWorkspaceAndUserParams{
+		WorkspaceID: link.WorkspaceID,
+		UserID:      user.ID,
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to join workspace")
+		return
+	}
 	if capacityToken != uuid.Nil {
 		if err := transitionCapacityIntentToConfirm(r.Context(), qtx, capacityToken, uuid.UUID(member.ID.Bytes), seatcapacity.ActionClaimShareJoin); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to join workspace")

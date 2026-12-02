@@ -66,6 +66,9 @@ var typeGroups = map[string]string{
 	"app_action_requested":  "",
 	"app_action_reminder":   "",
 	"app_connect_requested": "",
+	// Self-service join requests against discoverable workspaces.
+	"workspace_join_requested": "",
+	"workspace_join_approved":  "",
 }
 
 // legacyTypes are types earlier releases wrote and this server no longer

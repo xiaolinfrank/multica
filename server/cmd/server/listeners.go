@@ -129,6 +129,10 @@ func registerListeners(bus *events.Bus, b realtime.Broadcaster, audience ...priv
 		protocol.EventInvitationCreated:  true,
 		protocol.EventInvitationRevoked:  true,
 		protocol.EventIssueUnreadChanged: true,
+		// Both also broadcast to the workspace room below; listing them keeps
+		// SubscribeAll from sending a third copy.
+		protocol.EventJoinRequestCreated: true,
+		protocol.EventJoinRequestUpdated: true,
 	}
 
 	// Helper: marshal event and send to a specific user.
@@ -287,6 +291,30 @@ func registerListeners(bus *events.Bus, b realtime.Broadcaster, audience ...priv
 		realtime.M.RecordEvent(e.Type)
 		b.SendToUser(userID, data, e.WorkspaceID)
 	})
+
+	// join_request:created / join_request:updated — broadcast to the workspace
+	// room (admins watching the Requests tab) and to the applicant's own
+	// connections. excludeWorkspace keeps a socket already in the room from
+	// receiving the broadcast copy twice.
+	for _, eventType := range []string{protocol.EventJoinRequestCreated, protocol.EventJoinRequestUpdated} {
+		bus.Subscribe(eventType, func(e events.Event) {
+			payload, ok := e.Payload.(map[string]any)
+			if !ok {
+				return
+			}
+			data, err := json.Marshal(map[string]any{"type": e.Type, "payload": projectOutbound(e.Type, e.Payload), "actor_id": e.ActorID, "actor_type": e.ActorType})
+			if err != nil {
+				return
+			}
+			realtime.M.RecordEvent(e.Type)
+			if e.WorkspaceID != "" {
+				b.BroadcastToWorkspace(e.WorkspaceID, data)
+			}
+			if userID, _ := payload["user_id"].(string); userID != "" {
+				b.SendToUser(userID, data, e.WorkspaceID)
+			}
+		})
+	}
 
 	// SubscribeAll handles workspace-broadcast for non-personal events.
 	bus.SubscribeAll(func(e events.Event) {

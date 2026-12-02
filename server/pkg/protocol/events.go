@@ -76,6 +76,12 @@ const (
 	EventMemberUpdated = "member:updated"
 	EventMemberRemoved = "member:removed"
 
+	// Workspace join-request events. Payload: `request`, `user_id`,
+	// `workspace_id`; routed to the workspace room and the applicant's own
+	// connections.
+	EventJoinRequestCreated = "join_request:created"
+	EventJoinRequestUpdated = "join_request:updated"
+
 	// Subscriber events
 	EventSubscriberAdded   = "subscriber:added"
 	EventSubscriberRemoved = "subscriber:removed"

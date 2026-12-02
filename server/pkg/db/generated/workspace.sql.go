@@ -11,20 +11,43 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countDiscoverableWorkspaces = `-- name: CountDiscoverableWorkspaces :one
+SELECT COUNT(*)
+FROM workspace w
+WHERE w.discoverable = TRUE
+  AND (
+    $1::text = ''
+    OR w.name ILIKE '%' || $1::text || '%'
+    OR w.slug ILIKE '%' || $1::text || '%'
+    OR COALESCE(w.description, '') ILIKE '%' || $1::text || '%'
+  )
+`
+
+// Total matching discovery rows, so the directory's pagination is truthful.
+func (q *Queries) CountDiscoverableWorkspaces(ctx context.Context, searchQuery string) (int64, error) {
+	row := q.db.QueryRow(ctx, countDiscoverableWorkspaces, searchQuery)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createWorkspace = `-- name: CreateWorkspace :one
-INSERT INTO workspace (name, slug, description, context, issue_prefix)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed
+INSERT INTO workspace (name, slug, description, context, issue_prefix, discoverable)
+VALUES ($1, $2, $3, $4, $5, COALESCE($6::boolean, TRUE))
+RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, discoverable
 `
 
 type CreateWorkspaceParams struct {
-	Name        string      `json:"name"`
-	Slug        string      `json:"slug"`
-	Description pgtype.Text `json:"description"`
-	Context     pgtype.Text `json:"context"`
-	IssuePrefix string      `json:"issue_prefix"`
+	Name         string      `json:"name"`
+	Slug         string      `json:"slug"`
+	Description  pgtype.Text `json:"description"`
+	Context      pgtype.Text `json:"context"`
+	IssuePrefix  string      `json:"issue_prefix"`
+	Discoverable pgtype.Bool `json:"discoverable"`
 }
 
+// discoverable defaults to TRUE: a new workspace is listed in the discovery
+// directory until an owner/admin opts out (pass an explicit false).
 func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams) (Workspace, error) {
 	row := q.db.QueryRow(ctx, createWorkspace,
 		arg.Name,
@@ -32,6 +55,7 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 		arg.Description,
 		arg.Context,
 		arg.IssuePrefix,
+		arg.Discoverable,
 	)
 	var i Workspace
 	err := row.Scan(
@@ -49,6 +73,7 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 		&i.AvatarUrl,
 		&i.SharedEnv,
 		&i.AttributionFailClosed,
+		&i.Discoverable,
 	)
 	return i, err
 }
@@ -203,6 +228,11 @@ cleared_vcs_connections AS (
 ),
 cleared_client_usage_workspace AS (
     UPDATE client_usage_daily SET workspace_id = NULL WHERE workspace_id = $1
+),
+cleared_join_requests AS (
+    -- workspace_join_request carries no FK to workspace; sweep its rows so
+    -- they commit or roll back atomically with the workspace row.
+    DELETE FROM workspace_join_request WHERE workspace_id = $1
 )
 DELETE FROM workspace WHERE workspace.id = $1
 `
@@ -243,7 +273,7 @@ func (q *Queries) GetDaemonWorkspace(ctx context.Context, id pgtype.UUID) (GetDa
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed FROM workspace
+SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, discoverable FROM workspace
 WHERE id = $1
 `
 
@@ -265,6 +295,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, id pgtype.UUID) (Workspace, 
 		&i.AvatarUrl,
 		&i.SharedEnv,
 		&i.AttributionFailClosed,
+		&i.Discoverable,
 	)
 	return i, err
 }
@@ -284,7 +315,7 @@ func (q *Queries) GetWorkspaceAttributionFailClosed(ctx context.Context, id pgty
 }
 
 const getWorkspaceBySlug = `-- name: GetWorkspaceBySlug :one
-SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed FROM workspace
+SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, discoverable FROM workspace
 WHERE slug = $1
 `
 
@@ -306,6 +337,7 @@ func (q *Queries) GetWorkspaceBySlug(ctx context.Context, slug string) (Workspac
 		&i.AvatarUrl,
 		&i.SharedEnv,
 		&i.AttributionFailClosed,
+		&i.Discoverable,
 	)
 	return i, err
 }
@@ -402,11 +434,126 @@ func (q *Queries) ListDaemonWorkspaces(ctx context.Context, userID pgtype.UUID) 
 	return items, nil
 }
 
+const listDiscoverableWorkspaces = `-- name: ListDiscoverableWorkspaces :many
+SELECT
+    w.id,
+    w.name,
+    w.slug,
+    w.description,
+    w.avatar_url,
+    w.created_at,
+    (SELECT COUNT(*) FROM member m
+      WHERE m.workspace_id = w.id
+        AND m.role IN ('owner', 'admin', 'member', 'guest')) AS member_count,
+    EXISTS (
+      SELECT 1 FROM member m
+      WHERE m.workspace_id = w.id
+        AND m.user_id = $1
+        AND m.role IN ('owner', 'admin', 'member', 'guest')
+    ) AS is_member,
+    (SELECT r.id FROM workspace_join_request r
+      WHERE r.workspace_id = w.id
+        AND r.user_id = $1
+        AND r.status = 'pending'
+      LIMIT 1) AS pending_request_id,
+    EXISTS (
+      SELECT 1
+      FROM workspace_invitation i
+      JOIN "user" u ON u.id = $1
+      WHERE i.workspace_id = w.id
+        AND i.status = 'pending'
+        AND i.expires_at > now()
+        AND (i.invitee_user_id = u.id OR LOWER(i.invitee_email) = LOWER(u.email))
+    ) AS has_pending_invitation,
+    COALESCE((
+      SELECT ARRAY_AGG(sub.name ORDER BY sub.role_rank, sub.name)::text[]
+      FROM (
+        SELECT u2.name,
+               CASE WHEN m2.role = 'owner' THEN 0 ELSE 1 END AS role_rank
+        FROM member m2
+        JOIN "user" u2 ON u2.id = m2.user_id
+        WHERE m2.workspace_id = w.id AND m2.role IN ('owner', 'admin')
+        ORDER BY role_rank, u2.name
+        LIMIT 5
+      ) sub
+    ), ARRAY[]::text[])::text[] AS admin_names
+FROM workspace w
+WHERE w.discoverable = TRUE
+  AND (
+    $2::text = ''
+    OR w.name ILIKE '%' || $2::text || '%'
+    OR w.slug ILIKE '%' || $2::text || '%'
+    OR COALESCE(w.description, '') ILIKE '%' || $2::text || '%'
+  )
+ORDER BY is_member ASC, member_count DESC, w.created_at ASC
+LIMIT $4 OFFSET $3
+`
+
+type ListDiscoverableWorkspacesParams struct {
+	UserID      pgtype.UUID `json:"user_id"`
+	SearchQuery string      `json:"search_query"`
+	PageOffset  int32       `json:"page_offset"`
+	PageLimit   int32       `json:"page_limit"`
+}
+
+type ListDiscoverableWorkspacesRow struct {
+	ID                   pgtype.UUID        `json:"id"`
+	Name                 string             `json:"name"`
+	Slug                 string             `json:"slug"`
+	Description          pgtype.Text        `json:"description"`
+	AvatarUrl            pgtype.Text        `json:"avatar_url"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	MemberCount          int64              `json:"member_count"`
+	IsMember             bool               `json:"is_member"`
+	PendingRequestID     pgtype.UUID        `json:"pending_request_id"`
+	HasPendingInvitation bool               `json:"has_pending_invitation"`
+	AdminNames           []string           `json:"admin_names"`
+}
+
+// The discovery directory: workspaces that opted in, with the caller's
+// membership/request state so one page renders every action.
+func (q *Queries) ListDiscoverableWorkspaces(ctx context.Context, arg ListDiscoverableWorkspacesParams) ([]ListDiscoverableWorkspacesRow, error) {
+	rows, err := q.db.Query(ctx, listDiscoverableWorkspaces,
+		arg.UserID,
+		arg.SearchQuery,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDiscoverableWorkspacesRow{}
+	for rows.Next() {
+		var i ListDiscoverableWorkspacesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Slug,
+			&i.Description,
+			&i.AvatarUrl,
+			&i.CreatedAt,
+			&i.MemberCount,
+			&i.IsMember,
+			&i.PendingRequestID,
+			&i.HasPendingInvitation,
+			&i.AdminNames,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkspaces = `-- name: ListWorkspaces :many
 SELECT w.id, w.name, w.slug, w.description, w.settings,
        w.created_at, w.updated_at, w.context, w.repos,
        w.issue_prefix, w.issue_counter, w.avatar_url, w.shared_env,
-       w.attribution_fail_closed, m.pinned_at, m.role
+       w.attribution_fail_closed, w.discoverable, m.pinned_at, m.role
 FROM member m
 JOIN workspace w ON w.id = m.workspace_id
 WHERE m.user_id = $1
@@ -429,6 +576,7 @@ type ListWorkspacesRow struct {
 	AvatarUrl             pgtype.Text        `json:"avatar_url"`
 	SharedEnv             []byte             `json:"shared_env"`
 	AttributionFailClosed bool               `json:"attribution_fail_closed"`
+	Discoverable          bool               `json:"discoverable"`
 	PinnedAt              pgtype.Timestamptz `json:"pinned_at"`
 	Role                  string             `json:"role"`
 }
@@ -459,6 +607,7 @@ func (q *Queries) ListWorkspaces(ctx context.Context, userID pgtype.UUID) ([]Lis
 			&i.AvatarUrl,
 			&i.SharedEnv,
 			&i.AttributionFailClosed,
+			&i.Discoverable,
 			&i.PinnedAt,
 			&i.Role,
 		); err != nil {
@@ -545,20 +694,22 @@ UPDATE workspace SET
     repos = COALESCE($6, repos),
     issue_prefix = COALESCE($7, issue_prefix),
     avatar_url = COALESCE($8, avatar_url),
+    discoverable = COALESCE($9, discoverable),
     updated_at = now()
 WHERE id = $1
-RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed
+RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, discoverable
 `
 
 type UpdateWorkspaceParams struct {
-	ID          pgtype.UUID `json:"id"`
-	Name        pgtype.Text `json:"name"`
-	Description pgtype.Text `json:"description"`
-	Context     pgtype.Text `json:"context"`
-	Settings    []byte      `json:"settings"`
-	Repos       []byte      `json:"repos"`
-	IssuePrefix pgtype.Text `json:"issue_prefix"`
-	AvatarUrl   pgtype.Text `json:"avatar_url"`
+	ID           pgtype.UUID `json:"id"`
+	Name         pgtype.Text `json:"name"`
+	Description  pgtype.Text `json:"description"`
+	Context      pgtype.Text `json:"context"`
+	Settings     []byte      `json:"settings"`
+	Repos        []byte      `json:"repos"`
+	IssuePrefix  pgtype.Text `json:"issue_prefix"`
+	AvatarUrl    pgtype.Text `json:"avatar_url"`
+	Discoverable pgtype.Bool `json:"discoverable"`
 }
 
 func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams) (Workspace, error) {
@@ -571,6 +722,7 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		arg.Repos,
 		arg.IssuePrefix,
 		arg.AvatarUrl,
+		arg.Discoverable,
 	)
 	var i Workspace
 	err := row.Scan(
@@ -588,6 +740,7 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		&i.AvatarUrl,
 		&i.SharedEnv,
 		&i.AttributionFailClosed,
+		&i.Discoverable,
 	)
 	return i, err
 }
@@ -596,7 +749,7 @@ const updateWorkspaceSharedEnv = `-- name: UpdateWorkspaceSharedEnv :one
 UPDATE workspace
 SET shared_env = $2, updated_at = now()
 WHERE id = $1
-RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed
+RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, discoverable
 `
 
 type UpdateWorkspaceSharedEnvParams struct {
@@ -624,6 +777,7 @@ func (q *Queries) UpdateWorkspaceSharedEnv(ctx context.Context, arg UpdateWorksp
 		&i.AvatarUrl,
 		&i.SharedEnv,
 		&i.AttributionFailClosed,
+		&i.Discoverable,
 	)
 	return i, err
 }

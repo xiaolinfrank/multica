@@ -660,6 +660,16 @@ func (h *Handler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Joining supersedes any self-service join request: no dangling "waiting
+	// for approval" row may survive the acceptance.
+	if err := qtx.CancelPendingJoinRequestsForWorkspaceAndUser(r.Context(), db.CancelPendingJoinRequestsForWorkspaceAndUserParams{
+		WorkspaceID: accepted.WorkspaceID,
+		UserID:      user.ID,
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to accept invitation")
+		return
+	}
+
 	// Accepting an invite marks the invitee as onboarded. The web /
 	// desktop workspace layout has a hard onboarded_at gate; without
 	// this mark, an invitee landing on their first workspace would be

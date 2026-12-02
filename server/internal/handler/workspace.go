@@ -111,6 +111,9 @@ type WorkspaceResponse struct {
 	CreatedAt   string  `json:"created_at"`
 	UpdatedAt   string  `json:"updated_at"`
 	PinnedAt    *string `json:"pinned_at,omitempty"`
+	// Discoverable is whether the workspace appears in the discovery directory
+	// (/workspaces/discover); an owner/admin can turn it off.
+	Discoverable bool `json:"discoverable"`
 }
 
 func (h *Handler) workspaceToResponse(w db.Workspace) WorkspaceResponse {
@@ -129,17 +132,18 @@ func (h *Handler) workspaceToResponse(w db.Workspace) WorkspaceResponse {
 		repos = []any{}
 	}
 	return WorkspaceResponse{
-		ID:          uuidToString(w.ID),
-		Name:        w.Name,
-		Slug:        w.Slug,
-		Description: textToPtr(w.Description),
-		Context:     textToPtr(w.Context),
-		Settings:    settings,
-		Repos:       repos,
-		IssuePrefix: w.IssuePrefix,
-		AvatarURL:   h.resolveAvatarURLPtr(textToPtr(w.AvatarUrl)),
-		CreatedAt:   timestampToString(w.CreatedAt),
-		UpdatedAt:   timestampToString(w.UpdatedAt),
+		ID:           uuidToString(w.ID),
+		Name:         w.Name,
+		Slug:         w.Slug,
+		Description:  textToPtr(w.Description),
+		Context:      textToPtr(w.Context),
+		Settings:     settings,
+		Repos:        repos,
+		IssuePrefix:  w.IssuePrefix,
+		AvatarURL:    h.resolveAvatarURLPtr(textToPtr(w.AvatarUrl)),
+		CreatedAt:    timestampToString(w.CreatedAt),
+		UpdatedAt:    timestampToString(w.UpdatedAt),
+		Discoverable: w.Discoverable,
 	}
 }
 
@@ -149,6 +153,7 @@ var guestWorkspaceSettings = []string{
 	"github_enabled",
 	"github_pr_sidebar_enabled",
 	"github_auto_link_prs_enabled",
+	"nas_enabled",
 }
 
 // workspaceResponseFor is workspaceToResponse narrowed to the viewer's role.
@@ -223,6 +228,7 @@ func (h *Handler) ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 			Context: ws.Context, Repos: ws.Repos, IssuePrefix: ws.IssuePrefix,
 			IssueCounter: ws.IssueCounter, AvatarUrl: ws.AvatarUrl,
 			AttributionFailClosed: ws.AttributionFailClosed,
+			Discoverable:          ws.Discoverable,
 		}, ws.Role)
 		if ws.PinnedAt.Valid {
 			pinnedAt := timestampToString(ws.PinnedAt)
@@ -295,6 +301,8 @@ type CreateWorkspaceRequest struct {
 	Description *string `json:"description"`
 	Context     *string `json:"context"`
 	IssuePrefix *string `json:"issue_prefix"`
+	// Discoverable defaults to true when omitted.
+	Discoverable *bool `json:"discoverable"`
 }
 
 func (h *Handler) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -382,6 +390,10 @@ func (h *Handler) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		Description: ptrToText(req.Description),
 		Context:     strToText(workspacecontext.ForCreate(req.Context)),
 		IssuePrefix: issuePrefix,
+		Discoverable: pgtype.Bool{
+			Bool:  req.Discoverable == nil || *req.Discoverable,
+			Valid: req.Discoverable != nil,
+		},
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -472,13 +484,14 @@ func (h *Handler) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 }
 
 type UpdateWorkspaceRequest struct {
-	Name        *string `json:"name"`
-	Description *string `json:"description"`
-	Context     *string `json:"context"`
-	Settings    any     `json:"settings"`
-	Repos       any     `json:"repos"`
-	IssuePrefix *string `json:"issue_prefix"`
-	AvatarURL   *string `json:"avatar_url"`
+	Name         *string `json:"name"`
+	Description  *string `json:"description"`
+	Context      *string `json:"context"`
+	Settings     any     `json:"settings"`
+	Repos        any     `json:"repos"`
+	IssuePrefix  *string `json:"issue_prefix"`
+	AvatarURL    *string `json:"avatar_url"`
+	Discoverable *bool   `json:"discoverable"`
 }
 
 type workspaceRepoRef struct {
@@ -598,6 +611,9 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params.AvatarUrl = pgtype.Text{String: accepted, Valid: true}
+	}
+	if req.Discoverable != nil {
+		params.Discoverable = pgtype.Bool{Bool: *req.Discoverable, Valid: true}
 	}
 
 	ws, err := h.Queries.UpdateWorkspace(r.Context(), params)
@@ -1046,6 +1062,128 @@ func (h *Handler) LeaveWorkspace(w http.ResponseWriter, r *http.Request) {
 	h.notifyDaemonWorkspacesChanged(uuidToString(member.UserID))
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type TransferWorkspaceOwnershipRequest struct {
+	TargetMemberID string `json:"target_member_id"`
+	// DemoteSelfTo is what the current owner becomes: "admin" (default) or
+	// "member". "owner" is meaningless (nothing would change) and refused.
+	DemoteSelfTo string `json:"demote_self_to"`
+}
+
+type TransferWorkspaceOwnershipResponse struct {
+	Target MemberWithUserResponse `json:"target"`
+	Actor  MemberWithUserResponse `json:"actor"`
+}
+
+// TransferWorkspaceOwnership — POST /api/workspaces/{id}/transfer-ownership.
+// Owner-only. Promotes a non-guest member to owner and demotes the caller in
+// one transaction, so the workspace is never ownerless.
+func (h *Handler) TransferWorkspaceOwnership(w http.ResponseWriter, r *http.Request) {
+	workspaceID := workspaceIDFromURL(r, "id")
+	requester, ok := h.workspaceMember(w, r, workspaceID)
+	if !ok {
+		return
+	}
+	if isMachineCredentialActor(r) {
+		writeError(w, http.StatusForbidden, humanActorOnlyMessage)
+		return
+	}
+	if requester.Role != "owner" {
+		writeError(w, http.StatusForbidden, "insufficient permissions")
+		return
+	}
+
+	var req TransferWorkspaceOwnershipRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	targetUUID, ok := parseUUIDOrBadRequest(w, req.TargetMemberID, "target_member_id")
+	if !ok {
+		return
+	}
+	demoteTo := strings.TrimSpace(req.DemoteSelfTo)
+	if demoteTo == "" {
+		demoteTo = "admin"
+	}
+	if demoteTo != "admin" && demoteTo != "member" {
+		writeError(w, http.StatusBadRequest, "demote_self_to must be admin or member")
+		return
+	}
+
+	target, err := h.Queries.GetMember(r.Context(), targetUUID)
+	if err != nil || uuidToString(target.WorkspaceID) != uuidToString(requester.WorkspaceID) {
+		writeError(w, http.StatusNotFound, "member not found")
+		return
+	}
+	if target.ID == requester.ID {
+		writeError(w, http.StatusBadRequest, "cannot transfer ownership to yourself")
+		return
+	}
+	if projectaccess.IsGuestRole(target.Role) {
+		writeError(w, http.StatusBadRequest, "cannot transfer ownership to a guest")
+		return
+	}
+
+	targetUser, err := h.Queries.GetUser(r.Context(), target.UserID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load member")
+		return
+	}
+	actorUser, err := h.Queries.GetUser(r.Context(), requester.UserID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load member")
+		return
+	}
+
+	tx, err := h.TxStarter.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to transfer ownership")
+		return
+	}
+	defer tx.Rollback(r.Context())
+
+	qtx := h.Queries.WithTx(tx)
+	// Serialize against every other path that can take away an owner, so the
+	// caller's ownership and the promotion are decided against the same owner
+	// set.
+	if _, err := qtx.LockWorkspaceOwners(r.Context(), requester.WorkspaceID); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to transfer ownership")
+		return
+	}
+	promoted, err := qtx.UpdateMemberRole(r.Context(), db.UpdateMemberRoleParams{ID: target.ID, Role: "owner"})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to transfer ownership")
+		return
+	}
+	demoted, err := qtx.UpdateMemberRole(r.Context(), db.UpdateMemberRoleParams{ID: requester.ID, Role: demoteTo})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to transfer ownership")
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to transfer ownership")
+		return
+	}
+
+	h.MembershipCache.Invalidate(r.Context(), uuidToString(target.UserID), workspaceID)
+	h.MembershipCache.Invalidate(r.Context(), uuidToString(requester.UserID), workspaceID)
+
+	actorID := requestUserID(r)
+	targetResp := h.memberWithUserResponse(promoted, targetUser)
+	actorResp := h.memberWithUserResponse(demoted, actorUser)
+	h.publish(protocol.EventMemberUpdated, workspaceID, "member", actorID, map[string]any{
+		"member": targetResp,
+	})
+	h.publish(protocol.EventMemberUpdated, workspaceID, "member", actorID, map[string]any{
+		"member": actorResp,
+	})
+
+	slog.Info("workspace ownership transferred",
+		append(logger.RequestAttrs(r), "workspace_id", workspaceID,
+			"target_user_id", uuidToString(target.UserID), "demote_self_to", demoteTo)...)
+	writeJSON(w, http.StatusOK, TransferWorkspaceOwnershipResponse{Target: targetResp, Actor: actorResp})
 }
 
 // workspaceDeleteLockTimeout bounds every lock wait inside the workspace

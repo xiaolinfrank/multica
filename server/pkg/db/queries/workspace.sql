@@ -4,7 +4,7 @@
 SELECT w.id, w.name, w.slug, w.description, w.settings,
        w.created_at, w.updated_at, w.context, w.repos,
        w.issue_prefix, w.issue_counter, w.avatar_url, w.shared_env,
-       w.attribution_fail_closed, m.pinned_at, m.role
+       w.attribution_fail_closed, w.discoverable, m.pinned_at, m.role
 FROM member m
 JOIN workspace w ON w.id = m.workspace_id
 WHERE m.user_id = $1
@@ -39,6 +39,74 @@ WHERE id = $1;
 SELECT * FROM workspace
 WHERE slug = $1;
 
+-- name: ListDiscoverableWorkspaces :many
+-- The discovery directory: workspaces that opted in, with the caller's
+-- membership/request state so one page renders every action.
+SELECT
+    w.id,
+    w.name,
+    w.slug,
+    w.description,
+    w.avatar_url,
+    w.created_at,
+    (SELECT COUNT(*) FROM member m
+      WHERE m.workspace_id = w.id
+        AND m.role IN ('owner', 'admin', 'member', 'guest')) AS member_count,
+    EXISTS (
+      SELECT 1 FROM member m
+      WHERE m.workspace_id = w.id
+        AND m.user_id = sqlc.arg('user_id')
+        AND m.role IN ('owner', 'admin', 'member', 'guest')
+    ) AS is_member,
+    (SELECT r.id FROM workspace_join_request r
+      WHERE r.workspace_id = w.id
+        AND r.user_id = sqlc.arg('user_id')
+        AND r.status = 'pending'
+      LIMIT 1) AS pending_request_id,
+    EXISTS (
+      SELECT 1
+      FROM workspace_invitation i
+      JOIN "user" u ON u.id = sqlc.arg('user_id')
+      WHERE i.workspace_id = w.id
+        AND i.status = 'pending'
+        AND i.expires_at > now()
+        AND (i.invitee_user_id = u.id OR LOWER(i.invitee_email) = LOWER(u.email))
+    ) AS has_pending_invitation,
+    COALESCE((
+      SELECT ARRAY_AGG(sub.name ORDER BY sub.role_rank, sub.name)::text[]
+      FROM (
+        SELECT u2.name,
+               CASE WHEN m2.role = 'owner' THEN 0 ELSE 1 END AS role_rank
+        FROM member m2
+        JOIN "user" u2 ON u2.id = m2.user_id
+        WHERE m2.workspace_id = w.id AND m2.role IN ('owner', 'admin')
+        ORDER BY role_rank, u2.name
+        LIMIT 5
+      ) sub
+    ), ARRAY[]::text[])::text[] AS admin_names
+FROM workspace w
+WHERE w.discoverable = TRUE
+  AND (
+    sqlc.arg('search_query')::text = ''
+    OR w.name ILIKE '%' || sqlc.arg('search_query')::text || '%'
+    OR w.slug ILIKE '%' || sqlc.arg('search_query')::text || '%'
+    OR COALESCE(w.description, '') ILIKE '%' || sqlc.arg('search_query')::text || '%'
+  )
+ORDER BY is_member ASC, member_count DESC, w.created_at ASC
+LIMIT sqlc.arg('page_limit') OFFSET sqlc.arg('page_offset');
+
+-- name: CountDiscoverableWorkspaces :one
+-- Total matching discovery rows, so the directory's pagination is truthful.
+SELECT COUNT(*)
+FROM workspace w
+WHERE w.discoverable = TRUE
+  AND (
+    sqlc.arg('search_query')::text = ''
+    OR w.name ILIKE '%' || sqlc.arg('search_query')::text || '%'
+    OR w.slug ILIKE '%' || sqlc.arg('search_query')::text || '%'
+    OR COALESCE(w.description, '') ILIKE '%' || sqlc.arg('search_query')::text || '%'
+  );
+
 -- name: GetWorkspaceAttributionFailClosed :one
 -- Lean read of the fail-closed attribution policy for the enqueue hot path
 -- (MUL-4302 §3.5), avoiding a full workspace-row fetch.
@@ -46,8 +114,10 @@ SELECT attribution_fail_closed FROM workspace
 WHERE id = $1;
 
 -- name: CreateWorkspace :one
-INSERT INTO workspace (name, slug, description, context, issue_prefix)
-VALUES ($1, $2, $3, $4, $5)
+-- discoverable defaults to TRUE: a new workspace is listed in the discovery
+-- directory until an owner/admin opts out (pass an explicit false).
+INSERT INTO workspace (name, slug, description, context, issue_prefix, discoverable)
+VALUES ($1, $2, $3, $4, $5, COALESCE(sqlc.narg('discoverable')::boolean, TRUE))
 RETURNING *;
 
 -- name: UpdateWorkspace :one
@@ -59,6 +129,7 @@ UPDATE workspace SET
     repos = COALESCE(sqlc.narg('repos'), repos),
     issue_prefix = COALESCE(sqlc.narg('issue_prefix'), issue_prefix),
     avatar_url = COALESCE(sqlc.narg('avatar_url'), avatar_url),
+    discoverable = COALESCE(sqlc.narg('discoverable'), discoverable),
     updated_at = now()
 WHERE id = $1
 RETURNING *;
@@ -291,6 +362,11 @@ cleared_vcs_connections AS (
 ),
 cleared_client_usage_workspace AS (
     UPDATE client_usage_daily SET workspace_id = NULL WHERE workspace_id = $1
+),
+cleared_join_requests AS (
+    -- workspace_join_request carries no FK to workspace; sweep its rows so
+    -- they commit or roll back atomically with the workspace row.
+    DELETE FROM workspace_join_request WHERE workspace_id = $1
 )
 DELETE FROM workspace WHERE workspace.id = $1;
 
