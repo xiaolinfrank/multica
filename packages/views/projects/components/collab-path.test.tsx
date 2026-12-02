@@ -16,6 +16,11 @@ vi.mock("sonner", () => ({
   toast: { success: mocks.toastSuccess, error: mocks.toastError },
 }));
 
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => true,
+}));
+
 const PATH =
   "/Volumes/人机协作空间/AI医药联合创新平台/01高质量数据集/01.01回顾性队列数据集（JIA）";
 

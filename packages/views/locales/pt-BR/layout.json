@@ -124,7 +124,16 @@
     "copy_workspace_link": "Copiar link do espaço de trabalho",
     "workspace_meta_one": "{{slug}} · {{count}} membro",
     "workspace_meta_other": "{{slug}} · {{count}} membros",
-    "docs": "Docs"
+    "docs": "Docs",
+    "discover_workspaces": "Descobrir espaços de trabalho",
+    "leave_workspace": "Sair do espaço de trabalho",
+    "leave_sole_owner_hint": "Transfira a propriedade antes de sair.",
+    "leave_workspace_confirm_title": "Sair de {{name}}?",
+    "leave_workspace_confirm_description": "Você perderá o acesso até ser convidado novamente.",
+    "leave_workspace_cancel": "Cancelar",
+    "leave_workspace_confirm": "Sair do espaço de trabalho",
+    "leave_workspace_leaving": "Saindo...",
+    "leave_workspace_failed": "Não foi possível sair do espaço de trabalho"
   },
   "bottom_bar": {
     "label": "Barra de status",

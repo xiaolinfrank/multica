@@ -31,6 +31,8 @@ export interface CockpitMeetingFilterBarProps {
   /** Current-page suggestions only; users can add any exact filter value. */
   meetings: CockpitMeetingVocabularySource[];
   today: string;
+  /** Folder and detection filters only exist for NAS-backed meetings. */
+  nasEnabled?: boolean;
 }
 
 /** Toggles one value in a multi-select list. */
@@ -139,6 +141,7 @@ export function CockpitMeetingFilterBar({
   onChange,
   meetings,
   today,
+  nasEnabled = true,
 }: CockpitMeetingFilterBarProps) {
   const { t } = useT("cockpit");
   const [open, setOpen] = useState(false);
@@ -291,7 +294,9 @@ export function CockpitMeetingFilterBar({
 
           <ChipSection
             label={t(($) => $.meetings.filter_only)}
-            values={COCKPIT_MEETING_ONLY_FLAGS.map((flag) => ({
+            values={COCKPIT_MEETING_ONLY_FLAGS.filter(
+              (flag) => nasEnabled || (flag !== "folder" && flag !== "detected"),
+            ).map((flag) => ({
               value: flag,
               label: onlyLabels[flag],
             }))}

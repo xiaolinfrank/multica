@@ -26,6 +26,8 @@ export interface PlanRowActionsProps {
   directoryDisabledReason?: string;
   onOpenDirectory?: () => void;
   onCopyDirectory?: () => void;
+  /** Workspaces without NAS keep no plan folders, so the row omits the icons. */
+  directoryActionsEnabled?: boolean;
 }
 
 /** The row's hover actions — "+" to add a child, "…" for move, renumber and
@@ -33,14 +35,14 @@ export interface PlanRowActionsProps {
  *  cannot drift about what a level can do. */
 export function PlanRowActions({
   row, modules, addChildLabel, onAddChild, addIssueLabel, onAddIssue, onMove, onRenumber, onDelete,
-  directoryPath, directoryDisabledReason, onOpenDirectory, onCopyDirectory,
+  directoryPath, directoryDisabledReason, onOpenDirectory, onCopyDirectory, directoryActionsEnabled = true,
 }: PlanRowActionsProps) {
   const { t } = useT("cockpit");
   const [menuOpen, setMenuOpen] = useState(false);
   const hasFolder = Boolean(directoryPath);
   // Structure rows (the project) own no folder; a module or work item without
   // one says why, because "open folder" that does nothing looks broken.
-  const showDirectory = Boolean(onOpenDirectory || onCopyDirectory);
+  const showDirectory = directoryActionsEnabled && Boolean(onOpenDirectory || onCopyDirectory);
   return (
     <>
       <span className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">

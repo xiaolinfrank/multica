@@ -86,7 +86,31 @@
     "autopilot_quota_contact_upgrade": "Demandez à un propriétaire ou administrateur de l'espace de travail de changer de forfait.",
     "autopilot_quota_contact_addon": "Demandez à un propriétaire ou administrateur de l'espace de travail d'acheter des exécutions.",
     "autopilot_quota_contact_addon_or_upgrade": "Demandez à un propriétaire ou administrateur de l'espace de travail d'acheter des exécutions ou de changer de forfait.",
-    "open_todo": "Ouvrir la tâche"
+    "open_todo": "Ouvrir la tâche",
+    "join_requested_body": "{{name}} demande à rejoindre cet espace de travail.",
+    "join_approved_body": "Vous êtes désormais membre de {{workspace}}.",
+    "join_open_workspace": "Ouvrir l'espace de travail",
+    "join_role_label": "Approuver en tant que",
+    "join_approve": "Approuver",
+    "join_approving": "Approbation...",
+    "join_reject": "Refuser",
+    "join_rejecting": "Refus...",
+    "join_reject_title": "Refuser cette demande ?",
+    "join_reject_description": "Ajoutez un motif facultatif. Le demandeur le verra.",
+    "join_reject_note_label": "Motif",
+    "join_reject_note_placeholder": "Facultatif",
+    "join_reject_confirm": "Refuser la demande",
+    "join_cancel": "Annuler",
+    "join_toast_approved": "{{name}} a rejoint l'espace de travail",
+    "join_toast_rejected": "Demande refusée",
+    "join_action_failed": "Impossible de mettre à jour la demande",
+    "join_status_approved": "Approuvée par {{name}}",
+    "join_status_approved_anonymous": "Approuvée",
+    "join_status_rejected": "Refusée par {{name}}",
+    "join_status_rejected_anonymous": "Refusée",
+    "join_status_cancelled": "Retirée",
+    "join_status_note": "Remarque : {{note}}",
+    "join_manage_requests": "Gérer les demandes"
   },
   "types": {
     "issue_assigned": "Assigné",
@@ -122,7 +146,9 @@
     "doc_mentioned": "Mentionné dans un document",
     "blockers_done": "Les tâches attendues sont terminées",
     "todo_assigned": "Nouvelle tâche",
-    "todo_completed": "Tâche terminée"
+    "todo_completed": "Tâche terminée",
+    "workspace_join_requested": "Demande d'adhésion",
+    "workspace_join_approved": "Demande d'adhésion approuvée"
   },
   "labels": {
     "set_status_to": "Statut défini sur",

@@ -327,12 +327,25 @@ export function useSettingsSearchIndex(
       },
       {
         tab: "workspace",
+        anchor: "discoverable",
+        title: t(($) => $.workspace.discoverable_label),
+        description: t(($) => $.workspace.discoverable_hint),
+      },
+      {
+        tab: "workspace",
+        anchor: "nas",
+        title: t(($) => $.workspace.nas_enabled_label),
+        description: t(($) => $.workspace.nas_enabled_hint),
+      },
+      {
+        tab: "workspace",
         anchor: "private-projects",
         title: t(($) => $.private_projects.title),
       },
       { tab: "workspace", anchor: "leave", title: t(($) => $.workspace.leave_title) },
       { tab: "workspace", anchor: "delete", title: t(($) => $.workspace.delete_title) },
       { tab: "members", anchor: "invitations", title: t(($) => $.members.pending_label) },
+      { tab: "members", anchor: "requests", title: t(($) => $.members.requests_label) },
       { tab: "members", anchor: "links", title: t(($) => $.members.share_links_label) },
       {
         tab: "labels",

@@ -67,6 +67,11 @@ vi.mock("@multica/core/api", async () => {
   return { ...actual, api: apiMock, setApiInstance: () => {} };
 });
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
+const nasState = vi.hoisted(() => ({ settings: { nas_enabled: true } }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => nasState.settings.nas_enabled === true,
+}));
 vi.mock("@multica/core/paths", () => ({ useWorkspacePaths: () => ({
   issueDetail: (id: string) => `/ws/issues/${id}`,
   projectDetail: (id: string) => `/ws/projects/${id}`,
@@ -103,6 +108,7 @@ const rowsOf = (kind: string) => screen.getAllByRole("row").filter((row) => row.
 
 afterEach(() => {
   vi.clearAllMocks();
+  nasState.settings = { nas_enabled: true };
   navMock.push.mockReset();
   // The fold state lives in the shared view store; a test that expands a row
   // must not hand the next one a different tree.
@@ -579,5 +585,14 @@ describe("PlanTree delivery folders", () => {
     show();
     await screen.findAllByRole("row");
     expect(apiMock.listPlanDirectories).not.toHaveBeenCalled();
+  });
+
+  it("hides the folder actions in a workspace without NAS", async () => {
+    nasState.settings = { nas_enabled: false };
+    apiMock.getCockpitPlan.mockResolvedValueOnce(withFolders);
+    show();
+    const row = (await screen.findAllByRole("row")).find((r) => r.getAttribute("data-kind") === "module")!;
+    expect(within(row).queryByRole("button", { name: enCockpit.directories.open })).toBeNull();
+    expect(within(row).queryByRole("button", { name: enCockpit.directories.copy })).toBeNull();
   });
 });

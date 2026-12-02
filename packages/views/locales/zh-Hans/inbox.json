@@ -84,7 +84,31 @@
     "autopilot_quota_contact_upgrade": "请联系工作区所有者或管理员升级套餐。",
     "autopilot_quota_contact_addon": "请联系工作区所有者或管理员加购执行次数。",
     "autopilot_quota_contact_addon_or_upgrade": "请联系工作区所有者或管理员加购执行次数或升级套餐。",
-    "open_todo": "打开待办"
+    "open_todo": "打开待办",
+    "join_requested_body": "{{name}} 申请加入此工作区。",
+    "join_approved_body": "你已成为 {{workspace}} 的成员。",
+    "join_open_workspace": "打开工作区",
+    "join_role_label": "批准为",
+    "join_approve": "批准",
+    "join_approving": "批准中...",
+    "join_reject": "拒绝",
+    "join_rejecting": "拒绝中...",
+    "join_reject_title": "拒绝此申请？",
+    "join_reject_description": "可填写原因，申请人会看到。",
+    "join_reject_note_label": "原因",
+    "join_reject_note_placeholder": "可选",
+    "join_reject_confirm": "拒绝申请",
+    "join_cancel": "取消",
+    "join_toast_approved": "{{name}} 已加入工作区",
+    "join_toast_rejected": "申请已拒绝",
+    "join_action_failed": "无法更新加入申请",
+    "join_status_approved": "由 {{name}} 批准",
+    "join_status_approved_anonymous": "已批准",
+    "join_status_rejected": "由 {{name}} 拒绝",
+    "join_status_rejected_anonymous": "已拒绝",
+    "join_status_cancelled": "已撤回",
+    "join_status_note": "备注：{{note}}",
+    "join_manage_requests": "管理申请"
   },
   "types": {
     "issue_assigned": "已分配",
@@ -120,7 +144,9 @@
     "doc_mentioned": "在文档中提到了你",
     "blockers_done": "等待的任务已结束",
     "todo_assigned": "新的待办",
-    "todo_completed": "待办已完成"
+    "todo_completed": "待办已完成",
+    "workspace_join_requested": "加入申请",
+    "workspace_join_approved": "加入申请已批准"
   },
   "labels": {
     "set_status_to": "状态设为",

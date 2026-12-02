@@ -35,6 +35,9 @@ import {
 import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
 import { cn } from "@multica/ui/lib/utils";
 import { movedAppsHref, resolveSettingsLocation, settingsHref } from "./settings-navigation";
+import { useQuery } from "@tanstack/react-query";
+import { workspaceJoinRequestsOptions } from "@multica/core/workspace/queries";
+import { Badge } from "@multica/ui/components/ui/badge";
 import { AppLink, useNavigation } from "../../navigation";
 import { useRestoredScrollRef } from "../../platform/scroll-restoration";
 import { AccountTab } from "./account-tab";
@@ -130,6 +133,7 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
   const workspaceName = workspace?.name ?? t(($) => $.page.workspace_fallback);
   const { role } = useCurrentMember(workspace?.id ?? "");
   const isMember = role === "member";
+  const canManageWorkspace = role === "owner" || role === "admin";
   // A guest (MUL-9420) has personal settings only.
   const isGuest = role === "guest";
   const navigation = useNavigation();
@@ -141,6 +145,12 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
     false,
   );
   const voiceInputAvailable = localVoiceAPI() !== undefined;
+  const { data: pendingJoinRequests } = useQuery({
+    ...workspaceJoinRequestsOptions(workspace?.id ?? "", { status: "pending" }),
+    enabled: canManageWorkspace && !!workspace?.id,
+  });
+  const pendingJoinRequestCount =
+    pendingJoinRequests?.pending_count ?? pendingJoinRequests?.items.length ?? 0;
   const entry = (
     value: string,
     label: string,
@@ -410,6 +420,11 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
       >
         <item.icon className="size-4 shrink-0" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{item.label}</span>
+        {item.value === "members" && pendingJoinRequestCount > 0 ? (
+          <Badge variant="secondary" className="h-5 shrink-0 tabular-nums">
+            {pendingJoinRequestCount}
+          </Badge>
+        ) : null}
         {isMember && item.adminOnly ? (
           <Lock
             className="size-3 shrink-0 text-faint-foreground"

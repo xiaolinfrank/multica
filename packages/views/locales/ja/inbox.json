@@ -84,7 +84,31 @@
     "autopilot_quota_contact_upgrade": "ワークスペースの所有者または管理者にプランのアップグレードを依頼してください。",
     "autopilot_quota_contact_addon": "ワークスペースの所有者または管理者に実行回数の追加購入を依頼してください。",
     "autopilot_quota_contact_addon_or_upgrade": "ワークスペースの所有者または管理者に実行回数の追加購入かプランのアップグレードを依頼してください。",
-    "open_todo": "ToDo を開く"
+    "open_todo": "ToDo を開く",
+    "join_requested_body": "{{name}} がこのワークスペースへの参加をリクエストしました。",
+    "join_approved_body": "{{workspace}} のメンバーになりました。",
+    "join_open_workspace": "ワークスペースを開く",
+    "join_role_label": "承認後の役割",
+    "join_approve": "承認",
+    "join_approving": "承認中...",
+    "join_reject": "辞退",
+    "join_rejecting": "辞退中...",
+    "join_reject_title": "このリクエストを辞退しますか？",
+    "join_reject_description": "理由は任意です。申請者に表示されます。",
+    "join_reject_note_label": "理由",
+    "join_reject_note_placeholder": "任意",
+    "join_reject_confirm": "リクエストを辞退",
+    "join_cancel": "キャンセル",
+    "join_toast_approved": "{{name}} がワークスペースに参加しました",
+    "join_toast_rejected": "リクエストを辞退しました",
+    "join_action_failed": "参加リクエストを更新できませんでした",
+    "join_status_approved": "{{name}} が承認",
+    "join_status_approved_anonymous": "承認済み",
+    "join_status_rejected": "{{name}} が辞退",
+    "join_status_rejected_anonymous": "辞退済み",
+    "join_status_cancelled": "取り下げ済み",
+    "join_status_note": "メモ: {{note}}",
+    "join_manage_requests": "リクエストを管理"
   },
   "types": {
     "issue_assigned": "割り当て済み",
@@ -120,7 +144,9 @@
     "doc_mentioned": "ドキュメントでメンションされました",
     "blockers_done": "待機中のタスクが終了しました",
     "todo_assigned": "新しい ToDo",
-    "todo_completed": "ToDo が完了"
+    "todo_completed": "ToDo が完了",
+    "workspace_join_requested": "参加リクエスト",
+    "workspace_join_approved": "参加リクエストが承認されました"
   },
   "labels": {
     "set_status_to": "ステータスを変更:",

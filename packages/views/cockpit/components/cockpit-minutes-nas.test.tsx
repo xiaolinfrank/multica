@@ -20,6 +20,11 @@ vi.mock("@multica/core/api", async (original) => ({ ...(await original<typeof im
 vi.mock("../../common/local-path-link", () => ({ LocalPathLink: ({ path, children }: { path: string; children?: React.ReactNode }) => <button type="button" data-path={path}>{children ?? path}</button> }));
 vi.mock("../../navigation", () => ({ AppLink: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> }));
 vi.mock("@multica/ui/lib/clipboard", () => ({ copyText: vi.fn() }));
+const nasState = vi.hoisted(() => ({ settings: { nas_enabled: true } }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => nasState.settings.nas_enabled === true,
+}));
 
 const destination = { root_id: "root-1", directory: "/Volumes/team/Meeting" };
 function job(overrides: Partial<CockpitNasExport> = {}): CockpitNasExport {
@@ -49,6 +54,7 @@ function setupCopies(readOnly = false) {
 
 beforeEach(() => {
   vi.clearAllMocks(); useCockpitHistoryViewStore.getState().reset();
+  nasState.settings = { nas_enabled: true };
   server = published();
   vi.mocked(copyText).mockResolvedValue(true);
   vi.mocked(api.getCockpitMeetingWorkflow).mockImplementation(async () => structuredClone(server));
@@ -369,5 +375,38 @@ describe("minutes NAS publishing and recovery", () => {
     render(<QueryClientProvider client={client}>{shell(<Managerless />)}</QueryClientProvider>);
     await screen.findAllByRole("region", { name: enCockpit.nas.title });
     expect(screen.queryByRole("button", { name: unpublishKeys.trigger })).toBeNull();
+  });
+});
+
+describe("minutes surfaces in a workspace without NAS", () => {
+  it("publishes without offering any storage control", () => {
+    nasState.settings = { nas_enabled: false };
+    const onPublish = vi.fn();
+    render(shell(<CockpitMinutesPublishControl workflow={workflowSummary(server)} disabled={false} pending={false} onPublish={onPublish} />));
+
+    expect(screen.queryByRole("checkbox", { name: "Sync published minutes to NAS" })).toBeNull();
+    expect(screen.queryByText(/No permitted NAS destination is configured/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Publish version" }));
+    expect(onPublish).toHaveBeenCalledWith(undefined);
+  });
+
+  // Withdrawing an official version is a decision about the minutes, not about
+  // storage, so it stays available while every NAS copy control disappears.
+  it("keeps official minutes withdrawal reachable", async () => {
+    nasState.settings = { nas_enabled: false };
+    setupCopies();
+
+    expect(await screen.findByRole("button", { name: enCockpit.workflow.unpublish })).toBeVisible();
+    expect(screen.queryByText(enCockpit.nas.title)).toBeNull();
+    expect(screen.queryByRole("button", { name: enCockpit.nas.refresh })).toBeNull();
+  });
+
+  it("renders nothing for an unpublished meeting with no NAS history", () => {
+    nasState.settings = { nas_enabled: false };
+    server = workflowFixture({ nas_exports: [], published_version_id: null, current_version_id: null, versions: [] });
+    setupCopies();
+
+    expect(screen.queryByRole("region", { name: enCockpit.nas.title })).toBeNull();
+    expect(screen.queryByRole("button", { name: enCockpit.workflow.unpublish })).toBeNull();
   });
 });

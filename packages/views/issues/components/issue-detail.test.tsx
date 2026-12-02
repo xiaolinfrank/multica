@@ -94,6 +94,12 @@ vi.mock("@multica/core/workspace/hooks", () => ({
   }),
 }));
 
+const nasState = vi.hoisted(() => ({ enabled: true }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => nasState.enabled,
+}));
+
 // Mock workspace queries
 vi.mock("@multica/core/workspace/queries", () => ({
   memberListOptions: () => ({
@@ -629,6 +635,7 @@ vi.mock("react-virtuoso", () => ({
 // jsdom's HTMLElement.prototype.scrollIntoView is a no-op stub; replace it
 // with a spy so the deep-link effect's call can be observed.
 beforeEach(() => {
+  nasState.enabled = true;
   mockVirtualWindow.enabled = false;
   mockVirtualWindow.pendingSizeCorrection = false;
   mockVirtualWindow.holdAtIndex = false;
@@ -4966,5 +4973,27 @@ describe("groupSubIssuesByStage", () => {
   it("omits the unstaged group when every child is staged", () => {
     const groups = groupSubIssuesByStage([child("s1", 1), child("s2", 2)]);
     expect(groups.map((g) => g.stage)).toEqual([1, 2]);
+  });
+});
+
+describe("IssueDetail delivery folder", () => {
+  beforeEach(() => {
+    mockApiObj.getIssue.mockResolvedValue(mockIssue);
+  });
+
+  it("shows the delivery folder row when the workspace has NAS", async () => {
+    renderIssueDetail();
+    await screen.findByText("Implement authentication");
+
+    expect(screen.getByText("Delivery folder")).toBeInTheDocument();
+  });
+
+  it("hides the delivery folder row and its directory read when the workspace has no NAS", async () => {
+    nasState.enabled = false;
+    renderIssueDetail();
+    await screen.findByText("Implement authentication");
+
+    expect(screen.queryByText("Delivery folder")).toBeNull();
+    expect(document.querySelector("[data-issue-directory]")).toBeNull();
   });
 });

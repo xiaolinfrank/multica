@@ -166,6 +166,7 @@ import { useAuthStore } from "@multica/core/auth";
 import { useWorkspacePaths, issueRouteRef } from "@multica/core/paths";
 import { useActorName } from "@multica/core/workspace/hooks";
 import { useWorkspaceId } from "@multica/core/hooks";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import {
   useProjectWorkflow,
 } from "@multica/core/issue-workflows";
@@ -1450,6 +1451,7 @@ export function IssueDetail({ issueId, onDelete, onDone, inbox, defaultSidebarOp
 
   // Issue navigation — read from TQ list cache
   const wsId = useWorkspaceId();
+  const nasEnabled = useWorkspaceNasEnabled();
   const { data: members = [] } = useQuery(memberListOptions(wsId));
   const { data: agents = [] } = useQuery(agentListOptions(wsId));
   // A guest (MUL-9420) reads and comments; it edits nothing and sees no runs.
@@ -3480,9 +3482,11 @@ export function IssueDetail({ issueId, onDelete, onDone, inbox, defaultSidebarOp
               restriction={scopeRestriction}
             />
           </PropRow>
-          <PropRow label={t(($) => $.detail.prop_directory)}>
-            <IssueDeliveryDirectory issue={issue} />
-          </PropRow>
+          {nasEnabled && (
+            <PropRow label={t(($) => $.detail.prop_directory)}>
+              <IssueDeliveryDirectory issue={issue} />
+            </PropRow>
+          )}
           <IssueWorkflowPropRow projectId={issue.project_id} status={issue.status} label={t(($) => $.workflows.project.label)} />
 
           {/* Optional props — rendered only when set on the issue OR added

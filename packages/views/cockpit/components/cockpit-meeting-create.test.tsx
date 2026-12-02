@@ -9,7 +9,12 @@ import enCockpit from "../../locales/en/cockpit.json";
 import enCommon from "../../locales/en/common.json";
 import enIssues from "../../locales/en/issues.json";
 import { CockpitMeetingCreate, type CockpitMeetingCreateProps, type CockpitMeetingCreationResult } from "./cockpit-meeting-create";
-vi.mock("@multica/core/api", async (original) => ({ ...(await original<typeof import("@multica/core/api")>()), api: { getCockpitContext: vi.fn(), getCockpitMeetingNextCode: vi.fn(), getCockpitMeetingDestination: vi.fn(), searchCockpitScopeMembers: vi.fn(), searchCockpitAssignees: vi.fn(), listProjects: vi.fn(), listModules: vi.fn(), getCockpitPlan: vi.fn(), getCockpitNodeDetail: vi.fn(), searchCockpitScopeNodes: vi.fn() } }));
+const nasState = vi.hoisted(() => ({ settings: { nas_enabled: true } }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => nasState.settings.nas_enabled === true,
+}));
+vi.mock("@multica/core/api", async (original) => ({ ...(await original<typeof import("@multica/core/api")>()), api: { getCockpitContext: vi.fn(), getCockpitMeetingNextCode: vi.fn(), getCockpitMeetingDestination: vi.fn(), getCockpitDirectoryRoots: vi.fn(), searchCockpitScopeMembers: vi.fn(), searchCockpitAssignees: vi.fn(), listProjects: vi.fn(), listModules: vi.fn(), getCockpitPlan: vi.fn(), getCockpitNodeDetail: vi.fn(), searchCockpitScopeNodes: vi.fn() } }));
 vi.mock("@multica/core/paths", () => ({ issueRouteRef: (issue: { id: string; identifier?: string | null }) => issue.identifier || issue.id,  useWorkspacePaths: () => ({ cockpit: () => "/ws/cockpit", projects: () => "/ws/projects", projectDetail: (id: string) => `/ws/projects/${id}`, settings: () => "/ws/settings" }) }));
 vi.mock("../../navigation", () => ({ useNavigation: () => ({ pathname: "/ws/cockpit", searchParams: new URLSearchParams("tab=meetings") }), AppLink: ({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => <a href={href} {...props}>{children}</a> }));
 const scope = { projectId: null, moduleId: null };
@@ -24,9 +29,11 @@ function setup(overrides: Partial<CockpitMeetingCreateProps> = {}) {
 }
 beforeEach(() => {
   vi.clearAllMocks(); useCockpitMeetingCreateDraftStore.getState().clearDraft();
+  nasState.settings = { nas_enabled: true };
   vi.mocked(api.getCockpitContext).mockImplementation(async (ws, input) => ({ workspace_id: ws, scope: { project_id: input.projectId, module_id: input.moduleId, project_title: "", module_title: "" }, cockpit: null, actor: { user_id: "person", role: "member", is_human: true }, has_stable_bindings: false, has_meeting_workflows: false }));
   vi.mocked(api.getCockpitMeetingDestination).mockResolvedValue({ project_id: "project", project_title: "Project", module_id: "module", module_title: "Module", node_id: "", node_code: "", node_title: "", collab_path: "/Volumes/team", base_dir: "/Volumes/team/Meetings", derived: false, base_dir_exists: true, creatable: true, error: "" });
   vi.mocked(api.getCockpitMeetingNextCode).mockImplementation(async (ws, date) => ({ workspace_id: ws, date, code: "M-0001" }));
+  vi.mocked(api.getCockpitDirectoryRoots).mockResolvedValue({ workspace_id: "ws-1", page_size: 25, items: [{ root_id: "root", root_path: "/Volumes/team", prepare_subpath_count: 1 }], total: 1, next_cursor: null });
   vi.mocked(api.searchCockpitScopeMembers).mockResolvedValue({ workspace_id: "ws-1", scope: { q: "", ids: ["person"] }, items: [{ id: "person", title: "Owner", email: "owner@example.test", avatar_url: "", role: "member" }], total: 1, filtered_total: 1, next_cursor: null });
   vi.mocked(api.searchCockpitAssignees).mockResolvedValue({ workspace_id: "ws-1", q: "", kind: "all", selected_type: "member", selected_id: "person", items: [{ id: "person", type: "member", title: "Owner", email: "owner@example.test", avatar_url: "", status: "active", runtime_bound: null, can_assign: true, reason: "" }], total: 1, next_cursor: null });
   vi.mocked(api.listProjects).mockResolvedValue({ projects: [{ id: "project", title: "Programme" }], total: 1 } as unknown as Awaited<ReturnType<typeof api.listProjects>>);
@@ -134,4 +141,24 @@ describe("meeting creation command recovery", () => {
     vi.mocked(api.getCockpitContext).mockRejectedValue(new Error("Scope unavailable")); vi.mocked(api.getCockpitMeetingDestination).mockRejectedValue(new Error("Folder unavailable"));
     const view = setup(); const user = userEvent.setup(); const retry = (await screen.findAllByRole("button", { name: "Retry" })).find((button) => !button.matches(":disabled"))!; expect(retry).toBeEnabled(); await user.click(retry);
     await waitFor(() => expect(view.props.onSubmit).toHaveBeenCalledExactlyOnceWith(command.meeting, command.provision, command.workflow));
+  });
+
+  it("creates a standalone meeting without a destination probe or folder work when NAS is off", async () => {
+    nasState.settings = { nas_enabled: false };
+    const view = setup();
+    const user = userEvent.setup();
+
+    expect(screen.queryByText("Create its material folder")).toBeNull();
+    await user.type(screen.getByRole("textbox", { name: "Subject" }), "No folder meeting");
+    const create = screen.getByRole("button", { name: "Create meeting" });
+    await waitFor(() => expect(create).toBeEnabled());
+    await user.click(create);
+    await waitFor(() => expect(view.props.onSubmit).toHaveBeenCalledOnce());
+
+    expect(vi.mocked(view.props.onSubmit).mock.calls[0]?.[1]).toMatchObject({
+      create_dir: false,
+      create_task: false,
+    });
+    expect(vi.mocked(view.props.onSubmit).mock.calls[0]?.[1].base_dir).toBeUndefined();
+    expect(api.getCockpitMeetingDestination).not.toHaveBeenCalled();
   });

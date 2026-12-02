@@ -32,6 +32,7 @@ import {
 } from "@multica/core/projects/config";
 import { splitGithubUrlRef } from "@multica/core/github";
 import { useWorkspaceId } from "@multica/core/hooks";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { memberListOptions, agentListOptions } from "@multica/core/workspace/queries";
 import { useActorName } from "@multica/core/workspace/hooks";
@@ -172,6 +173,7 @@ export function CreateProjectModal({
   const workspaceName = workspace?.name;
   const wsPaths = useWorkspacePaths();
   const wsId = useWorkspaceId();
+  const nasEnabled = useWorkspaceNasEnabled();
   const { data: members = [] } = useQuery(memberListOptions(wsId));
   const { data: agents = [] } = useQuery(agentListOptions(wsId));
   const pinnedAgentName = useConfigStore((s) => s.defaultIssueAssigneeAgentName);
@@ -453,7 +455,7 @@ export function CreateProjectModal({
         lead_id: leadId,
         start_date: startDate || undefined,
         due_date: dueDate || undefined,
-        collab_path: path.value ?? undefined,
+        collab_path: nasEnabled ? path.value ?? undefined : undefined,
         ...(workflowId ? { workflow_id: workflowId } : {}),
         // Server attaches these in the same transaction as the project.
         resources,
@@ -815,7 +817,7 @@ export function CreateProjectModal({
 
           {/* Collaboration space — collapsed into ⋯ until it has a value,
               exactly like the dates above. */}
-          {(collabPath || collabPathOpen) && (
+          {(nasEnabled && (collabPath || collabPathOpen)) && (
             <Popover open={collabPathOpen} onOpenChange={setCollabPathOpen}>
               <PopoverTrigger
                 render={
@@ -1232,7 +1234,7 @@ export function CreateProjectModal({
                     {t(($) => $.create_project.set_start_date)}
                   </DropdownMenuItem>
                 )}
-                {!collabPath && (
+                {nasEnabled && !collabPath && (
                   <DropdownMenuItem onClick={() => setCollabPathOpen(true)}>
                     <FolderTree className="h-3.5 w-3.5" />
                     {t(($) => $.create_project.set_collab_path)}

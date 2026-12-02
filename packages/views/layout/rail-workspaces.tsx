@@ -1,8 +1,8 @@
 "use client";
 
 import { useMemo, useState, type MouseEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { AppWindow, Check, Link2, Mail, Pin, PinOff, Plus, Settings, UserPlus } from "@multica/ui/icons";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AppWindow, Check, Globe, Link2, LogOut, Mail, Pin, PinOff, Plus, Settings, UserPlus } from "@multica/ui/icons";
 import { toast } from "sonner";
 import { copyText } from "@multica/ui/lib/clipboard";
 import type { api } from "@multica/core/api";
@@ -12,7 +12,13 @@ import {
   inboxUnreadSummaryOptions,
   unreadWorkspaceIds,
 } from "@multica/core/inbox/queries";
-import { paths, useCurrentWorkspace } from "@multica/core/paths";
+import {
+  paths,
+  resolvePostAuthDestination,
+  useCurrentWorkspace,
+  useHasOnboarded,
+} from "@multica/core/paths";
+import { setCurrentWorkspace } from "@multica/core/platform";
 import type { Invitation, Workspace } from "@multica/core/types";
 import { useAuthStore } from "@multica/core/auth";
 import {
@@ -20,7 +26,10 @@ import {
   myInvitationListOptions,
   workspaceListOptions,
 } from "@multica/core/workspace/queries";
-import { useSetWorkspacePinned } from "@multica/core/workspace/mutations";
+import {
+  useLeaveWorkspace,
+  useSetWorkspacePinned,
+} from "@multica/core/workspace/mutations";
 import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
 import {
   DropdownMenu,
@@ -32,6 +41,16 @@ import {
   DropdownMenuTrigger,
 } from "@multica/ui/components/ui/dropdown-menu";
 import { Kbd, KbdGlyph } from "@multica/ui/components/ui/kbd";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@multica/ui/components/ui/alert-dialog";
 import { cn } from "@multica/ui/lib/utils";
 import { useRowMenu } from "../common/point-menu";
 import { useT } from "../i18n";
@@ -248,6 +267,15 @@ export function RailWorkspaces() {
               </DropdownMenuGroup>
             </>
           )}
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuItem render={<AppLink href={paths.discoverWorkspaces()} />}>
+              <Globe />
+              <span className="min-w-0 flex-1 truncate">
+                {t(($) => $.rail.discover_workspaces)}
+              </span>
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
           {!workspaceCreationDisabled && (
             <>
               <DropdownMenuSeparator />
@@ -278,12 +306,36 @@ function WorkspaceTileMenu({
   const { data: members = [] } = useQuery(memberListOptions(workspace.id));
   const role = members.find((member) => member.user_id === userId)?.role;
   const isAdmin = role === "owner" || role === "admin";
+  const ownerCount = members.filter((member) => member.role === "owner").length;
+  const isSoleOwner = role === "owner" && ownerCount <= 1;
   const setPinned = useSetWorkspacePinned();
+  const leaveWorkspace = useLeaveWorkspace();
+  const hasOnboarded = useHasOnboarded();
+  const qc = useQueryClient();
+  const [leaveOpen, setLeaveOpen] = useState(false);
   const settings = paths.workspace(workspace.slug).settings();
   const pinned = !!workspace.pinned_at;
   const copyLink = async () => {
     if (await copyText(getShareableUrl(paths.workspace(workspace.slug).issues()))) {
       toast.success(t(($) => $.rail.link_copied));
+    }
+  };
+  const handleLeave = async () => {
+    try {
+      await leaveWorkspace.mutateAsync(workspace.id);
+      const remaining =
+        qc.getQueryData<Workspace[]>(workspaceListOptions().queryKey)?.filter(
+          (item) => item.id !== workspace.id,
+        ) ?? [];
+      setCurrentWorkspace(null, null);
+      setLeaveOpen(false);
+      push(resolvePostAuthDestination(remaining, hasOnboarded));
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : t(($) => $.rail.leave_workspace_failed),
+      );
     }
   };
 
@@ -321,7 +373,59 @@ function WorkspaceTileMenu({
             {t(($) => $.panels.team.invite_member)}
           </DropdownMenuItem>
         )}
+        {role !== undefined && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              variant="destructive"
+              disabled={isSoleOwner}
+              title={
+                isSoleOwner
+                  ? t(($) => $.rail.leave_sole_owner_hint)
+                  : undefined
+              }
+              onClick={() => {
+                if (!isSoleOwner) setLeaveOpen(true);
+              }}
+            >
+              <LogOut />
+              {t(($) => $.rail.leave_workspace)}
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
+
+      <AlertDialog open={leaveOpen} onOpenChange={setLeaveOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t(($) => $.rail.leave_workspace_confirm_title, {
+                name: workspace.name,
+              })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t(($) => $.rail.leave_workspace_confirm_description)}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={leaveWorkspace.isPending}>
+              {t(($) => $.rail.leave_workspace_cancel)}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={leaveWorkspace.isPending}
+              onClick={(event) => {
+                event.preventDefault();
+                void handleLeave();
+              }}
+            >
+              {leaveWorkspace.isPending
+                ? t(($) => $.rail.leave_workspace_leaving)
+                : t(($) => $.rail.leave_workspace_confirm)}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </DropdownMenu>
   );
 }

@@ -85,7 +85,31 @@
     "autopilot_quota_portal_action": "Gerenciar faturamento",
     "autopilot_quota_contact_upgrade": "Peça a um proprietário ou administrador do espaço de trabalho para atualizar o plano.",
     "autopilot_quota_contact_addon": "Peça a um proprietário ou administrador do espaço de trabalho para comprar mais execuções.",
-    "autopilot_quota_contact_addon_or_upgrade": "Peça a um proprietário ou administrador do espaço de trabalho para comprar mais execuções ou atualizar o plano."
+    "autopilot_quota_contact_addon_or_upgrade": "Peça a um proprietário ou administrador do espaço de trabalho para comprar mais execuções ou atualizar o plano.",
+    "join_requested_body": "{{name}} solicitou entrada neste espaço de trabalho.",
+    "join_approved_body": "Agora você é membro de {{workspace}}.",
+    "join_open_workspace": "Abrir espaço de trabalho",
+    "join_role_label": "Aprovar como",
+    "join_approve": "Aprovar",
+    "join_approving": "Aprovando...",
+    "join_reject": "Recusar",
+    "join_rejecting": "Recusando...",
+    "join_reject_title": "Recusar esta solicitação?",
+    "join_reject_description": "Adicione um motivo opcional. O solicitante verá.",
+    "join_reject_note_label": "Motivo",
+    "join_reject_note_placeholder": "Opcional",
+    "join_reject_confirm": "Recusar solicitação",
+    "join_cancel": "Cancelar",
+    "join_toast_approved": "{{name}} entrou no espaço de trabalho",
+    "join_toast_rejected": "Solicitação recusada",
+    "join_action_failed": "Não foi possível atualizar a solicitação",
+    "join_status_approved": "Aprovada por {{name}}",
+    "join_status_approved_anonymous": "Aprovada",
+    "join_status_rejected": "Recusada por {{name}}",
+    "join_status_rejected_anonymous": "Recusada",
+    "join_status_cancelled": "Retirada",
+    "join_status_note": "Observação: {{note}}",
+    "join_manage_requests": "Gerenciar solicitações"
   },
   "types": {
     "issue_assigned": "Atribuída",
@@ -119,7 +143,9 @@
     "app_action_result": "Resultado da ação do app",
     "doc_comment": "Novo comentário em um documento",
     "doc_mentioned": "Mencionado em um documento",
-    "blockers_done": "Tarefas aguardadas concluídas"
+    "blockers_done": "Tarefas aguardadas concluídas",
+    "workspace_join_requested": "Solicitação de entrada",
+    "workspace_join_approved": "Solicitação de entrada aprovada"
   },
   "labels": {
     "set_status_to": "Definiu o status para",

@@ -12,7 +12,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { ApiError, errorCode } from "@multica/core/api";
-import { useWorkspacePaths } from "@multica/core/paths";
+import { paths, useWorkspacePaths } from "@multica/core/paths";
 import { useModalStore } from "@multica/core/modals";
 import { useIssueDraftStore } from "@multica/core/issues/stores/draft-store";
 import { cachedIssueRouteRef } from "@multica/core/issues/canonical-id";
@@ -129,6 +129,7 @@ import {
 import { useInboxIssuePrefetch } from "./use-inbox-issue-prefetch";
 import { useInboxShortcut } from "./use-inbox-shortcut";
 import { InboxAppRequest } from "../../common/app-requests";
+import { InboxJoinRequest } from "../../common/workspace-join-request-card";
 import { useT } from "../../i18n";
 import { useLimitRecoveryPrompt } from "../../modals/use-limit-recovery-prompt";
 
@@ -1188,11 +1189,51 @@ export function InboxPage() {
         <div className="mt-4 text-body leading-relaxed text-foreground">
           {t(($) => $.detail.project_owner_joined_body, { name: detailItem.details.joined_by })}
         </div>
+      ) : detailItem.type === "workspace_join_requested" ? (
+        <div className="mt-4 text-body leading-relaxed text-foreground">
+          {t(($) => $.detail.join_requested_body, {
+            name: detailItem.details?.applicant_name ?? "",
+          })}
+        </div>
+      ) : detailItem.type === "workspace_join_approved" ? (
+        <div className="mt-4 text-body leading-relaxed text-foreground">
+          {t(($) => $.detail.join_approved_body, {
+            workspace: detailItem.details?.workspace_name ?? "",
+          })}
+        </div>
       ) : detailItem.body ? (
         <div className="mt-4 whitespace-pre-wrap text-body leading-relaxed text-foreground">
           {detailItem.body}
         </div>
       ) : null}
+      {detailItem.type === "workspace_join_requested" &&
+        detailItem.details?.request_id && (
+          <InboxJoinRequest
+            workspaceId={
+              detailItem.details.workspace_id ?? detailItem.workspace_id
+            }
+            requestId={detailItem.details.request_id}
+            item={detailItem}
+          />
+        )}
+      {detailItem.type === "workspace_join_approved" &&
+        detailItem.details?.workspace_slug && (
+          <div className="mt-4">
+            <Button
+              size="sm"
+              render={
+                <AppLink
+                  href={paths
+                    .workspace(detailItem.details.workspace_slug)
+                    .issues()}
+                />
+              }
+              nativeButton={false}
+            >
+              {t(($) => $.detail.join_open_workspace)}
+            </Button>
+          </div>
+        )}
       {detailItem.details?.request_id && detailItem.type.startsWith("app_") && (
         <InboxAppRequest
           requestId={detailItem.details.request_id}

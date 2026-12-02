@@ -5,6 +5,7 @@ import { Copy } from "@multica/ui/icons";
 import { Input } from "@multica/ui/components/ui/input";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import { Button } from "@multica/ui/components/ui/button";
+import { Switch } from "@multica/ui/components/ui/switch";
 import { IconButton } from "@multica/ui/components/common/icon-button";
 import { Label } from "@multica/ui/components/ui/label";
 import {
@@ -29,6 +30,7 @@ import {
 import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@multica/core/auth";
+import { useConfigStore } from "@multica/core/config";
 import { useLeaveWorkspace, useDeleteWorkspace } from "@multica/core/workspace/mutations";
 import {
   memberListOptions,
@@ -48,6 +50,7 @@ import { AvatarUploadControl } from "../../common/avatar-upload-control";
 import { useNavigation } from "../../navigation";
 import { DeleteWorkspaceDialog } from "./delete-workspace-dialog";
 import { PrivateProjectsSection } from "./private-projects-section";
+import { TransferOwnershipDialog } from "./transfer-ownership-dialog";
 import { useT } from "../../i18n";
 import {
   SettingsCard,
@@ -107,15 +110,9 @@ export function WorkspaceTab() {
    *   - Delete calls this AFTER the mutation succeeds. The realtime
    *     `workspace:deleted` handler skips self-initiated deletes (see
    *     pending-delete.ts), so nothing races this navigation.
-   *   - Leave still calls this BEFORE the mutation fires: `member:removed`
-   *     has no self-initiated marker yet, so if the user were still on the
-   *     workspace's URL when that event arrives, the realtime handler in
-   *     `use-realtime-sync.ts` would trigger a parallel full-page relocate
-   *     that races the mutation's `invalidateQueries` refetch — the loser's
-   *     in-flight fetch gets cancelled, surfacing as an unhandled
-   *     `CancelledError`. Navigating first makes the handler's
-   *     "current === lost workspace" check fail and its relocate no-op.
-   *     Known debt: give leave the same await-then-navigate shape as delete.
+   *   - Leave also calls this AFTER the mutation succeeds. `useLeaveWorkspace`
+   *     registers the leave in pending-leave.ts, which makes the realtime
+   *     `member:removed` handler skip its own relocate.
    */
   const navigateAwayFromCurrentWorkspace = () => {
     const cachedList =
@@ -158,6 +155,11 @@ export function WorkspaceTab() {
     onConfirm: () => Promise<void>;
   } | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [accessSaving, setAccessSaving] = useState<
+    "discoverable" | "nas" | null
+  >(null);
+  const collabSpaceHost = useConfigStore((s) => s.collabSpaceHost);
 
   const currentMember = members.find((m) => m.user_id === user?.id) ?? null;
   const canManageWorkspace = currentMember?.role === "owner" || currentMember?.role === "admin";
@@ -263,16 +265,40 @@ export function WorkspaceTab() {
       variant: "destructive",
       onConfirm: async () => {
         setActionId("leave");
-        navigateAwayFromCurrentWorkspace();
         try {
           await leaveWorkspace.mutateAsync(workspace.id);
+          navigateAwayFromCurrentWorkspace();
         } catch (e) {
           toast.error(e instanceof Error ? e.message : t(($) => $.workspace.toast_leave_failed));
+          // Keep the confirmation open so the user can retry.
+          throw e;
         } finally {
           setActionId(null);
         }
       },
     });
+  };
+
+  const saveAccess = async (
+    field: "discoverable" | "nas",
+    patch: { discoverable?: boolean; settings?: Record<string, unknown> },
+  ) => {
+    if (!workspace) return;
+    setAccessSaving(field);
+    try {
+      const updated = await api.updateWorkspace(workspace.id, patch);
+      qc.setQueryData(workspaceKeys.list(), (old: Workspace[] | undefined) =>
+        old?.map((ws) => (ws.id === updated.id ? updated : ws)),
+      );
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : t(($) => $.workspace.toast_access_failed),
+      );
+    } finally {
+      setAccessSaving(null);
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -310,6 +336,11 @@ export function WorkspaceTab() {
       : detailsAutoSave.status === "idle"
         ? prefixSaveStatus
         : detailsAutoSave.status;
+  const discoverable = workspace.discoverable !== false;
+  const nasEnabled =
+    (workspace.settings as Record<string, unknown> | undefined)?.nas_enabled ===
+    true;
+  const nasHostMissing = collabSpaceHost.trim() === "";
 
   return (
     <SettingsTab title={t(($) => $.page.tabs.general)} scope="workspace">
@@ -485,6 +516,50 @@ export function WorkspaceTab() {
         </SettingsCard>
       </SettingsSection>
 
+      <SettingsSection
+        title={t(($) => $.workspace.section_access)}
+      >
+        <SettingsCard>
+          <SettingsRow
+            anchor="discoverable"
+            label={t(($) => $.workspace.discoverable_label)}
+            description={t(($) => $.workspace.discoverable_hint)}
+          >
+            <Switch
+              checked={discoverable}
+              disabled={!canManageWorkspace || accessSaving === "discoverable"}
+              aria-label={t(($) => $.workspace.discoverable_label)}
+              onCheckedChange={(checked) =>
+                void saveAccess("discoverable", { discoverable: checked })
+              }
+            />
+          </SettingsRow>
+          <SettingsRow
+            anchor="nas"
+            label={t(($) => $.workspace.nas_enabled_label)}
+            description={
+              nasEnabled && nasHostMissing
+                ? t(($) => $.workspace.nas_enabled_no_host_hint)
+                : t(($) => $.workspace.nas_enabled_hint)
+            }
+          >
+            <Switch
+              checked={nasEnabled}
+              disabled={!canManageWorkspace || accessSaving === "nas"}
+              aria-label={t(($) => $.workspace.nas_enabled_label)}
+              onCheckedChange={(checked) =>
+                void saveAccess("nas", {
+                  settings: {
+                    ...((workspace.settings as Record<string, unknown>) ?? {}),
+                    nas_enabled: checked,
+                  },
+                })
+              }
+            />
+          </SettingsRow>
+        </SettingsCard>
+      </SettingsSection>
+
       {membersFetched && isOwner ? <PrivateProjectsSection /> : null}
 
       {/* Danger Zone — gated on the member query settling so the owner-only
@@ -504,14 +579,26 @@ export function WorkspaceTab() {
                   : t(($) => $.workspace.leave_default)
               }
             >
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleLeaveWorkspace}
-                disabled={actionId === "leave" || isSoleOwner}
-              >
-                {actionId === "leave" ? t(($) => $.workspace.leaving) : t(($) => $.workspace.leave_button)}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                {isOwner && members.length > 1 ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setTransferOpen(true)}
+                    disabled={actionId === "leave"}
+                  >
+                    {t(($) => $.workspace.transfer_button)}
+                  </Button>
+                ) : null}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleLeaveWorkspace}
+                  disabled={actionId === "leave" || isSoleOwner}
+                >
+                  {actionId === "leave" ? t(($) => $.workspace.leaving) : t(($) => $.workspace.leave_button)}
+                </Button>
+              </div>
             </SettingsRow>
 
             {isOwner && (
@@ -629,8 +716,13 @@ export function WorkspaceTab() {
             <AlertDialogAction
               variant={confirmAction?.variant === "destructive" ? "destructive" : "default"}
               onClick={async () => {
-                await confirmAction?.onConfirm();
-                setConfirmAction(null);
+                try {
+                  await confirmAction?.onConfirm();
+                  setConfirmAction(null);
+                } catch {
+                  // The action already surfaced its error; keep the dialog
+                  // open so the user can retry or cancel.
+                }
               }}
             >
               {t(($) => $.workspace.confirm_action)}
@@ -650,6 +742,15 @@ export function WorkspaceTab() {
           setDeleteDialogOpen(open);
         }}
         onConfirm={handleConfirmDelete}
+      />
+
+      <TransferOwnershipDialog
+        open={transferOpen}
+        onOpenChange={setTransferOpen}
+        workspaceId={workspace.id}
+        workspaceName={workspace.name}
+        members={members}
+        currentUserId={user?.id ?? ""}
       />
     </SettingsTab>
   );

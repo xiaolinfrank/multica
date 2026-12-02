@@ -138,7 +138,16 @@
     "workspace_meta_other": "{{slug}} · メンバー {{count}} 人",
     "docs": "文書",
     "inbox": "受信箱",
-    "invitation_from": "{{name}} さんから招待されています"
+    "invitation_from": "{{name}} さんから招待されています",
+    "discover_workspaces": "ワークスペースを探す",
+    "leave_workspace": "ワークスペースを退出",
+    "leave_sole_owner_hint": "退出するには先に所有権を移譲してください。",
+    "leave_workspace_confirm_title": "{{name}} を退出しますか？",
+    "leave_workspace_confirm_description": "再び招待されるまでアクセスできなくなります。",
+    "leave_workspace_cancel": "キャンセル",
+    "leave_workspace_confirm": "ワークスペースを退出",
+    "leave_workspace_leaving": "退出中...",
+    "leave_workspace_failed": "ワークスペースを退出できませんでした"
   },
   "bottom_bar": {
     "label": "ステータスバー",

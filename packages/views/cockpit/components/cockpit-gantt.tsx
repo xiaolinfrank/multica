@@ -77,6 +77,7 @@ import { planRowRenameTarget, usePlanRowRename } from "../../plan-tree/use-plan-
 import { planDirectoryPaths } from "../../plan-tree/plan-directory-paths";
 import { RunningTasksDialog, type RunningTasksConflict } from "../../plan-tree/running-tasks-dialog";
 import { useLocalPathActions } from "../../common/local-path-link";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { projectListOptions } from "@multica/core/projects/queries";
 import { isCockpitRunningTasksError } from "@multica/core/cockpit";
 import { useSyncNodeDirectory } from "@multica/core/directory";
@@ -227,6 +228,7 @@ export function CockpitGantt({
   }, [projects.data]);
   const directoryPaths = useMemo(() => planDirectoryPaths(board.nodes, collabByProject), [board.nodes, collabByProject]);
   const pathActions = useLocalPathActions();
+  const nasEnabled = useWorkspaceNasEnabled();
   // A structural write refused because an agent works in the folder: offer
   // "now" or "later" and re-run the same write with the choice.
   const reportDirectory = (nodeId: string, result?: { status: string; reason?: string; error?: string } | null) => {
@@ -742,6 +744,7 @@ export function CockpitGantt({
                       onMove={(parentId) => void runMove(node.id, parentId)}
                       directoryPath={planRow.kind === "project" ? null : directoryPaths.get(node.id) ?? null}
                       directoryDisabledReason={t(($) => $.directories.unavailable)}
+                      directoryActionsEnabled={nasEnabled}
                       onOpenDirectory={planRow.kind === "project" ? undefined : () => {
                         const path = directoryPaths.get(node.id);
                         if (path) void pathActions.open(path);

@@ -56,8 +56,12 @@ vi.mock("@multica/core/issues/queries", () => ({
 }));
 
 vi.mock("@multica/core/workspace/mutations", () => ({
-  useLeaveWorkspace: () => ({ mutateAsync: vi.fn() }),
+  useLeaveWorkspace: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useDeleteWorkspace: () => ({ mutateAsync: vi.fn() }),
+  useTransferWorkspaceOwnership: () => ({
+    mutateAsync: vi.fn(),
+    isPending: false,
+  }),
 }));
 
 vi.mock("@multica/core/api", () => ({

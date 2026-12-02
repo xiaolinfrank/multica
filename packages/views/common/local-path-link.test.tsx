@@ -16,6 +16,12 @@ vi.mock("sonner", () => ({
   toast: { success: mocks.toastSuccess, error: mocks.toastError },
 }));
 
+const nasState = vi.hoisted(() => ({ settings: { nas_enabled: true } }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => nasState.settings.nas_enabled === true,
+}));
+
 const PATH = "/Volumes/人机协作空间/AI医药联合创新平台/01高质量数据集";
 
 /** A UNC path naming a server the deployment did not configure. */
@@ -44,6 +50,7 @@ beforeEach(() => {
   mocks.copyText.mockReset().mockResolvedValue(true);
   mocks.toastSuccess.mockReset();
   mocks.toastError.mockReset();
+  nasState.settings = { nas_enabled: true };
   setUserAgent(MAC_UA);
   // Default: a deployment with no shared storage configured.
   configStore.getState().setCollabSpaceHost("");
@@ -316,7 +323,7 @@ describe("LocalPathLink in a browser with shared storage configured", () => {
     clickPath(PATH);
     await vi.advanceTimersByTimeAsync(DESKTOP_SHELL_HANDOFF_TIMEOUT_MS);
 
-    expect(openLocalPath).toHaveBeenCalledWith(PATH);
+    expect(openLocalPath).toHaveBeenCalledWith(PATH, { allowNasMount: true });
     expect(hrefs).toEqual([]);
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
     expect(mocks.copyText).not.toHaveBeenCalled();
@@ -332,7 +339,7 @@ describe("LocalPathLink in the desktop shell", () => {
 
     await user.click(screen.getByRole("button", { name: PATH }));
 
-    expect(openLocalPath).toHaveBeenCalledWith(PATH);
+    expect(openLocalPath).toHaveBeenCalledWith(PATH, { allowNasMount: true });
     expect(mocks.copyText).not.toHaveBeenCalled();
     // A file-manager window is on screen; a toast would be noise on top of it.
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
@@ -432,7 +439,7 @@ describe("LocalPathLink rendering", () => {
 
     await user.click(screen.getByRole("button", { name: "报告目录" }));
 
-    expect(openLocalPath).toHaveBeenCalledWith(PATH);
+    expect(openLocalPath).toHaveBeenCalledWith(PATH, { allowNasMount: true });
   });
 
   // Truncation is visual, so the tooltip is the only place a clipped path stays
@@ -476,5 +483,59 @@ describe("LocalPathLink rendering", () => {
     renderWithI18n(<LocalPathLink path={PATH} />);
 
     expect(screen.getByRole("button", { name: PATH })).toHaveAttribute("dir", "ltr");
+  });
+});
+
+describe("LocalPathLink in a workspace without NAS", () => {
+  const HOST = "10.0.0.50";
+
+  beforeEach(() => {
+    nasState.settings = { nas_enabled: false };
+    configStore.getState().setCollabSpaceHost(HOST);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // A non-NAS workspace's paths are on the reader's own disk. Turning them into
+  // an smb:// address would point Finder at a share this workspace never
+  // configured.
+  it("never hands a /Volumes path to the desktop shell in a browser", async () => {
+    const { hrefs } = captureOSHandoff();
+    vi.useFakeTimers();
+    renderWithI18n(<LocalPathLink path={PATH} />);
+
+    fireEvent.click(screen.getByRole("button", { name: PATH }));
+    await vi.advanceTimersByTimeAsync(DESKTOP_SHELL_HANDOFF_TIMEOUT_MS);
+
+    expect(hrefs).toEqual([]);
+    expect(mocks.copyText).toHaveBeenCalledWith(PATH);
+    expect(mocks.toastSuccess).toHaveBeenCalledWith(
+      "Path copied — press ⇧⌘G in Finder and paste it",
+    );
+    vi.useRealTimers();
+  });
+
+  // The shell opens local volumes directly; it must not try to mount the NAS.
+  it("tells the desktop bridge not to resolve the path through NAS", async () => {
+    const openLocalPath = vi.fn().mockResolvedValue({ ok: true, action: "opened" });
+    installDesktopBridge(openLocalPath);
+    const user = userEvent.setup();
+    renderWithI18n(<LocalPathLink path={PATH} />);
+
+    await user.click(screen.getByRole("button", { name: PATH }));
+
+    expect(openLocalPath).toHaveBeenCalledWith(PATH, { allowNasMount: false });
+    expect(mocks.copyText).not.toHaveBeenCalled();
+  });
+
+  it("names the copy action even when a file server host is configured", () => {
+    renderWithI18n(<LocalPathLink path={PATH} />);
+
+    expect(screen.getByRole("button", { name: PATH })).toHaveAttribute(
+      "title",
+      "Copy this path",
+    );
   });
 });

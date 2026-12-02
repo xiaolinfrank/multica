@@ -97,7 +97,16 @@
     "workspace_meta_few": "{{slug}} · {{count}} участника",
     "workspace_meta_many": "{{slug}} · {{count}} участников",
     "workspace_meta_other": "{{slug}} · {{count}} участника",
-    "docs": "Доки"
+    "docs": "Доки",
+    "discover_workspaces": "Поиск рабочих пространств",
+    "leave_workspace": "Покинуть пространство",
+    "leave_sole_owner_hint": "Перед выходом передайте владение.",
+    "leave_workspace_confirm_title": "Покинуть {{name}}?",
+    "leave_workspace_confirm_description": "Доступ пропадёт до нового приглашения.",
+    "leave_workspace_cancel": "Отмена",
+    "leave_workspace_confirm": "Покинуть пространство",
+    "leave_workspace_leaving": "Выход...",
+    "leave_workspace_failed": "Не удалось покинуть пространство"
   },
   "bottom_bar": {
     "label": "Строка состояния",

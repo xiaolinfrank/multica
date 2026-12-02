@@ -29,7 +29,7 @@ vi.mock("@multica/core/workspace", () => ({
 vi.mock("@multica/core/paths", () => ({
   useHasOnboarded: () => true,
   resolvePostAuthDestination: (workspaces: { slug: string }[]) =>
-    workspaces[0] ? `/${workspaces[0].slug}/cockpit` : "/workspaces/new",
+    workspaces[0] ? `/${workspaces[0].slug}/cockpit` : "/workspaces/discover",
 }));
 
 vi.mock("@/lib/public-host", () => ({

@@ -14,7 +14,8 @@
     "joining": "Uniéndose...",
     "decline": "Rechazar",
     "declining": "Rechazando...",
-    "skip": "Omitir y configurar mi propio espacio de trabajo"
+    "skip": "Omitir y configurar mi propio espacio de trabajo",
+    "invited_guest": "{{inviter}} te invitó como invitado"
   },
   "empty": {
     "title": "Sin invitaciones pendientes",
@@ -55,6 +56,7 @@
     "seats_unavailable": "No se pudo verificar la capacidad de miembros. Inténtalo de nuevo.",
     "full_title": "{{workspace}} está lleno",
     "full_description": "Habla con quien te invitó. Este enlace volverá a funcionar cuando el espacio de trabajo mejore su plan.",
-    "retry": "Volver a intentarlo"
+    "retry": "Volver a intentarlo",
+    "role_guest": "Invitado"
   }
 }

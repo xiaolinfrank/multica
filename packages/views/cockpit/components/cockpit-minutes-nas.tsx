@@ -16,6 +16,7 @@ import { Textarea } from "@multica/ui/components/ui/textarea";
 import { copyText } from "@multica/ui/lib/clipboard";
 import { LocalPathLink } from "../../common/local-path-link";
 import { useLocale, useT } from "../../i18n";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { CockpitNasAttempts } from "./cockpit-nas-attempts";
 
 function NasWriteMode({ destination }: { destination: { write_mode?: string } }) {
@@ -136,9 +137,19 @@ export function CockpitMinutesPublishControl({ workflow, disabled, pending, onPu
   onPublish: (destination?: CockpitNasDestination) => void;
 }) {
   const { t } = useT("cockpit");
+  const nasEnabled = useWorkspaceNasEnabled();
   const destination = cockpitNasDestination(workflow);
   const [selected, setSelected] = useState<CockpitNasDestination | null>(() => destination);
   const changed = Boolean(selected && !sameCockpitNasDestination(selected, destination));
+  // Without NAS there is no destination to choose: publish the version itself
+  // and leave every storage control out of the way.
+  if (!nasEnabled) {
+    return <div className="space-y-3">
+      <p className="text-caption text-muted-foreground">{t(($) => $.workflow.publish_hint)}</p>
+      <Button type="button" size="sm" disabled={disabled || pending} aria-busy={pending}
+        onClick={() => onPublish(undefined)}>{pending && <Spinner />}{t(($) => $.workflow.publish)}</Button>
+    </div>;
+  }
   return <div className="space-y-3">
     <p className="text-caption text-muted-foreground">{t(($) => $.workflow.publish_hint)}</p>
     <label className="flex items-start gap-2 text-caption"><Checkbox checked={Boolean(selected)}
@@ -267,6 +278,7 @@ export function CockpitMinutesNasCopies({ wsId, workflow, userId, readOnly, disa
   wsId: string; workflow: CockpitMeetingWorkflowSummary; userId: string; readOnly?: boolean; disabled: boolean; onReload: () => void; onOpenHistory: () => void;
 }) {
   const { t } = useT("cockpit");
+  const nasEnabled = useWorkspaceNasEnabled();
   const request = useExportCockpitMinutesToNas(wsId);
   const lock = useRef(false);
   const [error, setError] = useState("");
@@ -281,6 +293,16 @@ export function CockpitMinutesNasCopies({ wsId, workflow, userId, readOnly, disa
     try { await request.mutateAsync({ meetingId: workflow.meeting_id, versionId: published.id, destination }); }
     catch (cause) { setError(cause instanceof CockpitUnconfirmedWriteError ? t(($) => $.nas.unconfirmed) : cause instanceof Error ? cause.message : t(($) => $.workflow.command_failed)); }
     finally { lock.current = false; }
+  }
+  // Without NAS there is no copy to make. The version withdrawal is a decision
+  // about the minutes, not about storage, so it stays reachable even here.
+  if (!nasEnabled && workflow.history_counts.nas_exports === 0) {
+    if (published && workflow.can_manage && !readOnly) {
+      return <section className="rounded-lg border border-border p-4" aria-label={t(($) => $.workflow.unpublish)}>
+        <OfficialMinutesWithdrawal wsId={wsId} workflow={workflow} disabled={disabled} />
+      </section>;
+    }
+    return null;
   }
   if (!published && workflow.history_counts.nas_exports === 0) return null;
   return <section className="space-y-3 rounded-lg border border-border p-4" aria-label={t(($) => $.nas.title)}>

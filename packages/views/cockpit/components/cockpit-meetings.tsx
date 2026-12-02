@@ -15,6 +15,7 @@ import { cn } from "@multica/ui/lib/utils";
 import { CalendarDays, ChevronLeft, ChevronRight, Plus, ScanSearch } from "lucide-react";
 import { AppLink, useNavigation } from "../../navigation";
 import { useLocale, useT } from "../../i18n";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { SegmentedToggle } from "../../common/segmented-toggle";
 import { useCockpitScrollMemory } from "./use-cockpit-scroll-memory";
 import { CockpitMeetingCards } from "./cockpit-meeting-cards";
@@ -43,6 +44,7 @@ export interface CockpitMeetingsProps {
 export function CockpitMeetings({ wsId, scope, today, selectedId, onSelect, onCreate, onScan, readOnly, dispositionAvailable = false, toolbarActions }: CockpitMeetingsProps) {
   const { t } = useT("cockpit");
   const locale = useLocale();
+  const nasEnabled = useWorkspaceNasEnabled();
   const navigation = useNavigation();
   const relatedNodeIds = [...new Set((navigation.searchParams.get("meeting_nodes") || "").split(",").filter(Boolean))];
   const relatedNodeId = navigation.searchParams.get("meeting_node") || "";
@@ -61,7 +63,11 @@ export function CockpitMeetings({ wsId, scope, today, selectedId, onSelect, onCr
   useEffect(() => { const current = useCockpitScopeViewStore.getState().meetings[key]; if (routeArchive && current?.archive !== routeArchive) useCockpitScopeViewStore.getState().updateMeeting(key, { archive: routeArchive }); }, [key, routeArchive]);
   const changeArchive = (archive: "active" | "archived" | "all") => { update({ archive }); const params = new URLSearchParams(navigation.searchParams); params.set("meeting_archive", archive); navigation.replace(`${navigation.pathname}?${params}`); };
   const filter: CockpitMeetingFilter = useMemo(() => ({ query: state.query, from: state.from, to: state.to, tracks: state.tracks,
-    kinds: state.kinds, statuses: state.statuses, parties: state.parties, only: state.only }), [state]);
+    kinds: state.kinds, statuses: state.statuses, parties: state.parties,
+    // Folder and detection filters describe NAS-backed meetings; a workspace
+    // without NAS cannot have either, so a stale saved filter is dropped here
+    // rather than silently returning nothing.
+    only: nasEnabled ? state.only : state.only.filter((flag) => flag !== "folder" && flag !== "detected") }), [state, nasEnabled]);
   const changeFilter = (next: CockpitMeetingFilter) => {
     update({ ...next, selectedDay: null });
     if (next.from !== filter.from || next.to !== filter.to) {
@@ -128,10 +134,10 @@ export function CockpitMeetings({ wsId, scope, today, selectedId, onSelect, onCr
           buttonClassName="min-h-8 whitespace-nowrap rounded-md px-3 py-1.5 text-caption focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
       </div>
       {dispositionAvailable && <Select value={state.archive} items={(["active", "archived", "all"] as const).map((value) => ({ value, label: t(($) => $.meeting_disposition[`filter_${value}`]) }))} onValueChange={(archive) => { if (archive === "active" || archive === "archived" || archive === "all") changeArchive(archive); }}><SelectTrigger aria-label={t(($) => $.meeting_disposition.archive_filter)}><SelectValue /></SelectTrigger><SelectContent>{(["active", "archived", "all"] as const).map((value) => <SelectItem key={value} value={value}>{t(($) => $.meeting_disposition[`filter_${value}`])}</SelectItem>)}</SelectContent></Select>}
-      <CockpitMeetingFilterBar filter={filter} onChange={changeFilter} meetings={page?.items ?? data?.items ?? []} today={today} />
+      <CockpitMeetingFilterBar filter={filter} onChange={changeFilter} meetings={page?.items ?? data?.items ?? []} today={today} nasEnabled={nasEnabled} />
       {(toolbarActions || !readOnly) && <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-2">
         {toolbarActions}
-        {!readOnly && <><Button type="button" variant="outline" size="sm" onClick={onScan}><ScanSearch className="size-3.5" />{t(($) => $.meetings.scan)}</Button>
+        {!readOnly && <>{nasEnabled && <Button type="button" variant="outline" size="sm" onClick={onScan}><ScanSearch className="size-3.5" />{t(($) => $.meetings.scan)}</Button>}
           <Button type="button" size="sm" onClick={onCreate}><Plus className="size-3.5" />{t(($) => $.meeting.new)}</Button></>}
       </div>}
     </div>

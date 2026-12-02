@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { X } from "lucide-react";
 import { AppLink, useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { CockpitNodePanel } from "./cockpit-node-panel";
 import { CockpitNodeTasks } from "./cockpit-node-tasks";
 import { CockpitDirectorySection } from "./cockpit-directory-section";
@@ -34,6 +35,7 @@ export function CockpitSelectedNode({ wsId, nodeId, scope, planView, section, is
   onClose: () => void;
 }) {
   const { t } = useT("cockpit"); const navigation = useNavigation();
+  const nasEnabled = useWorkspaceNasEnabled();
   const captureContext = useCockpitCommandContext(JSON.stringify([wsId, nodeId]));
   const stillCurrent = captureContext();
   const close = () => { if (stillCurrent()) onClose(); };
@@ -120,7 +122,7 @@ export function CockpitSelectedNode({ wsId, nodeId, scope, planView, section, is
     statusSuggestions={[node.status].filter(Boolean)}
     ownerSuggestions={[node.owner].filter(Boolean)}
     readOnly={readonly} onPatch={patch} onDelete={() => { if (!deleteAllowed) return Promise.reject(new Error(t(($) => $.errors.save_failed))); return deleteNode.mutateAsync(nodeId); }}
-    directory={kind === "project" ? undefined : <CockpitDirectorySection wsId={wsId} nodeId={nodeId} projectId={detail.binding.project_id} readOnly={readonly} />}
+    directory={kind === "project" || !nasEnabled ? undefined : <CockpitDirectorySection wsId={wsId} nodeId={nodeId} projectId={detail.binding.project_id} readOnly={readonly} />}
     deleteAllowed={deleteAllowed} deleteRestriction={<ContainerOperationRestriction basis={operation.isError ? undefined : operation.data} operation="delete" pending={operation.isPending} error={operation.isError} retry={() => void operation.refetch()} />}
     deleteConfirmationDescription={detail.children_count > 0 ? t(($) => $.confirmation.delete_branch_description, { label: node.name || node.code }) : t(($) => $.confirmation.delete_description, { label: node.name || node.code })}
     onClose={close} />

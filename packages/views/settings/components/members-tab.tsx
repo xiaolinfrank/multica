@@ -9,6 +9,7 @@ import {
   FolderOpen,
   Link,
   Loader2,
+  LogOut,
   Mail,
   MoreHorizontal,
   Plus,
@@ -17,6 +18,7 @@ import {
   Trash2,
   User,
   UserMinus,
+  UserPlus,
   Users,
   X,
 } from "@multica/ui/icons";
@@ -28,10 +30,13 @@ import type {
   MemberWithUser,
   PurchaseWorkspaceSeatsRequest,
   ShareLink,
+  Workspace,
+  WorkspaceJoinRequest,
   WorkspaceSeatPurchasePreview,
 } from "@multica/core/types";
 import { cn } from "@multica/ui/lib/utils";
 import { Input } from "@multica/ui/components/ui/input";
+import { Textarea } from "@multica/ui/components/ui/textarea";
 import { Button } from "@multica/ui/components/ui/button";
 import { IconButton } from "@multica/ui/components/common/icon-button";
 import { Label } from "@multica/ui/components/ui/label";
@@ -97,13 +102,25 @@ import {
   BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG,
   WORKSPACE_GUESTS_FLAG,
 } from "@multica/core/feature-flags";
-import { useCurrentWorkspace } from "@multica/core/paths";
+import {
+  resolvePostAuthDestination,
+  useCurrentWorkspace,
+  useHasOnboarded,
+} from "@multica/core/paths";
+import { setCurrentWorkspace } from "@multica/core/platform";
 import {
   invitationListOptions,
   memberListOptions,
   shareLinkListOptions,
+  workspaceJoinRequestsOptions,
   workspaceKeys,
+  workspaceListOptions,
 } from "@multica/core/workspace/queries";
+import {
+  useApproveJoinRequest,
+  useLeaveWorkspace,
+  useRejectJoinRequest,
+} from "@multica/core/workspace/mutations";
 import { api, errorCode } from "@multica/core/api";
 import { useLocale, useT } from "../../i18n";
 import { ObjectSectionEmpty } from "../../layout/object-page";
@@ -117,6 +134,7 @@ import { resolveSettingsLocation, settingsHref } from "./settings-navigation";
 import { formatStripeMinorAmount } from "./billing-format";
 import { PaidFeatureNotice, usePaidFeatureErrorMessage } from "../../billing";
 import { GuestProjectsDialog, GuestProjectsField, useShareableProjects } from "./guest-projects";
+import { TransferOwnershipDialog } from "./transfer-ownership-dialog";
 import {
   isSingleSeatInvitePreview,
   purchasedSeatIsReadyForInvitation,
@@ -138,7 +156,13 @@ const HELD_INVITE_RETRY_MS = 6_000;
 const INVITE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // "members" lists everyone; with guests on, "seated" and "guests" split it.
-type MembersView = "members" | "seated" | "guests" | "invitations" | "links";
+type MembersView =
+  | "members"
+  | "seated"
+  | "guests"
+  | "requests"
+  | "invitations"
+  | "links";
 
 // A seat bought to invite someone, or to turn a guest into a member.
 type InviteSeatPurchase = {
@@ -216,11 +240,15 @@ function MemberRow({
   guestsEnabled,
   projectNames,
   ownerCount,
+  membersCount,
   isSelf,
   busy,
   onRoleChange,
   onManageProjects,
   onRemove,
+  onLeave,
+  onStepDown,
+  onTransfer,
 }: {
   member: MemberWithUser;
   canManage: boolean;
@@ -232,11 +260,16 @@ function MemberRow({
   /** Total number of owners in this workspace — needed to gate demoting the
    *  last owner per `workspace.go:497-507`. */
   ownerCount: number;
+  /** Total members, for gating the last member's own leave action. */
+  membersCount: number;
   isSelf: boolean;
   busy: boolean;
   onRoleChange: (role: MemberRole) => void;
   onManageProjects: () => void;
   onRemove: () => void;
+  onLeave: () => void;
+  onStepDown: () => void;
+  onTransfer: () => void;
 }) {
   const { t } = useT("settings");
   const locale = useLocale();
@@ -247,7 +280,12 @@ function MemberRow({
   const canRemove = canManage && !isSelf && (member.role !== "owner" || canManageOwners);
   const isLastOwner = member.role === "owner" && ownerCount <= 1;
   const isGuest = member.role === "guest";
-  const showMenu = canEditRole || canRemove;
+  const canLeaveSelf =
+    isSelf && membersCount > 1 && !(member.role === "owner" && ownerCount <= 1);
+  const canStepDown = isSelf && member.role === "owner" && ownerCount > 1;
+  const canTransfer =
+    isSelf && member.role === "owner" && ownerCount <= 1 && membersCount > 1;
+  const showMenu = canEditRole || canRemove || canLeaveSelf || canStepDown || canTransfer;
   // A guest becomes a member or admin first; ownership is not handed over
   // in the same step.
   const roleOptions = (Object.keys(roleConfig) as MemberRole[]).filter(
@@ -355,6 +393,27 @@ function MemberRow({
               <DropdownMenuItem variant="destructive" onClick={onRemove}>
                 <UserMinus className="h-3.5 w-3.5" />
                 {t(($) => $.members.remove_action)}
+              </DropdownMenuItem>
+            )}
+            {(canStepDown || canTransfer || canLeaveSelf) && (
+              <DropdownMenuSeparator />
+            )}
+            {canStepDown && (
+              <DropdownMenuItem onClick={onStepDown}>
+                <Shield className="h-3.5 w-3.5" />
+                {t(($) => $.members.step_down_action)}
+              </DropdownMenuItem>
+            )}
+            {canTransfer && (
+              <DropdownMenuItem onClick={onTransfer}>
+                <Crown className="h-3.5 w-3.5" />
+                {t(($) => $.members.transfer_action)}
+              </DropdownMenuItem>
+            )}
+            {canLeaveSelf && (
+              <DropdownMenuItem variant="destructive" onClick={onLeave}>
+                <LogOut className="h-3.5 w-3.5" />
+                {t(($) => $.members.leave_action)}
               </DropdownMenuItem>
             )}
           </DropdownMenuContent>
@@ -473,6 +532,180 @@ function ShareLinkRow({
   );
 }
 
+function JoinRequestRow({
+  request,
+  wsId,
+}: {
+  request: WorkspaceJoinRequest;
+  wsId: string;
+}) {
+  const { t } = useT("settings");
+  const locale = useLocale();
+  const roleConfig = useRoleLabels();
+  const approve = useApproveJoinRequest(wsId);
+  const reject = useRejectJoinRequest(wsId);
+  const [role, setRole] = useState<"member" | "admin">("member");
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [note, setNote] = useState("");
+  const busy = approve.isPending || reject.isPending;
+  const name = request.user_name || request.user_email || "";
+
+  const approveRequest = async () => {
+    try {
+      await approve.mutateAsync({ requestId: request.id, role });
+      toast.success(t(($) => $.members.request_toast_approved, { name }));
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : t(($) => $.members.request_action_failed),
+      );
+    }
+  };
+
+  const rejectRequest = async () => {
+    try {
+      await reject.mutateAsync({
+        requestId: request.id,
+        review_note: note.trim() || undefined,
+      });
+      toast.success(t(($) => $.members.request_toast_rejected));
+      setRejectOpen(false);
+      setNote("");
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : t(($) => $.members.request_action_failed),
+      );
+    }
+  };
+
+  return (
+    <div className="space-y-2 px-4 py-3">
+      <div className="flex items-start gap-3">
+        <ActorAvatar actorType="member" actorId={request.user_id} size="lg" />
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+            <span className="truncate text-body font-medium">{name}</span>
+            <span className="truncate text-caption text-muted-foreground">
+              {request.user_email}
+            </span>
+          </div>
+          <div className="text-caption text-muted-foreground">
+            {t(($) => $.members.request_requested, {
+              date: new Date(request.created_at).toLocaleDateString(locale),
+            })}
+          </div>
+        </div>
+      </div>
+      {request.message ? (
+        <p className="whitespace-pre-wrap text-body text-muted-foreground">
+          {request.message}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Select
+          items={[
+            { value: "member", label: roleConfig.member.label },
+            { value: "admin", label: roleConfig.admin.label },
+          ]}
+          value={role}
+          onValueChange={(value) => setRole(value as "member" | "admin")}
+        >
+          <SelectTrigger
+            className="w-32"
+            aria-label={t(($) => $.members.request_role_label)}
+          >
+            <SelectValue>
+              {() =>
+                role === "admin"
+                  ? roleConfig.admin.label
+                  : roleConfig.member.label
+              }
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="member">
+              {roleConfig.member.label}
+            </SelectItem>
+            <SelectItem value="admin">{roleConfig.admin.label}</SelectItem>
+          </SelectContent>
+        </Select>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() => setRejectOpen(true)}
+        >
+          {t(($) => $.members.request_reject)}
+        </Button>
+        <Button
+          size="sm"
+          disabled={busy}
+          aria-busy={approve.isPending || undefined}
+          onClick={() => void approveRequest()}
+        >
+          {approve.isPending
+            ? t(($) => $.members.request_approving)
+            : t(($) => $.members.request_approve)}
+        </Button>
+      </div>
+
+      <Dialog
+        open={rejectOpen}
+        onOpenChange={(open) => {
+          if (!open && !reject.isPending) setRejectOpen(false);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {t(($) => $.members.request_reject_title, { name })}
+            </DialogTitle>
+            <DialogDescription>
+              {t(($) => $.members.request_reject_description)}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor={`reject-note-${request.id}`}>
+              {t(($) => $.members.request_reject_note_label)}
+            </Label>
+            <Textarea
+              id={`reject-note-${request.id}`}
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              maxLength={500}
+              rows={3}
+              className="resize-none"
+              placeholder={t(($) => $.members.request_reject_note_placeholder)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setRejectOpen(false)}
+              disabled={reject.isPending}
+            >
+              {t(($) => $.members.confirm_cancel)}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={reject.isPending}
+              aria-busy={reject.isPending || undefined}
+              onClick={() => void rejectRequest()}
+            >
+              {reject.isPending
+                ? t(($) => $.members.request_rejecting)
+                : t(($) => $.members.request_reject_confirm)}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
 export function MembersTab() {
   const { t } = useT("settings");
   const { t: billingT } = useT("billing");
@@ -500,7 +733,8 @@ export function MembersTab() {
     requestedView === "invitations" ||
     requestedView === "links" ||
     requestedView === "seated" ||
-    requestedView === "guests"
+    requestedView === "guests" ||
+    requestedView === "requests"
       ? requestedView
       : "members";
   const [localView, setLocalView] = useState<MembersView>(urlView);
@@ -544,6 +778,9 @@ export function MembersTab() {
     actionLabel?: string;
     onConfirm: () => Promise<void>;
   } | null>(null);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const leaveWorkspace = useLeaveWorkspace();
+  const hasOnboarded = useHasOnboarded();
   const previewSeatPurchase = usePreviewWorkspaceSeatPurchase();
   const purchaseSeats = usePurchaseWorkspaceSeats(wsId);
   const seatPurchaseSummary = useQuery({
@@ -558,6 +795,11 @@ export function MembersTab() {
 
   const currentMember = members.find((m) => m.user_id === user?.id) ?? null;
   const canManageWorkspace = currentMember?.role === "owner" || currentMember?.role === "admin";
+  const joinRequestsQuery = useQuery({
+    ...workspaceJoinRequestsOptions(wsId, { status: "pending" }),
+    enabled: canManageWorkspace,
+  });
+  const pendingJoinRequests = joinRequestsQuery.data?.items ?? [];
 
   // The Team panel's invite button links here with `?invite=1`; it waits for
   // the member list so only managers get the dialog. Billing links back with
@@ -1113,6 +1355,60 @@ export function MembersTab() {
     }
   };
 
+  const handleLeaveSelf = (member: MemberWithUser) => {
+    if (!workspace) return;
+    setConfirmAction({
+      title: t(($) => $.members.leave_confirm_title, { name: workspace.name }),
+      description: t(($) => $.members.leave_confirm_description),
+      variant: "destructive",
+      actionLabel: t(($) => $.members.leave_action),
+      onConfirm: async () => {
+        setMemberActionId(member.id);
+        try {
+          await leaveWorkspace.mutateAsync(workspace.id);
+          const remaining =
+            qc.getQueryData<Workspace[]>(workspaceListOptions().queryKey)?.filter(
+              (item) => item.id !== workspace.id,
+            ) ?? [];
+          setCurrentWorkspace(null, null);
+          navigation?.push(resolvePostAuthDestination(remaining, hasOnboarded));
+        } catch (error) {
+          toast.error(
+            error instanceof Error
+              ? error.message
+              : t(($) => $.workspace.toast_leave_failed),
+          );
+          throw error;
+        } finally {
+          setMemberActionId(null);
+        }
+      },
+    });
+  };
+
+  const handleStepDown = (member: MemberWithUser) => {
+    setConfirmAction({
+      title: t(($) => $.members.step_down_title, { name: member.name }),
+      description: t(($) => $.members.step_down_description),
+      actionLabel: t(($) => $.members.step_down_action),
+      onConfirm: async () => {
+        setMemberActionId(member.id);
+        try {
+          await changeRole(member.id, "admin");
+        } catch (error) {
+          toast.error(
+            error instanceof Error
+              ? error.message
+              : t(($) => $.members.toast_role_failed),
+          );
+          throw error;
+        } finally {
+          setMemberActionId(null);
+        }
+      },
+    });
+  };
+
   const handleRemoveMember = (member: MemberWithUser) => {
     if (!workspace) return;
     setConfirmAction({
@@ -1221,6 +1517,15 @@ export function MembersTab() {
       : []),
     { value: "invitations", label: t(($) => $.members.pending_label), count: invitations.length },
     ...(canManageWorkspace
+      ? [
+          {
+            value: "requests" as const,
+            label: t(($) => $.members.requests_label),
+            count: pendingJoinRequests.length,
+          },
+        ]
+      : []),
+    ...(canManageWorkspace
       ? [{ value: "links" as const, label: t(($) => $.members.share_links_label), count: shareLinks.length }]
       : []),
   ];
@@ -1325,11 +1630,15 @@ export function MembersTab() {
                     guestsEnabled={canAddGuests}
                     projectNames={(m.project_ids ?? []).flatMap((id) => projectTitles.get(id) ?? [])}
                     ownerCount={ownerCount}
+                    membersCount={members.length}
                     isSelf={m.user_id === user?.id}
                     busy={memberActionId === m.id}
                     onRoleChange={(role) => handleRoleChange(m, role)}
                     onManageProjects={() => setProjectsDialog({ member: m, mode: "edit" })}
                     onRemove={() => handleRemoveMember(m)}
+                    onLeave={() => handleLeaveSelf(m)}
+                    onStepDown={() => handleStepDown(m)}
+                    onTransfer={() => setTransferOpen(true)}
                   />
                 </div>
               ))}
@@ -1338,6 +1647,21 @@ export function MembersTab() {
             <ObjectSectionEmpty
               icon={needle ? Search : Users}
               description={needle ? t(($) => $.members.no_results) : t(($) => $.members.no_members)}
+            />
+          )
+        ) : activeView === "requests" ? (
+          pendingJoinRequests.length > 0 ? (
+            <SettingsCard>
+              {pendingJoinRequests.map((request) => (
+                <div key={request.id}>
+                  <JoinRequestRow request={request} wsId={wsId} />
+                </div>
+              ))}
+            </SettingsCard>
+          ) : (
+            <ObjectSectionEmpty
+              icon={UserPlus}
+              description={t(($) => $.members.requests_empty)}
             />
           )
         ) : activeView === "invitations" ? (
@@ -1765,6 +2089,15 @@ export function MembersTab() {
         onConfirm={handleProjectsConfirm}
       />
 
+      <TransferOwnershipDialog
+        open={transferOpen}
+        onOpenChange={setTransferOpen}
+        workspaceId={workspace.id}
+        workspaceName={workspace.name}
+        members={members}
+        currentUserId={user?.id ?? ""}
+      />
+
       <AlertDialog open={!!confirmAction} onOpenChange={(v) => { if (!v) setConfirmAction(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -1776,8 +2109,12 @@ export function MembersTab() {
             <AlertDialogAction
               variant={confirmAction?.variant === "destructive" ? "destructive" : "default"}
               onClick={async () => {
-                await confirmAction?.onConfirm();
-                setConfirmAction(null);
+                try {
+                  await confirmAction?.onConfirm();
+                  setConfirmAction(null);
+                } catch {
+                  // Keep the dialog open on failure; the action toasted why.
+                }
               }}
             >
               {confirmAction?.actionLabel ?? t(($) => $.members.confirm_action)}

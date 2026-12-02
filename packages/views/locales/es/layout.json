@@ -130,7 +130,16 @@
     "workspace_meta_other": "{{slug}} · {{count}} miembros",
     "docs": "Docs",
     "inbox": "Bandeja de entrada",
-    "invitation_from": "{{name}} te ha invitado"
+    "invitation_from": "{{name}} te ha invitado",
+    "discover_workspaces": "Descubrir espacios de trabajo",
+    "leave_workspace": "Salir del espacio de trabajo",
+    "leave_sole_owner_hint": "Transfiere la propiedad antes de salir.",
+    "leave_workspace_confirm_title": "¿Salir de {{name}}?",
+    "leave_workspace_confirm_description": "Perderás el acceso hasta que te vuelvan a invitar.",
+    "leave_workspace_cancel": "Cancelar",
+    "leave_workspace_confirm": "Salir del espacio de trabajo",
+    "leave_workspace_leaving": "Saliendo...",
+    "leave_workspace_failed": "No se pudo salir del espacio de trabajo"
   },
   "bottom_bar": {
     "label": "Barra de estado",

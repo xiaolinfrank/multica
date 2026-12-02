@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useWorkspaceId } from "@multica/core/hooks";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import type {
   CockpitDirectoryEntry,
   CockpitMeetingImportItem,
@@ -176,6 +177,7 @@ export function CockpitBoardWorkspace({ initialTab = "overview", today: supplied
   const { t } = useT("cockpit");
   const { t: commonT } = useT("common");
   const wsId = useWorkspaceId();
+  const nasEnabled = useWorkspaceNasEnabled();
   const navigation = useNavigation();
   const { scope, planView } = cockpitShellDestination(navigation.searchParams);
   const [tab, setTab] = useState<CockpitTab>(initialTab);
@@ -681,7 +683,7 @@ export function CockpitBoardWorkspace({ initialTab = "overview", today: supplied
             </label>
           )}
           {board && tab === "gantt" && (planView === "gantt" || planView === "table") &&
-            Boolean(board.cockpit.plan_reconciled_at) && context.data?.actor.is_human === true && (
+            nasEnabled && Boolean(board.cockpit.plan_reconciled_at) && context.data?.actor.is_human === true && (
             <FillDirectoriesButton wsId={wsId} disabled={planQuery.isError} />
           )}
           {board && tab !== "changes" && <CockpitCsvExport wsId={wsId} scope={scope} initialMode={planView === "finance" ? "finance" : "tasks"} />}

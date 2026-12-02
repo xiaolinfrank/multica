@@ -27,6 +27,7 @@ import { openCreateIssueWithPreference, useIssuesScope } from "@multica/core/iss
 import { useRecentContextStore } from "@multica/core/chat";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { useActorName } from "@multica/core/workspace/hooks";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { pinAgentByName } from "@multica/core/agents";
 import { useConfigStore } from "@multica/core/config";
 import { PROJECT_STATUS_ORDER, PROJECT_STATUS_CONFIG, PROJECT_PRIORITY_ORDER } from "@multica/core/projects/config";
@@ -165,6 +166,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const statusLabels = useProjectStatusLabels();
   const priorityLabels = useProjectPriorityLabels();
   const wsId = useWorkspaceId();
+  const nasEnabled = useWorkspaceNasEnabled();
   const wsPaths = useWorkspacePaths();
   const router = useNavigation();
   const userId = useAuthStore((s) => s.user?.id);
@@ -704,12 +706,14 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
               filtered to a module: a module's deliverables live in a folder
               named after it inside this directory, so there is no second path
               to show or keep in sync. */}
-          <PropRow label={t(($) => $.collab_path.label)} stacked>
-            <CollabPathProperty
-              value={project.collab_path}
-              onCommit={(next) => handleUpdateField({ collab_path: next })}
-            />
-          </PropRow>
+          {(nasEnabled || project.collab_path) && (
+            <PropRow label={t(($) => $.collab_path.label)} stacked>
+              <CollabPathProperty
+                value={project.collab_path}
+                onCommit={(next) => handleUpdateField({ collab_path: next })}
+              />
+            </PropRow>
+          )}
           <ProjectWorkflowPropRow project={project} />
         </div>}
       </div>

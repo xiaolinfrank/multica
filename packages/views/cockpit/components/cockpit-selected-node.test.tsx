@@ -28,6 +28,11 @@ vi.mock("@multica/core/issues", async (original) => ({
   containerOperationAllowed: () => true,
 }));
 
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => true,
+}));
+
 vi.mock("@multica/core/cockpit", async (original) => {
   const actual = await original<typeof import("@multica/core/cockpit")>();
   return {

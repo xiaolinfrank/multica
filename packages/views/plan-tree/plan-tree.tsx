@@ -33,6 +33,7 @@ import { ModuleDeleteDialog } from "./module-delete-dialog";
 import { planDirectoryPaths } from "./plan-directory-paths";
 import { RunningTasksDialog, type RunningTasksConflict } from "./running-tasks-dialog";
 import { useLocalPathActions } from "../common/local-path-link";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { EditableDate, EditableSuggest } from "../cockpit/components/cockpit-fields";
 import { StatusChip } from "../cockpit/components/cockpit-status";
 import { cn } from "@multica/ui/lib/utils";
@@ -141,6 +142,7 @@ export function PlanTree({
   }, [projects.data]);
   const directoryPaths = useMemo(() => planDirectoryPaths(nodes, collabByProject), [nodes, collabByProject]);
   const pathActions = useLocalPathActions();
+  const nasEnabled = useWorkspaceNasEnabled();
   const countsById = useMemo(() => new Map(counts.map((c) => [c.node_id, c])), [counts]);
 
   // Projects and modules are open unless folded; work items are closed unless
@@ -499,6 +501,7 @@ export function PlanTree({
                   }}
                   directoryPath={row.kind === "project" ? null : directoryPaths.get(row.node.id) ?? null}
                   directoryDisabledReason={t(($) => $.directories.unavailable)}
+                  directoryActionsEnabled={nasEnabled}
                   onOpenDirectory={row.kind === "project" ? undefined : () => {
                     const path = directoryPaths.get(row.node.id);
                     if (path) void pathActions.open(path);

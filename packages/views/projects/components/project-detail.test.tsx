@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   operationBlocked: false,
   modules: { current: [] as Array<Record<string, unknown>> },
   plan: { current: null as Record<string, unknown> | null },
+  project: { current: null as Project | null },
   planError: false,
   issueSurface: { current: null as Record<string, unknown> | null },
   copyText: vi.fn(),
@@ -43,7 +44,7 @@ vi.mock("@tanstack/react-query", async (original) => ({
     switch (options.queryKey?.[0]) {
       case "issue-operation-basis": return { data: containerOperationFixture(String(options.queryKey[1]), "project", String(options.queryKey[4]), mocks.operationBlocked ? { delete: { state: "blocked", reason_codes: ["retained_artifact_scope"] } } : {}), isPending: false, isError: false, refetch: vi.fn() };
       case "project-detail":
-        return { data: PROJECT, isLoading: false };
+        return { data: mocks.project.current ?? PROJECT, isLoading: false };
       case "members":
         return {
           data: [{ user_id: "user-1", name: "User One", role: mocks.role }],
@@ -129,6 +130,12 @@ vi.mock("@multica/core/paths", () => ({
 
 vi.mock("@multica/core/workspace/hooks", () => ({
   useActorName: () => ({ getActorName: () => "User One" }),
+}));
+
+const nasState = vi.hoisted(() => ({ settings: { nas_enabled: true } }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => nasState.settings.nas_enabled === true,
 }));
 
 vi.mock("sonner", () => ({
@@ -393,8 +400,10 @@ function renderProjectDetail(search = "") {
 
 beforeEach(() => {
   mocks.role = "admin";
+  nasState.settings = { nas_enabled: true };
   mocks.operationBlocked = false;
   mocks.plan.current = null;
+  mocks.project.current = null;
   mocks.planError = false;
   mocks.copyText.mockReset().mockResolvedValue(true);
   mocks.deleteProject.mockReset();
@@ -703,6 +712,24 @@ describe("ProjectDetail collaboration space", () => {
 
     expect(screen.getAllByText("Collaboration space")).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Not set" })).toHaveLength(1);
+  });
+
+  it("hides the collaboration space property when the workspace has no NAS", () => {
+    nasState.settings = { nas_enabled: false };
+    renderProjectDetail();
+
+    expect(screen.queryByText("Collaboration space")).toBeNull();
+  });
+
+  // A path written before the workspace turned NAS off still describes a real
+  // directory on that project; hiding it would erase information the team kept.
+  it("still shows a legacy collaboration path when the workspace has no NAS", () => {
+    nasState.settings = { nas_enabled: false };
+    mocks.project.current = { ...PROJECT, collab_path: PROJECT_PATH };
+    renderProjectDetail();
+
+    expect(screen.getByText("Collaboration space")).toBeInTheDocument();
+    expect(screen.getByText(PROJECT_PATH)).toBeInTheDocument();
   });
 });
 

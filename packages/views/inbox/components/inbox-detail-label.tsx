@@ -51,6 +51,8 @@ export function useTypeLabels(): Record<InboxItemType, string> {
     app_action_result: t(($) => $.types.app_action_result),
     todo_assigned: t(($) => $.types.todo_assigned),
     todo_completed: t(($) => $.types.todo_completed),
+    workspace_join_requested: t(($) => $.types.workspace_join_requested),
+    workspace_join_approved: t(($) => $.types.workspace_join_approved),
   };
 }
 

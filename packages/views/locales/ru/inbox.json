@@ -90,7 +90,31 @@
     "autopilot_quota_contact_upgrade": "Попросите владельца или администратора рабочего пространства сменить тариф.",
     "autopilot_quota_contact_addon": "Попросите владельца или администратора рабочего пространства купить дополнительные запуски.",
     "autopilot_quota_contact_addon_or_upgrade": "Попросите владельца или администратора рабочего пространства купить дополнительные запуски или сменить тариф.",
-    "open_todo": "Открыть задачу"
+    "open_todo": "Открыть задачу",
+    "join_requested_body": "{{name}} просит присоединиться к этому пространству.",
+    "join_approved_body": "Теперь вы участник {{workspace}}.",
+    "join_open_workspace": "Открыть пространство",
+    "join_role_label": "Одобрить как",
+    "join_approve": "Одобрить",
+    "join_approving": "Одобрение...",
+    "join_reject": "Отклонить",
+    "join_rejecting": "Отклонение...",
+    "join_reject_title": "Отклонить эту заявку?",
+    "join_reject_description": "Причина необязательна. Заявитель её увидит.",
+    "join_reject_note_label": "Причина",
+    "join_reject_note_placeholder": "Необязательно",
+    "join_reject_confirm": "Отклонить заявку",
+    "join_cancel": "Отмена",
+    "join_toast_approved": "{{name}} присоединился к пространству",
+    "join_toast_rejected": "Заявка отклонена",
+    "join_action_failed": "Не удалось обновить заявку",
+    "join_status_approved": "Одобрено: {{name}}",
+    "join_status_approved_anonymous": "Одобрено",
+    "join_status_rejected": "Отклонено: {{name}}",
+    "join_status_rejected_anonymous": "Отклонено",
+    "join_status_cancelled": "Отозвано",
+    "join_status_note": "Примечание: {{note}}",
+    "join_manage_requests": "Управление заявками"
   },
   "types": {
     "issue_assigned": "Назначено",
@@ -126,7 +150,9 @@
     "doc_mentioned": "Вас упомянули в документе",
     "blockers_done": "Ожидаемые задачи завершены",
     "todo_assigned": "Новая задача",
-    "todo_completed": "Задача выполнена"
+    "todo_completed": "Задача выполнена",
+    "workspace_join_requested": "Заявка на вступление",
+    "workspace_join_approved": "Заявка одобрена"
   },
   "labels": {
     "set_status_to": "Установлен статус",

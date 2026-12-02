@@ -22,6 +22,7 @@ import { Label } from "@multica/ui/components/ui/label";
 import { Spinner } from "@multica/ui/components/ui/spinner";
 import { AppLink } from "../../navigation";
 import { useT } from "../../i18n";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { IssueScopePicker, EMPTY_ISSUE_SCOPE, type IssueScopeValue } from "../../issues/components/pickers/issue-scope-picker";
 
@@ -47,6 +48,7 @@ export function CockpitMeetingDefaultsDialog({
   defaultNodeId: string | null;
 }) {
   const { t } = useT("cockpit");
+  const nasEnabled = useWorkspaceNasEnabled();
   const paths = useWorkspacePaths();
   const client = useQueryClient();
   const update = useUpdateCockpit(wsId);
@@ -71,7 +73,7 @@ export function CockpitMeetingDefaultsDialog({
       moduleId: value.module_id ?? "",
       nodeId: value.work_item_id ?? "",
     }),
-    enabled: open && Boolean(value.project_id),
+    enabled: open && Boolean(value.project_id) && nasEnabled,
   });
   const destinationData = destination.data;
   const preview = !value.project_id
@@ -133,27 +135,31 @@ export function CockpitMeetingDefaultsDialog({
             disabled={update.isPending}
           />
           <p className="text-caption text-muted-foreground">{t(($) => $.meetings.destination_tree_hint)}</p>
-          {destination.isError ? (
-            <div role="alert" className="flex flex-wrap items-center gap-2 text-caption text-destructive">
-              <span>{t(($) => $.meetings.defaults_preview_unavailable, { reason: t(($) => $.errors.load_failed) })}</span>
-              <Button type="button" variant="ghost" size="sm" onClick={() => void destination.refetch()}>
-                {t(($) => $.binding.retry)}
-              </Button>
-            </div>
-          ) : (
-            <p role="status" aria-live="polite" className="flex min-w-0 items-start gap-2 text-caption text-muted-foreground">
-              {destination.isPending && value.project_id ? <Spinner /> : null}
-              <span className="min-w-0 break-words [overflow-wrap:anywhere]">{preview}</span>
-            </p>
+          {nasEnabled && (
+            <>
+              {destination.isError ? (
+                <div role="alert" className="flex flex-wrap items-center gap-2 text-caption text-destructive">
+                  <span>{t(($) => $.meetings.defaults_preview_unavailable, { reason: t(($) => $.errors.load_failed) })}</span>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => void destination.refetch()}>
+                    {t(($) => $.binding.retry)}
+                  </Button>
+                </div>
+              ) : (
+                <p role="status" aria-live="polite" className="flex min-w-0 items-start gap-2 text-caption text-muted-foreground">
+                  {destination.isPending && value.project_id ? <Spinner /> : null}
+                  <span className="min-w-0 break-words [overflow-wrap:anywhere]">{preview}</span>
+                </p>
+              )}
+              <AppLink
+                href={value.project_id ? paths.projectDetail(value.project_id) : paths.projects()}
+                target="_blank"
+                rel="noreferrer"
+                className="text-caption text-primary underline"
+              >
+                {t(($) => $.meetings.defaults_settings)}
+              </AppLink>
+            </>
           )}
-          <AppLink
-            href={value.project_id ? paths.projectDetail(value.project_id) : paths.projects()}
-            target="_blank"
-            rel="noreferrer"
-            className="text-caption text-primary underline"
-          >
-            {t(($) => $.meetings.defaults_settings)}
-          </AppLink>
           <Button
             type="button"
             variant="ghost"

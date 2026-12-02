@@ -102,6 +102,12 @@ vi.mock("@multica/core/workspace/hooks", () => ({
   useActorName: () => ({ getActorName: vi.fn() }),
 }));
 
+const nasState = vi.hoisted(() => ({ settings: { nas_enabled: true } }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => nasState.settings.nas_enabled === true,
+}));
+
 vi.mock("../navigation", () => ({
   useNavigation: () => ({ push: vi.fn() }),
 }));
@@ -248,6 +254,7 @@ const COLLAB_PATH = "/Volumes/人机协作空间/AI医药联合创新平台";
 
 beforeEach(() => {
   mocks.createProject.mockReset().mockResolvedValue({ id: "project-1" });
+  nasState.settings = { nas_enabled: true };
 });
 
 describe("CreateProjectModal", () => {
@@ -319,7 +326,7 @@ describe("CreateProjectModal", () => {
       screen.getByRole("textbox", { name: "Collaboration space" }),
       COLLAB_PATH,
     );
-    await user.click(screen.getByRole("button", { name: "Create Project" }));
+    await user.click(screen.getByRole("button", { name: "Create project" }));
 
     expect(mocks.createProject).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Platform", collab_path: COLLAB_PATH }),
@@ -338,12 +345,26 @@ describe("CreateProjectModal", () => {
       screen.getByRole("textbox", { name: "Collaboration space" }),
       "AI医药联合创新平台",
     );
-    await user.click(screen.getByRole("button", { name: "Create Project" }));
+    await user.click(screen.getByRole("button", { name: "Create project" }));
 
     expect(mocks.createProject).not.toHaveBeenCalled();
     expect(
       screen.getByText("Enter an absolute path, such as /Users/your-name/Projects/project."),
     ).toBeInTheDocument();
+  });
+
+  it("does not offer a collaboration space in a workspace without NAS", async () => {
+    nasState.settings = { nas_enabled: false };
+    const user = userEvent.setup();
+    renderWithI18n(<CreateProjectModal onClose={vi.fn()} />);
+
+    await user.type(screen.getByPlaceholderText("Project title"), "Platform");
+    expect(screen.queryByRole("button", { name: /Set collaboration space/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "More options" }));
+    expect(screen.queryByText("Set collaboration space...")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Create project" }));
+    expect(mocks.createProject).toHaveBeenCalled();
   });
 
   // A project that tracks one delivery line has to be able to say so while it

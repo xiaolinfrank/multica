@@ -36,11 +36,12 @@ export default function Page() {
 
   if (isLoading || !user) return null;
 
-  // Cancel goes to the root path — the workspace layout redirects from there
-  // to the user's default workspace. Only offered when there is somewhere to
-  // return to; a user with no workspaces at all has to finish.
-  const onCancel =
-    wsList.length > 0 ? () => router.push(paths.root()) : undefined;
+  // Cancel returns to the default workspace, or to discovery when the user
+  // has none; a zero-workspace user can always step back to discovery.
+  const onCancel = () =>
+    router.push(
+      wsList.length > 0 ? paths.root() : paths.discoverWorkspaces(),
+    );
 
   return (
     <div className="h-full overflow-y-auto bg-background">

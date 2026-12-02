@@ -67,6 +67,10 @@ function JoinInner() {
       .joinByShareLink(code)
       .then(async (result) => {
         setJoined(true);
+        // Joining does not run onboarding; refresh the local user before the
+        // redirect so the workspace layout doesn't bounce an un-onboarded
+        // account back to /onboarding.
+        await useAuthStore.getState().refreshMe().catch(() => undefined);
         const list = await api.listWorkspaces().catch(() => [] as Workspace[]);
         queryClient.setQueryData(workspaceKeys.list(), list);
         setTimeout(() => {
@@ -162,7 +166,11 @@ function JoinInner() {
               <p className="flex items-center justify-center gap-2 text-center text-body text-muted-foreground">
                 <span>{t(($) => $.join.join_as)}</span>
                 <Badge variant="outline">
-                  {info.role === "admin" ? t(($) => $.join.role_admin) : t(($) => $.join.role_member)}
+                  {info.role === "admin"
+                    ? t(($) => $.join.role_admin)
+                    : info.role === "guest"
+                      ? t(($) => $.join.role_guest)
+                      : t(($) => $.join.role_member)}
                 </Badge>
               </p>
               {!user && (

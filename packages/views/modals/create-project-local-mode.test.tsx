@@ -131,6 +131,10 @@ vi.mock("@multica/core/workspace/queries", () => ({
 vi.mock("@multica/core/workspace/hooks", () => ({
   useActorName: () => ({ getActorName: vi.fn() }),
 }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => true,
+}));
 vi.mock("../navigation", () => ({ useNavigation: () => ({ push: vi.fn() }) }));
 vi.mock("../editor", () => {
   const ContentEditor = React.forwardRef<HTMLTextAreaElement, { placeholder?: string }>(

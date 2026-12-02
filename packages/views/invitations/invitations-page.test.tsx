@@ -173,8 +173,8 @@ describe("InvitationsPage", () => {
         completion_path: "invite_accept",
         workspace_id: "ws-2",
       });
-      expect(refreshMe).toHaveBeenCalled();
-      expect(navigate).toHaveBeenCalledWith("/acme/cockpit");
+      expect(refreshMe).not.toHaveBeenCalled();
+      expect(navigate).toHaveBeenCalledWith("/beta/issues");
     });
     expect(acceptInvitation).toHaveBeenCalledTimes(1);
     expect(auth.user?.onboarded_at).toBe(ONBOARDED.onboarded_at);
@@ -309,12 +309,12 @@ describe("InvitationsPage", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Go to workspace" })).toHaveAttribute(
         "href",
-        "/home/issues",
+        "/home/cockpit",
       ),
     );
   });
 
-  it("empty list falls through to onboarding via Continue button", async () => {
+  it("empty list falls through to workspace discovery via Continue button", async () => {
     listMyInvitations.mockResolvedValue([]);
     renderPage();
 
@@ -322,6 +322,6 @@ describe("InvitationsPage", () => {
       screen.getByRole("button", { name: /continue to setup/i }),
     );
     fireEvent.click(screen.getByRole("button", { name: /continue to setup/i }));
-    expect(navigate).toHaveBeenCalledWith("/onboarding");
+    expect(navigate).toHaveBeenCalledWith("/workspaces/discover");
   });
 });

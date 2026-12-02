@@ -86,7 +86,31 @@
     "autopilot_quota_contact_upgrade": "Pide a un propietario o administrador del espacio de trabajo que mejore el plan.",
     "autopilot_quota_contact_addon": "Pide a un propietario o administrador del espacio de trabajo que compre más ejecuciones.",
     "autopilot_quota_contact_addon_or_upgrade": "Pide a un propietario o administrador del espacio de trabajo que compre más ejecuciones o mejore el plan.",
-    "open_todo": "Abrir pendiente"
+    "open_todo": "Abrir pendiente",
+    "join_requested_body": "{{name}} ha solicitado unirse a este espacio de trabajo.",
+    "join_approved_body": "Ahora eres miembro de {{workspace}}.",
+    "join_open_workspace": "Abrir espacio de trabajo",
+    "join_role_label": "Aprobar como",
+    "join_approve": "Aprobar",
+    "join_approving": "Aprobando...",
+    "join_reject": "Rechazar",
+    "join_rejecting": "Rechazando...",
+    "join_reject_title": "¿Rechazar esta solicitud?",
+    "join_reject_description": "Añade un motivo opcional. El solicitante lo verá.",
+    "join_reject_note_label": "Motivo",
+    "join_reject_note_placeholder": "Opcional",
+    "join_reject_confirm": "Rechazar solicitud",
+    "join_cancel": "Cancelar",
+    "join_toast_approved": "{{name}} se ha unido al espacio de trabajo",
+    "join_toast_rejected": "Solicitud rechazada",
+    "join_action_failed": "No se pudo actualizar la solicitud",
+    "join_status_approved": "Aprobada por {{name}}",
+    "join_status_approved_anonymous": "Aprobada",
+    "join_status_rejected": "Rechazada por {{name}}",
+    "join_status_rejected_anonymous": "Rechazada",
+    "join_status_cancelled": "Retirada",
+    "join_status_note": "Nota: {{note}}",
+    "join_manage_requests": "Gestionar solicitudes"
   },
   "types": {
     "issue_assigned": "Asignada",
@@ -122,7 +146,9 @@
     "doc_mentioned": "Te mencionaron en un documento",
     "blockers_done": "Las tareas en espera terminaron",
     "todo_assigned": "Nuevo pendiente",
-    "todo_completed": "Pendiente completado"
+    "todo_completed": "Pendiente completado",
+    "workspace_join_requested": "Solicitud de acceso",
+    "workspace_join_approved": "Solicitud de acceso aprobada"
   },
   "labels": {
     "set_status_to": "Establecer estado en",

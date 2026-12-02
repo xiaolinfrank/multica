@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("@multica/core/workspace/mutations", () => ({
   useSetWorkspacePinned: () => ({ mutate: state.setPinned }),
+  useLeaveWorkspace: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
 
 vi.mock("@multica/core/config", () => ({
@@ -61,6 +62,7 @@ vi.mock("@multica/core/inbox/queries", () => ({
 vi.mock("@multica/core/workspace/queries", () => ({
   myInvitationListOptions: () => ({ queryKey: ["invitations"] }),
   workspaceListOptions: () => ({ queryKey: ["workspaces"] }),
+  memberListOptions: (id: string) => ({ queryKey: ["members", id] }),
 }));
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-query")>()),
@@ -100,7 +102,7 @@ describe("RailWorkspaces", () => {
     expect(screen.queryAllByRole("link")).toHaveLength(0);
 
     const menu = await openMenu();
-    const items = within(menu).getAllByRole("menuitem").filter((el) => el.getAttribute("href") !== "/workspaces/new");
+    const items = within(menu).getAllByRole("menuitem").filter((el) => el.getAttribute("href")?.endsWith("/issues"));
     expect(items.map((el) => el.textContent?.slice(1))).toEqual(["WS 2", "WS 3", "WS 4", "WS 5", "WS 6", "Active WS"]);
     expect(within(menu).getByRole("menuitem", { name: /Active WS$/ })).toHaveAttribute("aria-current", "page");
     expect(within(menu).getByRole("menuitem", { name: /WS 3$/ })).toHaveAttribute("href", "/ws3/issues");

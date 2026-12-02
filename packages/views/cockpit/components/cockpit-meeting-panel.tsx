@@ -29,6 +29,7 @@ import {
 import { Button } from "@multica/ui/components/ui/button";
 import { Check, ExternalLink, ScanSearch, Trash2, X } from "lucide-react";
 import { useT } from "../../i18n";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import {
   CockpitField,
   EditableDate,
@@ -124,6 +125,7 @@ export function CockpitMeetingPanel({
   readOnly,
 }: CockpitMeetingPanelProps) {
   const { t } = useT("cockpit");
+  const nasEnabled = useWorkspaceNasEnabled();
   const paths = useWorkspacePaths();
   const navigation = useNavigation();
   const destination = cockpitDestination(navigation.searchParams);
@@ -375,7 +377,7 @@ export function CockpitMeetingPanel({
               people, and the maintenance corners. */}
           <section aria-label={t(($) => $.meeting_stage.tab_details)} className="cockpit-meeting-facts @container/meeting-facts min-w-0 space-y-3">
             <h3 className="text-title-sm font-medium">{t(($) => $.meeting_stage.tab_details)}</h3>
-            <CockpitPathField value={meeting.nas_dir} label={t(($) => $.meeting.folder)} empty={t(($) => $.meeting.no_folder)} readOnly={readOnly} onCommit={onSaveDirectory} />
+            {(nasEnabled || meeting.nas_dir) && <CockpitPathField value={meeting.nas_dir} label={t(($) => $.meeting.folder)} empty={t(($) => $.meeting.no_folder)} readOnly={readOnly} onCommit={onSaveDirectory} />}
             {lifecycleAvailable && lifecycleQuery.data ? <CockpitMeetingOccurrence wsId={wsId} header={lifecycleQuery.data} refresh={reloadWorkflow} readOnly={readOnly} /> : null}
             <div className="cockpit-meeting-fact-fields grid min-w-0 grid-cols-1 gap-4 @min-[28rem]/meeting-facts:grid-cols-2">
               <CockpitField label={t(($) => $.meeting.date)}>
@@ -591,10 +593,12 @@ export function CockpitMeetingPanel({
                 : <CockpitPreparationHistory wsId={wsId} meetingId={meeting.id} />}
             </details>
 
-            <details open={directoryLinked} onToggle={(event) => setDirectoryExpanded(event.currentTarget.open)} className="space-y-3 border-t pt-4">
-              <summary className="cursor-pointer text-caption text-muted-foreground">{t(($) => $.meeting_directory.maintenance)}</summary>
-              <CockpitMeetingDirectory key={`${wsId}:${meeting.id}`} wsId={wsId} meetingId={meeting.id} available={directoryPreparationAvailable} active={directoryLinked || directoryExpanded} operationId={directoryOperationId} readOnly={readOnly} onManageMeeting={() => onManageMeeting?.()} />
-            </details>
+            {(nasEnabled || meeting.nas_dir) && (
+              <details open={directoryLinked} onToggle={(event) => setDirectoryExpanded(event.currentTarget.open)} className="space-y-3 border-t pt-4">
+                <summary className="cursor-pointer text-caption text-muted-foreground">{t(($) => $.meeting_directory.maintenance)}</summary>
+                <CockpitMeetingDirectory key={`${wsId}:${meeting.id}`} wsId={wsId} meetingId={meeting.id} available={directoryPreparationAvailable} active={directoryLinked || directoryExpanded} operationId={directoryOperationId} readOnly={readOnly} onManageMeeting={() => onManageMeeting?.()} />
+              </details>
+            )}
           </section>
         </div>
       </div>

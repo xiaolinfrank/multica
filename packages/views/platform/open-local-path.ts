@@ -32,8 +32,21 @@ export type OpenLocalPathResult =
       error?: string;
     };
 
+/**
+ * `allowNasMount: false` tells the desktop shell not to resolve the path through
+ * the deployment's NAS host. Non-NAS workspaces keep working directories on the
+ * reader's own disk, so `/Volumes/*` and `/Users/*` must open directly instead
+ * of asking the shell to mount a share that workspace never configured.
+ */
+export interface OpenLocalPathOptions {
+  allowNasMount?: boolean;
+}
+
 interface DesktopLocalPathAPI {
-  openLocalPath?: (path: string) => Promise<OpenLocalPathResult>;
+  openLocalPath?: (
+    path: string,
+    options?: OpenLocalPathOptions,
+  ) => Promise<OpenLocalPathResult>;
 }
 
 function readDesktopAPI(): DesktopLocalPathAPI | undefined {
@@ -53,11 +66,14 @@ export function canOpenLocalPath(): boolean {
   return typeof readDesktopAPI()?.openLocalPath === "function";
 }
 
-export async function openLocalPath(path: string): Promise<OpenLocalPathResult> {
+export async function openLocalPath(
+  path: string,
+  options?: OpenLocalPathOptions,
+): Promise<OpenLocalPathResult> {
   const api = readDesktopAPI();
   if (!api?.openLocalPath) return { ok: false, reason: "unsupported" };
   try {
-    return await api.openLocalPath(path);
+    return await api.openLocalPath(path, options);
   } catch (err) {
     return {
       ok: false,

@@ -26,6 +26,10 @@ vi.mock("@multica/core/paths", () => ({ issueRouteRef: (issue: { id: string; ide
 vi.mock("../../navigation", () => ({ useNavigation: () => ({ searchParams: new URLSearchParams() }), AppLink: ({ href, target, children }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => <a href={href} target={target}>{children}</a> }));
 vi.mock("../../issues/components/status-icon", () => ({ StatusIcon: () => <span /> }));
 vi.mock("@multica/core/workspace/hooks", () => ({ useActorName: () => ({ getActorName: (_type: string, id: string) => id === "reviewer-1" ? "Human Reviewer" : "Minutes Writer" }) }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => true,
+}));
 vi.mock("./cockpit-assignee-picker", () => ({ CockpitAssigneePicker: () => <button type="button">Minutes assignee picker</button> }));
 
 const members = [{ id: "member-row-1", user_id: "reviewer-1", name: "Human Reviewer", email: "reviewer@example.test", role: "owner" }] as MemberWithUser[];

@@ -7,6 +7,7 @@ import { copyText } from "@multica/ui/lib/clipboard";
 import { cn } from "@multica/ui/lib/utils";
 import { useConfigStore } from "@multica/core/config";
 import { collabPathAddresses } from "@multica/core/projects/collab-path";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import {
   canOpenLocalPath,
   openLocalPath,
@@ -54,6 +55,11 @@ export const DESKTOP_SHELL_HANDOFF_TIMEOUT_MS = 1200;
 export function useLocalPathActions() {
   const { t } = useT("common");
   const collabSpaceHost = useConfigStore((state) => state.collabSpaceHost);
+  const nasEnabled = useWorkspaceNasEnabled();
+  // A workspace without NAS keeps its work on the reader's own disk. Passing an
+  // empty host to `collabPathAddresses` means `/Volumes/*` is never rewritten
+  // into an `smb://` address naming the deployment's NAS.
+  const effectiveHost = nasEnabled ? collabSpaceHost : "";
 
   // At most one handoff is in flight. A double click cancels the previous
   // attempt before starting the next, so listeners and timers cannot stack, and
@@ -84,15 +90,16 @@ export function useLocalPathActions() {
   };
 
   const open = async (path: string) => {
-    const addresses = collabPathAddresses(path, collabSpaceHost);
+    const addresses = collabPathAddresses(path, effectiveHost);
 
     if (canOpenLocalPath()) {
       // Inside the shell the bridge is the whole story: it resolves the mount
       // and opens it with the full parent hierarchy, which no protocol URL or
-      // file-server address can do as well.
+      // file-server address can do as well. `allowNasMount` keeps a non-NAS
+      // workspace from asking the shell to mount the shared volume at all.
       cancelHandoff.current?.();
       cancelHandoff.current = null;
-      const result = await openLocalPath(path);
+      const result = await openLocalPath(path, { allowNasMount: nasEnabled });
       if (result.ok) return;
       // `not_found` is the unmounted-volume case and `untrusted_host` the one
       // the shell's own whitelist refused: the value is still correct for the
@@ -188,9 +195,10 @@ export function LocalPathLink({
 }) {
   const { t } = useT("common");
   const collabSpaceHost = useConfigStore((state) => state.collabSpaceHost);
+  const nasEnabled = useWorkspaceNasEnabled();
   const addresses = useMemo(
-    () => collabPathAddresses(path, collabSpaceHost),
-    [path, collabSpaceHost],
+    () => collabPathAddresses(path, nasEnabled ? collabSpaceHost : ""),
+    [path, collabSpaceHost, nasEnabled],
   );
   // Resolved after mount: both the desktop bridge and the user agent live on
   // `window`, and reading either during render would make the server-rendered

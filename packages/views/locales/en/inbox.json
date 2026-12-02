@@ -86,7 +86,31 @@
     "autopilot_quota_contact_upgrade": "Ask a workspace owner or admin to upgrade the plan.",
     "autopilot_quota_contact_addon": "Ask a workspace owner or admin to buy more runs.",
     "autopilot_quota_contact_addon_or_upgrade": "Ask a workspace owner or admin to buy more runs or upgrade the plan.",
-    "open_todo": "Open todo"
+    "open_todo": "Open todo",
+    "join_requested_body": "{{name}} requested to join this workspace.",
+    "join_approved_body": "You're now a member of {{workspace}}.",
+    "join_open_workspace": "Open workspace",
+    "join_role_label": "Approve as",
+    "join_approve": "Approve",
+    "join_approving": "Approving...",
+    "join_reject": "Reject",
+    "join_rejecting": "Declining...",
+    "join_reject_title": "Decline this request?",
+    "join_reject_description": "Add an optional reason. The applicant will see it.",
+    "join_reject_note_label": "Reason",
+    "join_reject_note_placeholder": "Optional",
+    "join_reject_confirm": "Decline request",
+    "join_cancel": "Cancel",
+    "join_toast_approved": "{{name}} joined the workspace",
+    "join_toast_rejected": "Request declined",
+    "join_action_failed": "Couldn't update the join request",
+    "join_status_approved": "Approved by {{name}}",
+    "join_status_approved_anonymous": "Approved",
+    "join_status_rejected": "Declined by {{name}}",
+    "join_status_rejected_anonymous": "Declined",
+    "join_status_cancelled": "Withdrawn",
+    "join_status_note": "Note: {{note}}",
+    "join_manage_requests": "Manage requests"
   },
   "types": {
     "issue_assigned": "Assigned",
@@ -122,7 +146,9 @@
     "doc_mentioned": "Mentioned in a doc",
     "blockers_done": "Waiting tasks ended",
     "todo_assigned": "New todo",
-    "todo_completed": "Todo completed"
+    "todo_completed": "Todo completed",
+    "workspace_join_requested": "Join request",
+    "workspace_join_approved": "Join request approved"
   },
   "labels": {
     "set_status_to": "Set status to",

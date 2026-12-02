@@ -138,7 +138,16 @@
     "workspace_meta_other": "{{slug}} · {{count}} 位成员",
     "docs": "知识库",
     "inbox": "收件箱",
-    "invitation_from": "{{name}} 邀请你加入"
+    "invitation_from": "{{name}} 邀请你加入",
+    "discover_workspaces": "发现工作区",
+    "leave_workspace": "退出工作区",
+    "leave_sole_owner_hint": "需先转移所有权才能退出。",
+    "leave_workspace_confirm_title": "退出 {{name}}？",
+    "leave_workspace_confirm_description": "你将失去访问权限，直到再次被邀请。",
+    "leave_workspace_cancel": "取消",
+    "leave_workspace_confirm": "退出工作区",
+    "leave_workspace_leaving": "退出中...",
+    "leave_workspace_failed": "无法退出工作区"
   },
   "bottom_bar": {
     "label": "状态栏",

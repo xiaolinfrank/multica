@@ -249,7 +249,9 @@ function InvitationRow({
         <div className="truncate text-caption text-muted-foreground">
           {invitation.role === "admin"
             ? t(($) => $.list.invited_admin, { inviter })
-            : t(($) => $.list.invited_member, { inviter })}
+            : invitation.role === "guest"
+              ? t(($) => $.list.invited_guest, { inviter })
+              : t(($) => $.list.invited_member, { inviter })}
         </div>
       </div>
       <Button variant="ghost" size="sm" onClick={onDecline} disabled={disabled} aria-busy={declining}>

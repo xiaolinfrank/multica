@@ -24,6 +24,11 @@ import { CockpitMeetings } from "./cockpit-meetings";
 vi.mock("../../common/actor-avatar", () => ({ ActorAvatar: () => <span /> }));
 
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
+const nasState = vi.hoisted(() => ({ settings: { nas_enabled: true } }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => nasState.settings.nas_enabled === true,
+}));
 
 vi.mock("@multica/core/paths", () => ({ issueRouteRef: (issue: { id: string; identifier?: string | null }) => issue.identifier || issue.id, 
   useWorkspacePaths: () => ({ cockpit: () => "/ws/cockpit", projects: () => "/ws/projects", projectDetail: (id: string) => `/ws/projects/${id}`, settings: () => "/ws/settings", issueDetail: (id: string) => `/ws/issues/${id}`, memberDetail: (id: string) => `/ws/members/${id}`, agentDetail: (id: string) => `/ws/agents/${id}`, squadDetail: (id: string) => `/ws/squads/${id}` }),
@@ -221,6 +226,7 @@ let directoryEntries: CockpitDirectoryEntry[] = [];
 
 beforeEach(() => {
   useCockpitMeetingCreateDraftStore.getState().clearDraft();
+  nasState.settings = { nas_enabled: true };
   resetCockpitTestNavigation("/ws/cockpit?tab=meetings");
   useCockpitScopeViewStore.getState().reset();
   vi.clearAllMocks();
@@ -1100,5 +1106,17 @@ describe("meeting toolbar secondary actions", () => {
       expect(onCreate).toHaveBeenCalledOnce();
       expect(onScan).toHaveBeenCalledOnce();
     }
+  });
+
+  it("hides collaboration-directory scanning when the workspace has no NAS", async () => {
+    nasState.settings = { nas_enabled: false };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><I18nProvider locale="en" resources={{ en: { cockpit: enCockpit } }}>
+      <CockpitMeetings wsId="ws-1" scope={{ projectId: null, moduleId: null }} today={todayString()} selectedId={null} onSelect={vi.fn()} onCreate={vi.fn()} onScan={vi.fn()} readOnly={false} />
+    </I18nProvider></QueryClientProvider>);
+    const register = screen.getByRole("region", { name: "Meetings" });
+    await within(register).findByRole("link", { name: "Open Working group weekly" });
+    expect(within(register).queryByRole("button", { name: "Read from collaboration directory" })).toBeNull();
+    expect(within(register).getByRole("button", { name: "New meeting" })).toBeInTheDocument();
   });
 });

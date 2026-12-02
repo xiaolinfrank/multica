@@ -14,7 +14,8 @@
     "joining": "참가하는 중...",
     "decline": "거절",
     "declining": "거절하는 중...",
-    "skip": "건너뛰고 내 워크스페이스 설정"
+    "skip": "건너뛰고 내 워크스페이스 설정",
+    "invited_guest": "{{inviter}}님이 게스트로 초대했습니다"
   },
   "empty": {
     "title": "대기 중인 초대가 없습니다",
@@ -55,6 +56,7 @@
     "seats_unavailable": "멤버 수용 인원을 확인하지 못했습니다. 다시 시도하세요.",
     "full_title": "{{workspace}}의 멤버 자리가 모두 찼습니다",
     "full_description": "초대한 사람에게 문의하세요. 워크스페이스가 업그레이드되면 이 링크를 다시 사용할 수 있습니다.",
-    "retry": "다시 시도"
+    "retry": "다시 시도",
+    "role_guest": "게스트"
   }
 }

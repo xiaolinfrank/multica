@@ -140,7 +140,16 @@
     "workspace_meta_other": "{{slug}} · {{count}} members",
     "docs": "Docs",
     "inbox": "Inbox",
-    "invitation_from": "{{name}} invited you"
+    "invitation_from": "{{name}} invited you",
+    "discover_workspaces": "Discover workspaces",
+    "leave_workspace": "Leave workspace",
+    "leave_sole_owner_hint": "Transfer ownership before leaving.",
+    "leave_workspace_confirm_title": "Leave {{name}}?",
+    "leave_workspace_confirm_description": "You will lose access until re-invited.",
+    "leave_workspace_cancel": "Cancel",
+    "leave_workspace_confirm": "Leave workspace",
+    "leave_workspace_leaving": "Leaving...",
+    "leave_workspace_failed": "Failed to leave workspace"
   },
   "bottom_bar": {
     "label": "Status bar",

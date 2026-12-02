@@ -8,6 +8,12 @@ import en from "../../locales/en/cockpit.json";
 import enCommon from "../../locales/en/common.json";
 import enIssues from "../../locales/en/issues.json";
 
+const nasState = vi.hoisted(() => ({ settings: { nas_enabled: true } }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => nasState.settings.nas_enabled === true,
+}));
+
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
 vi.mock("@multica/core/paths", () => ({ issueRouteRef: (issue: { id: string; identifier?: string | null }) => issue.identifier || issue.id, 
   useWorkspacePaths: () => ({ projects: () => "/ws/projects", projectDetail: (id: string) => `/ws/projects/${id}` }),
@@ -44,6 +50,7 @@ function show(props: Partial<React.ComponentProps<typeof CockpitMeetingDefaultsD
 
 beforeEach(() => {
   vi.clearAllMocks();
+  nasState.settings = { nas_enabled: true };
   vi.mocked(api.listProjects).mockResolvedValue({
     projects: [
       { id: "project", title: "Programme" },
@@ -126,5 +133,18 @@ describe("default meeting location", () => {
     fireEvent.click(await screen.findByRole("button", { name: en.meetings.defaults_save }));
     expect(await screen.findByRole("alert")).toHaveTextContent("module does not belong to the project");
     expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("saves the destination tree without probing or previewing a folder when NAS is off", async () => {
+    nasState.settings = { nas_enabled: false };
+    show();
+
+    expect(screen.queryByText(/\/Volumes\/team/)).toBeNull();
+    expect(screen.queryByText(en.meetings.defaults_settings)).toBeNull();
+    expect(api.getCockpitMeetingDestination).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: en.meetings.defaults_save }));
+    await waitFor(() => expect(api.updateCockpit).toHaveBeenCalledExactlyOnceWith({
+      meeting_project_id: "project", meeting_module_id: "module", meeting_node_id: "node-work",
+    }));
   });
 });

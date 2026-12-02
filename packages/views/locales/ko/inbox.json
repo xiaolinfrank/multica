@@ -84,7 +84,31 @@
     "autopilot_quota_contact_upgrade": "워크스페이스 소유자나 관리자에게 플랜 업그레이드를 요청하세요.",
     "autopilot_quota_contact_addon": "워크스페이스 소유자나 관리자에게 실행 횟수 추가 구매를 요청하세요.",
     "autopilot_quota_contact_addon_or_upgrade": "워크스페이스 소유자나 관리자에게 실행 횟수 추가 구매나 플랜 업그레이드를 요청하세요.",
-    "open_todo": "할 일 열기"
+    "open_todo": "할 일 열기",
+    "join_requested_body": "{{name}}님이 이 워크스페이스 참여를 요청했습니다.",
+    "join_approved_body": "이제 {{workspace}}의 멤버입니다.",
+    "join_open_workspace": "워크스페이스 열기",
+    "join_role_label": "승인 역할",
+    "join_approve": "승인",
+    "join_approving": "승인 중...",
+    "join_reject": "거절",
+    "join_rejecting": "거절 중...",
+    "join_reject_title": "이 요청을 거절할까요?",
+    "join_reject_description": "사유는 선택 사항이며 신청자에게 표시됩니다.",
+    "join_reject_note_label": "사유",
+    "join_reject_note_placeholder": "선택 사항",
+    "join_reject_confirm": "요청 거절",
+    "join_cancel": "취소",
+    "join_toast_approved": "{{name}}님이 워크스페이스에 참여했습니다",
+    "join_toast_rejected": "요청을 거절했습니다",
+    "join_action_failed": "참여 요청을 업데이트할 수 없습니다",
+    "join_status_approved": "{{name}}님 승인",
+    "join_status_approved_anonymous": "승인됨",
+    "join_status_rejected": "{{name}}님 거절",
+    "join_status_rejected_anonymous": "거절됨",
+    "join_status_cancelled": "철회됨",
+    "join_status_note": "메모: {{note}}",
+    "join_manage_requests": "요청 관리"
   },
   "types": {
     "issue_assigned": "할당됨",
@@ -120,7 +144,9 @@
     "doc_mentioned": "문서에서 멘션됨",
     "blockers_done": "대기 중인 작업 종료",
     "todo_assigned": "새 할 일",
-    "todo_completed": "할 일 완료"
+    "todo_completed": "할 일 완료",
+    "workspace_join_requested": "참여 요청",
+    "workspace_join_approved": "참여 요청 승인됨"
   },
   "labels": {
     "set_status_to": "상태 변경:",

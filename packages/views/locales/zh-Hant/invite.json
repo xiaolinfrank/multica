@@ -14,7 +14,8 @@
     "joining": "加入中...",
     "decline": "拒絕",
     "declining": "拒絕中...",
-    "skip": "跳過，建立我自己的工作區"
+    "skip": "跳過，建立我自己的工作區",
+    "invited_guest": "{{inviter}} 邀請你以訪客身分加入"
   },
   "empty": {
     "title": "沒有待處理的邀請",
@@ -55,6 +56,7 @@
     "seats_unavailable": "暫時無法核驗成員席位，請稍後重試。",
     "full_title": "{{workspace}} 的成員已滿",
     "full_description": "請聯絡邀請你的人。工作區升級後，這個連結會恢復可用。",
-    "retry": "重試"
+    "retry": "重試",
+    "role_guest": "訪客"
   }
 }

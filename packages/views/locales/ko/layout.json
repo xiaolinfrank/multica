@@ -138,7 +138,16 @@
     "workspace_meta_other": "{{slug}} · 멤버 {{count}}명",
     "docs": "문서",
     "inbox": "인박스",
-    "invitation_from": "{{name}} 님이 초대했습니다"
+    "invitation_from": "{{name}} 님이 초대했습니다",
+    "discover_workspaces": "워크스페이스 찾기",
+    "leave_workspace": "워크스페이스 떠나기",
+    "leave_sole_owner_hint": "떠나려면 먼저 소유권을 이전하세요.",
+    "leave_workspace_confirm_title": "{{name}}에서 떠날까요?",
+    "leave_workspace_confirm_description": "다시 초대받기 전까지 접근할 수 없습니다.",
+    "leave_workspace_cancel": "취소",
+    "leave_workspace_confirm": "워크스페이스 떠나기",
+    "leave_workspace_leaving": "떠나는 중...",
+    "leave_workspace_failed": "워크스페이스를 떠날 수 없습니다"
   },
   "bottom_bar": {
     "label": "상태 표시줄",

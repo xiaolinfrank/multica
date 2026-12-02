@@ -39,6 +39,7 @@ import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
 import { Spinner } from "@multica/ui/components/ui/spinner";
 import { useT } from "../../i18n";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { CockpitContactNamePicker } from "./cockpit-contact-name-picker";
 import { CockpitMemberNamePicker } from "./cockpit-member-name-picker";
 import { CockpitAttendeeField } from "./cockpit-attendees";
@@ -111,6 +112,7 @@ export function CockpitMeetingCreate({
 }: CockpitMeetingCreateProps) {
   const { t } = useT("cockpit");
   const { t: common } = useT("common");
+  const nasEnabled = useWorkspaceNasEnabled();
   const paths = useWorkspacePaths(); const navigation = useNavigation();
   const draftKey = cockpitScopeViewKey(wsId, scope);
   const pending = useCockpitMeetingCreateDraftStore((state) => state.draft.byScope[draftKey]);
@@ -140,7 +142,7 @@ export function CockpitMeetingCreate({
   const [moduleId, setModuleId] = useState(defaultModuleId ?? "");
   const [nodeId, setNodeId] = useState(defaultNodeId ?? "");
   const [withTask, setWithTask] = useState(false);
-  const [withDir, setWithDir] = useState(true);
+  const [withDir, setWithDir] = useState(nasEnabled);
   // Null is "the member filing the meeting", which is also what an empty
   // assignee tells the server — not "unassigned", a state that would hand the
   // minutes to the workspace's fallback agent and start a run.
@@ -176,7 +178,7 @@ export function CockpitMeetingCreate({
     setModuleId(recovery?.provision.module_id ?? defaultModuleId ?? "");
     setNodeId(recovery?.meeting.node_id ?? defaultNodeId ?? "");
     setWithTask(recovery ? Boolean(recovery.workflow) : false);
-    setWithDir(recovery?.provision.create_dir ?? true);
+    setWithDir(recovery?.provision.create_dir ?? nasEnabled);
     setAssigneeType(recovery?.provision.assignee_type || defaultAssigneeType || null);
     setAssigneeId(recovery?.provision.assignee_id ?? defaultAssigneeId);
     setSubmitting(false);
@@ -192,7 +194,15 @@ export function CockpitMeetingCreate({
     defaultNodeId,
     defaultAssigneeType,
     defaultAssigneeId,
+    nasEnabled,
   ]);
+
+  // The workspace may resolve after the dialog opened: a non-NAS workspace
+  // never files a folder, even if the form was initialised before the setting
+  // arrived.
+  useEffect(() => {
+    if (open && !nasEnabled) setWithDir(false);
+  }, [open, nasEnabled]);
 
   const selectedScope = useQuery({ ...cockpitContextOptions(wsId, { projectId: projectId || null, moduleId: moduleId || null }), enabled: open });
   const selectedNode = useQuery({ ...cockpitNodeDetailOptions(wsId, nodeId, scope), enabled: Boolean(open && nodeId) });
@@ -209,13 +219,13 @@ export function CockpitMeetingCreate({
       moduleId,
       nodeId,
     }),
-    enabled: open && Boolean(wsId) && Boolean(projectId),
+    enabled: open && Boolean(wsId) && Boolean(projectId) && nasEnabled && withDir,
   });
   // Filing a folder goes through the deployment's directory-preparation
   // runtime, not the mount probe behind the destination preview. Reading the
   // configured roots here keeps the form from promising a folder that the
   // server has no authorized scope to create.
-  const directoryRoots = useQuery({ ...cockpitDirectoryRootsOptions(wsId), enabled: open && withDir && Boolean(projectId), staleTime: 0 });
+  const directoryRoots = useQuery({ ...cockpitDirectoryRootsOptions(wsId), enabled: open && nasEnabled && withDir && Boolean(projectId), staleTime: 0 });
   // An unread configuration is not proof of an unconfigured one: keep the
   // previous preview until the server actually answers, and report its error.
   const directoryUnavailable = directoryRoots.isSuccess && directoryRoots.data.items.length === 0;
@@ -269,19 +279,40 @@ export function CockpitMeetingCreate({
   const canRetry = Boolean(pending && (!pending.meetingId || sameSetupSelections));
   const requestedSetup = withTask && Boolean(projectId && moduleId);
   const invalidNewSetup = requestedSetup && !workflowCreated && (!canFile || !validReviewer || !executor.available);
-  const destinationUnknown = withDir && Boolean(projectId) && (selectedScope.isPending || selectedScope.isError || destination.isPending || destination.isError || !destination.data);
-  const submitDisabled = submitting || (!canRetry && (((!canCreateDir || !canFile) && !savedMeetingId) || (!savedMeetingId && !validAnchor) || invalidNewSetup || destinationUnknown));
+  // Filing a folder needs an authorized path; filing a task or a meeting that
+  // stands alone does not. A workspace without NAS never files a folder, so the
+  // directory gates fall away with it.
+  const needsFiling = withDir || withTask;
+  const destinationUnknown = nasEnabled && withDir && Boolean(projectId) && (selectedScope.isPending || selectedScope.isError || destination.isPending || destination.isError || !destination.data);
+  const submitDisabled = submitting || (!canRetry && ((((!canCreateDir && withDir) || (!canFile && needsFiling)) && !savedMeetingId) || (!savedMeetingId && !validAnchor) || invalidNewSetup || destinationUnknown));
   const submit = async () => {
     if (submitLock.current || submitDisabled) return;
+    // A non-NAS workspace never asks for a folder: the meeting is created where
+    // the team works, without a directory operation or destination probe.
+    const provision: CockpitMeetingProvision = canRetry && pending
+      ? {
+          ...pending.provision,
+          create_dir: nasEnabled ? pending.provision.create_dir : false,
+          base_dir: nasEnabled ? pending.provision.base_dir : undefined,
+        }
+      : {
+          create_task: false,
+          create_dir: nasEnabled ? withDir : false,
+          project_id: projectId || undefined,
+          module_id: moduleId || undefined,
+          node_id: nodeId,
+          base_dir: nasEnabled ? baseDir || pending?.provision.base_dir || undefined : undefined,
+          assignee_type: assigneeType ?? "",
+          assignee_id: assigneeId ?? "",
+          remember: true,
+        };
     const command = prepareCockpitMeetingCreation(draftKey, {
       meeting: pending?.meeting ?? {
         creation_key: createSafeId(), node_id: nodeId || null, meet_date: date,
         start_time: startTime.trim(), end_time: endTime.trim(), kind: kind.trim(), status: status.trim(), track: track.trim(),
         parties: parties.trim(), organizer: organizer.trim(), attendees: attendees.trim(), location: location.trim(), title: subject.trim(),
       },
-      provision: canRetry && pending ? pending.provision : { create_task: false, create_dir: true,
-        project_id: projectId || undefined, module_id: moduleId || undefined, node_id: nodeId, base_dir: baseDir || pending?.provision.base_dir || undefined,
-        assignee_type: assigneeType ?? "", assignee_id: assigneeId ?? "", remember: true },
+      provision,
       workflow: canRetry && pending ? pending.workflow : null,
       autoSaveEntries: pendingAutoSave.map(({ party, name, position }) => ({ party, name, position })),
     });
@@ -519,6 +550,7 @@ export function CockpitMeetingCreate({
             <AppLink href={cockpitSurfacePath(paths.cockpit(), "plan", scope)} target="_blank" rel="noopener noreferrer" className="col-span-2 text-caption text-primary underline">{t(($) => $.meeting_center.open_plan_setup)}</AppLink>
             <p className="col-span-2 text-caption text-muted-foreground">{t(($) => $.meetings.destination_node_hint)}</p>
 
+            {nasEnabled && (
             <div className="col-span-2 flex items-start gap-2">
               <span className="flex min-w-0 flex-col">
                 <span className="text-body">{t(($) => $.meetings.with_dir)}</span>
@@ -548,6 +580,7 @@ export function CockpitMeetingCreate({
                 )}
               </span>
             </div>
+            )}
           </div>
         </fieldset>
 

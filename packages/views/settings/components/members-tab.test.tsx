@@ -65,6 +65,15 @@ vi.mock("@multica/core/billing", async (importOriginal) => ({
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
 vi.mock("@multica/core/paths", () => ({
   useCurrentWorkspace: () => ({ id: "ws-1", name: "Acme", slug: "acme" }),
+  useHasOnboarded: () => true,
+  resolvePostAuthDestination: () => "/",
+}));
+vi.mock("@multica/core/platform", () => ({ setCurrentWorkspace: vi.fn() }));
+vi.mock("@multica/core/workspace/mutations", () => ({
+  useLeaveWorkspace: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useApproveJoinRequest: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useRejectJoinRequest: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useTransferWorkspaceOwnership: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
 vi.mock("@multica/core/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/api")>()),
@@ -159,8 +168,9 @@ describe("MembersTab", () => {
     expect(screen.getByText("Ada Lovelace")).toBeInTheDocument();
     expect(screen.getByText("You")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Actions for Grace Hopper" })).toBeInTheDocument();
-    // Nobody manages their own membership from this list.
-    expect(screen.queryByRole("button", { name: "Actions for Ada Lovelace" })).toBeNull();
+    // Owners and admins manage other members; their own row offers only
+    // self-service actions such as leaving the workspace.
+    expect(screen.getByRole("button", { name: "Actions for Ada Lovelace" })).toBeInTheDocument();
   });
 
   it("filters members by name or email", () => {
@@ -481,6 +491,8 @@ describe("MembersTab", () => {
     expect(screen.getByRole("note")).toHaveTextContent("Ask Grace Hopper");
     expect(screen.queryByRole("button", { name: "Invite member" })).toBeNull();
     expect(screen.queryByRole("tab", { name: /Share links/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Actions for/ })).toBeNull();
+    // A member cannot manage others, but can still leave on their own row.
+    expect(screen.queryByRole("button", { name: "Actions for Grace Hopper" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Actions for Ada Lovelace" })).toBeInTheDocument();
   });
 });

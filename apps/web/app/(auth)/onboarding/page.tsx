@@ -2,8 +2,8 @@
 
 import { preferredWorkspacePath } from "@multica/core/paths";
 
-import { useEffect, useRef } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useEffect, useRef } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuthStore } from "@multica/core/auth";
 import {
   paths,
@@ -28,7 +28,19 @@ import { CliInstallInstructions, OnboardingFlow } from "@multica/views/onboardin
  * shows are hardcoded — nothing environmental to thread through.
  */
 export default function OnboardingPage() {
+  return (
+    <Suspense fallback={null}>
+      <OnboardingPageContent />
+    </Suspense>
+  );
+}
+
+function OnboardingPageContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  // `?create=1` is the explicit "I want to run onboarding now" entry from
+  // discovery; without it a zero-workspace user belongs on discovery.
+  const createRequested = searchParams.get("create") === "1";
   const user = useAuthStore((s) => s.user);
   const isLoading = useAuthStore((s) => s.isLoading);
   const hasOnboarded = useHasOnboarded();
@@ -51,6 +63,13 @@ export default function OnboardingPage() {
     }
     if (!workspacesReady) return;
     if (completingRef.current) return;
+    // Zero-workspace users belong on discovery, which lists invitations and
+    // join requests and offers workspace creation. Onboarding still runs for
+    // them through `/onboarding?create=1` or `/workspaces/new`.
+    if (workspaces.length === 0 && !createRequested) {
+      router.replace(paths.discoverWorkspaces());
+      return;
+    }
     // Bounce out only when onboarding genuinely doesn't apply: the user is
     // already onboarded. We deliberately don't bounce on `workspaces.length`
     // here — the flow creates a workspace mid-onboarding, and a
@@ -61,9 +80,10 @@ export default function OnboardingPage() {
     if (hasOnboarded) {
       router.replace(resolvePostAuthDestination(workspaces, hasOnboarded));
     }
-  }, [isLoading, user, hasOnboarded, workspacesReady, workspaces, router]);
+  }, [isLoading, user, hasOnboarded, workspacesReady, workspaces, router, createRequested]);
 
   if (isLoading || !user || hasOnboarded) return null;
+  if (workspacesReady && workspaces.length === 0 && !createRequested) return null;
 
   // Layout: page owns its own scroll (root layout sets `body {
   // overflow: hidden }` for the app-shell convention). OnboardingFlow
