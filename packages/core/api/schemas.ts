@@ -145,6 +145,12 @@ import type {
   CockpitImportResult,
   CockpitPendingChange,
   CockpitIngestOutcome,
+  DiscoverableWorkspace,
+  DiscoverWorkspacesResponse,
+  WorkspaceJoinRequest,
+  MyWorkspaceJoinRequest,
+  WorkspaceJoinRequestListResponse,
+  TransferWorkspaceOwnershipResponse,
 } from "../types";
 import type { CreateFeedbackResponse } from "../feedback/types";
 
@@ -6099,6 +6105,155 @@ export const EMPTY_JOIN_SHARE_LINK_RESPONSE: {
   workspace_slug: "",
 };
 
+// Workspace discovery directory. Unknown membership statuses stay strings so a
+// future state still renders; every other field degrades to a safe default.
+
+export const DiscoverableWorkspaceSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    slug: z.string(),
+    description: z.string().nullish().catch(null).transform((v) => v ?? null),
+    avatar_url: z.string().nullish().catch(null).transform((v) => v ?? null),
+    member_count: z.number().int().nonnegative().catch(0),
+    admin_names: z.array(z.string()).catch([]),
+    membership_status: z.string().catch("none"),
+    pending_request_id: z.string().min(1).nullish().catch(null).transform((v) => v ?? null),
+    has_pending_invitation: z.boolean().catch(false),
+  })
+  .loose();
+
+export const EMPTY_DISCOVERABLE_WORKSPACE: DiscoverableWorkspace = {
+  id: "",
+  name: "",
+  slug: "",
+  description: null,
+  avatar_url: null,
+  member_count: 0,
+  admin_names: [],
+  membership_status: "none",
+  pending_request_id: null,
+  has_pending_invitation: false,
+};
+
+export const DiscoverWorkspacesResponseSchema = z
+  .object({
+    items: z.array(DiscoverableWorkspaceSchema).default([]),
+    total: z.number().int().nonnegative().catch(0),
+  })
+  .loose();
+
+export const EMPTY_DISCOVER_WORKSPACES_RESPONSE: DiscoverWorkspacesResponse = {
+  items: [],
+  total: 0,
+};
+
+export const WorkspaceJoinRequestSchema = z
+  .object({
+    id: z.string(),
+    workspace_id: z.string(),
+    user_id: z.string(),
+    // Unknown statuses stay strings so the admin card can still show the row.
+    status: z.string().catch("pending"),
+    message: z.string().catch(""),
+    reviewed_by: z.string().nullish().catch(null).transform((v) => v ?? null),
+    reviewed_at: z.string().nullish().catch(null).transform((v) => v ?? null),
+    review_note: z.string().catch(""),
+    created_at: z.string().catch(""),
+    updated_at: z.string().catch(""),
+    user_name: z.string().optional().default(""),
+    user_email: z.string().optional().default(""),
+    user_avatar_url: z.string().nullish().catch(null).transform((v) => v ?? null),
+    reviewer_name: z.string().nullish().catch(null).transform((v) => v ?? null),
+  })
+  .loose();
+
+export const EMPTY_WORKSPACE_JOIN_REQUEST: WorkspaceJoinRequest = {
+  id: "",
+  workspace_id: "",
+  user_id: "",
+  status: "pending",
+  message: "",
+  reviewed_by: null,
+  reviewed_at: null,
+  review_note: "",
+  created_at: "",
+  updated_at: "",
+  user_name: "",
+  user_email: "",
+  user_avatar_url: null,
+  reviewer_name: null,
+};
+
+export const MyWorkspaceJoinRequestSchema = z
+  .object({
+    id: z.string(),
+    workspace_id: z.string(),
+    workspace_name: z.string().catch(""),
+    workspace_slug: z.string().catch(""),
+    workspace_avatar_url: z.string().nullish().catch(null).transform((v) => v ?? null),
+    workspace_description: z.string().nullish().catch(null).transform((v) => v ?? null),
+    admin_names: z.array(z.string()).catch([]),
+    status: z.string().catch("pending"),
+    message: z.string().catch(""),
+    review_note: z.string().catch(""),
+    created_at: z.string().catch(""),
+    reviewed_at: z.string().nullish().catch(null).transform((v) => v ?? null),
+    updated_at: z.string().catch(""),
+  })
+  .loose();
+
+export const MyWorkspaceJoinRequestListSchema = z.array(
+  MyWorkspaceJoinRequestSchema,
+);
+
+export const EMPTY_MY_WORKSPACE_JOIN_REQUEST_LIST: MyWorkspaceJoinRequest[] = [];
+
+/** `GET /api/join-requests` wraps the applicant's list as `{ items }`. */
+export const MyWorkspaceJoinRequestsResponseSchema = z
+  .object({
+    items: z.array(MyWorkspaceJoinRequestSchema).default([]),
+  })
+  .loose();
+
+export const EMPTY_MY_WORKSPACE_JOIN_REQUESTS_RESPONSE = {
+  items: EMPTY_MY_WORKSPACE_JOIN_REQUEST_LIST,
+};
+
+export const WorkspaceJoinRequestListResponseSchema = z
+  .object({
+    items: z.array(WorkspaceJoinRequestSchema).default([]),
+    total: z.number().int().nonnegative().catch(0),
+    pending_count: z.number().int().nonnegative().catch(0),
+  })
+  .loose();
+
+export const EMPTY_WORKSPACE_JOIN_REQUEST_LIST_RESPONSE: WorkspaceJoinRequestListResponse =
+  { items: [], total: 0, pending_count: 0 };
+
+// Approve returns `{ request, member }`, reject returns `{ request }`; the
+// caller only needs the decided request, so the envelope tolerates extras.
+export const WorkspaceJoinRequestEnvelopeSchema = z
+  .object({ request: WorkspaceJoinRequestSchema })
+  .loose();
+
+export const EMPTY_WORKSPACE_JOIN_REQUEST_ENVELOPE: {
+  request: WorkspaceJoinRequest;
+} = { request: EMPTY_WORKSPACE_JOIN_REQUEST };
+
+export const TransferWorkspaceOwnershipResponseSchema = z
+  .object({
+    target: MemberWithUserSchema,
+    actor: MemberWithUserSchema,
+  })
+  .loose();
+
+export const EMPTY_TRANSFER_WORKSPACE_OWNERSHIP_RESPONSE: TransferWorkspaceOwnershipResponse =
+  {
+    target: EMPTY_JOIN_SHARE_LINK_RESPONSE.member,
+    actor: EMPTY_JOIN_SHARE_LINK_RESPONSE.member,
+  };
+
 export const WakeupConditionSchema = z.union([
   z.object({ type: z.literal("issue_field"), field: z.literal("status"), value: z.string() }),
   z.object({ type: z.literal("issue_field"), field: z.literal("assignee"), assignee_type: z.enum(["member", "agent", "squad"]), assignee_id: z.string() }),
@@ -6498,14 +6653,17 @@ export const EMPTY_TEAM_APP_IMPACT: TeamAppImpact = {
   pending_requests: 0,
 };
 
-// Only `pinned_at` is new here; every other field keeps its pre-schema
-// leniency so one odd workspace can never empty the whole switcher.
+// Only `pinned_at` and `discoverable` are new here; every other field keeps
+// its pre-schema leniency so one odd workspace can never empty the whole
+// switcher.
 export const WorkspaceListItemSchema = z.object({
   id: z.string(),
   name: z.string(),
   slug: z.string(),
   created_at: z.string(),
   pinned_at: z.iso.datetime({ offset: true }).nullable().optional().catch(null).default(null),
+  // Older servers omit it; a workspace is discoverable unless it says so.
+  discoverable: z.boolean().catch(true).default(true),
 }).loose();
 
 export const WorkspacePinnedSchema = z.object({

@@ -1,6 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { forgetLocalSearchIndex } from "../search-index/instance";
-import type { Workspace } from "../types";
+import type {
+  TransferWorkspaceOwnershipRequest,
+  Workspace,
+} from "../types";
 import { api } from "../api";
 import { defaultStorage } from "../platform/storage";
 import { clearWorkspaceStorage } from "../platform/storage-cleanup";
@@ -10,6 +13,10 @@ import {
   markWorkspaceDeletePending,
   unmarkWorkspaceDeletePending,
 } from "./pending-delete";
+import {
+  markWorkspaceLeavePending,
+  unmarkWorkspaceLeavePending,
+} from "./pending-leave";
 
 export function useCreateWorkspace() {
   const qc = useQueryClient();
@@ -46,11 +53,33 @@ export function useLeaveWorkspace() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (workspaceId: string) => api.leaveWorkspace(workspaceId),
-    onSuccess: (_data, workspaceId) => {
+    // Mark the leave as self-initiated so the realtime `member:removed`
+    // handler no-ops instead of racing this flow's navigation with its own
+    // full-page relocate. See pending-leave.ts for lifetime rules.
+    onMutate: (workspaceId) => {
+      markWorkspaceLeavePending(workspaceId);
+      // Capture the slug for onSuccess's storage cleanup — cheap here, and
+      // the row is guaranteed to still be in the list pre-mutation.
+      const slug = qc
+        .getQueryData<Workspace[]>(workspaceKeys.list())
+        ?.find((w) => w.id === workspaceId)?.slug;
+      return { slug };
+    },
+    // Success is the only path that clears the left workspace's persisted
+    // `${key}:${slug}` namespace. The realtime handler skips self-initiated
+    // leaves, so cleanup and search-index removal happen here.
+    onSuccess: (_data, workspaceId, ctx) => {
+      if (ctx?.slug) clearWorkspaceStorage(defaultStorage, ctx.slug);
       void forgetLocalSearchIndex(workspaceId);
+    },
+    // The membership still exists after a failed LEAVE, so a later external
+    // removal from the same workspace must be handled by the realtime handler.
+    onError: (_err, workspaceId) => {
+      unmarkWorkspaceLeavePending(workspaceId);
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: workspaceKeys.list() });
+      qc.invalidateQueries({ queryKey: workspaceKeys.discoverAll() });
     },
   });
 }
@@ -94,11 +123,99 @@ export function useDeleteWorkspace() {
   });
 }
 
+export function useCreateJoinRequest() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      workspaceId,
+      message,
+    }: {
+      workspaceId: string;
+      message?: string;
+    }) => api.createJoinRequest(workspaceId, { message }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: workspaceKeys.myJoinRequests() });
+      qc.invalidateQueries({ queryKey: workspaceKeys.discoverAll() });
+    },
+  });
+}
+
+export function useCancelJoinRequest() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (requestId: string) => api.cancelJoinRequest(requestId),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: workspaceKeys.myJoinRequests() });
+      qc.invalidateQueries({ queryKey: workspaceKeys.discoverAll() });
+    },
+  });
+}
+
+/** Approve a pending request; the workspace's member list changes too. */
+export function useApproveJoinRequest(wsId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      requestId,
+      role,
+      review_note,
+    }: {
+      requestId: string;
+      role?: "member" | "admin";
+      review_note?: string;
+    }) =>
+      api.approveJoinRequest(wsId, requestId, {
+        role,
+        review_note,
+      }),
+    onSettled: (_data, _err, variables) => {
+      qc.invalidateQueries({ queryKey: workspaceKeys.joinRequestsAll(wsId) });
+      qc.invalidateQueries({
+        queryKey: workspaceKeys.joinRequest(wsId, variables.requestId),
+      });
+      qc.invalidateQueries({ queryKey: workspaceKeys.members(wsId) });
+      qc.invalidateQueries({ queryKey: workspaceKeys.discoverAll() });
+    },
+  });
+}
+
+export function useRejectJoinRequest(wsId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      requestId,
+      review_note,
+    }: {
+      requestId: string;
+      review_note?: string;
+    }) =>
+      api.rejectJoinRequest(wsId, requestId, { review_note }),
+    onSettled: (_data, _err, variables) => {
+      qc.invalidateQueries({ queryKey: workspaceKeys.joinRequestsAll(wsId) });
+      qc.invalidateQueries({
+        queryKey: workspaceKeys.joinRequest(wsId, variables.requestId),
+      });
+    },
+  });
+}
+
+/** Promotes another member to owner and demotes the caller in one request. */
+export function useTransferWorkspaceOwnership(wsId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: TransferWorkspaceOwnershipRequest) =>
+      api.transferWorkspaceOwnership(wsId, data),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: workspaceKeys.members(wsId) });
+      qc.invalidateQueries({ queryKey: workspaceKeys.list() });
+    },
+  });
+}
+
 /**
  * Adds a server to the workspace library. It is assigned to no agent: an
  * agent owner gives it to their agent separately.
- */
-export function useCreateWorkspaceMcpServer(wsId: string) {
+ */export function useCreateWorkspaceMcpServer(wsId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ name, config }: { name: string; config: Record<string, unknown> }) =>

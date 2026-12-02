@@ -20,7 +20,18 @@ function makeWs(slug: string): Workspace {
 }
 
 describe("resolvePostAuthDestination", () => {
-  it("!onboarded → /onboarding (even with a workspace)", () => {
+  it("no workspace → /workspaces/discover, onboarded or not", () => {
+    // Zero-workspace users must land where invitations and join requests are
+    // visible, not on a create-or-logout dead end.
+    expect(resolvePostAuthDestination([], false)).toBe(
+      paths.discoverWorkspaces(),
+    );
+    expect(resolvePostAuthDestination([], true)).toBe(
+      paths.discoverWorkspaces(),
+    );
+  });
+
+  it("workspace + !onboarded → /onboarding", () => {
     // V3 invariant: onboarded_at is the single source of truth for
     // workspace access. A user holding workspaces but flagged !onboarded
     // (rare mid-flow state: closed app between Step 2 and Step 3) gets
@@ -28,7 +39,6 @@ describe("resolvePostAuthDestination", () => {
     // would redirect them anyway.
     const ws = [makeWs("acme")];
     expect(resolvePostAuthDestination(ws, false)).toBe(paths.onboarding());
-    expect(resolvePostAuthDestination([], false)).toBe(paths.onboarding());
   });
 
   it("onboarded + workspace[0] → /<first.slug>/cockpit", () => {
@@ -36,12 +46,5 @@ describe("resolvePostAuthDestination", () => {
     expect(resolvePostAuthDestination(ws, true)).toBe(
       paths.workspace("acme").cockpit(),
     );
-  });
-
-  it("onboarded + no workspace → /workspaces/new", () => {
-    // Already-onboarded user without any workspace — usually a returning
-    // user whose last workspace got deleted or who left it. They skip
-    // re-onboarding and go straight to workspace creation.
-    expect(resolvePostAuthDestination([], true)).toBe(paths.newWorkspace());
   });
 });

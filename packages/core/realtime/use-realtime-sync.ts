@@ -89,6 +89,7 @@ import {
 import { workspaceKeys, workspaceListOptions } from "../workspace/queries";
 import { memberLimitKeys } from "../billing/member-limit";
 import { isWorkspaceDeletePending } from "../workspace/pending-delete";
+import { isWorkspaceLeavePending } from "../workspace/pending-leave";
 import {
   showSystemNotification,
   systemNotificationSuppressedByFocus,
@@ -166,6 +167,8 @@ import type {
   ChatSession,
   ChatSessionCreatedPayload,
   InvitationCreatedPayload,
+  JoinRequestCreatedPayload,
+  JoinRequestUpdatedPayload,
 } from "../types";
 
 const chatWsLogger = createLogger("chat.ws");
@@ -1795,17 +1798,23 @@ export function useRealtimeSync(
     const unsubMemberRemoved = ws.on("member:removed", (p) => {
       const { user_id, workspace_id } = p as MemberRemovedPayload;
       const myUserId = authStore.getState().user?.id;
-      if (user_id === myUserId) {
-        const lostWsId = workspace_id || getCurrentWsId();
-        if (lostWsId) void forgetLocalSearchIndex(lostWsId);
-        const slug = getCurrentSlug();
-        const wsId = getCurrentWsId();
-        if (slug && wsId) {
-          clearWorkspaceStorage(defaultStorage, slug);
-          logger.warn("removed from workspace, switching");
-          onToast?.("You were removed from this workspace", "info");
-          relocateAfterWorkspaceLoss(wsId);
-        }
+      if (user_id !== myUserId) return;
+      const lostWsId = workspace_id || getCurrentWsId();
+      if (!lostWsId) return;
+      // Self-initiated leave: useLeaveWorkspace owns storage cleanup,
+      // search-index removal and navigation after the LEAVE resolves.
+      // Reacting here too would race that flow with a full-page relocate.
+      if (isWorkspaceLeavePending(lostWsId)) return;
+      void forgetLocalSearchIndex(lostWsId);
+      const currentWsId = getCurrentWsId();
+      const slug = getCurrentSlug();
+      // Removal from a workspace other than the active one only drops that
+      // workspace's local state; the current page stays mounted.
+      if (currentWsId && lostWsId === currentWsId && slug) {
+        clearWorkspaceStorage(defaultStorage, slug);
+        logger.warn("removed from workspace, switching");
+        onToast?.("You were removed from this workspace", "info");
+        relocateAfterWorkspaceLoss(lostWsId);
       }
     });
 
@@ -1815,10 +1824,52 @@ export function useRealtimeSync(
       if (member.user_id === myUserId) {
         qc.invalidateQueries({ queryKey: workspaceKeys.list() });
         qc.invalidateQueries({ queryKey: workspaceKeys.myInvitations() });
+        // Joining also concludes a pending request / removes the workspace
+        // from the "request to join" state in discovery.
+        qc.invalidateQueries({ queryKey: workspaceKeys.discoverAll() });
+        qc.invalidateQueries({ queryKey: workspaceKeys.myJoinRequests() });
         onToast?.(
           `You joined ${workspace_name ?? "a workspace"}`,
           "info",
         );
+      }
+    });
+
+    // join_request:created reaches the workspace room (admins refresh their
+    // pending list) and the applicant (their request state leaves "none").
+    const unsubJoinRequestCreated = ws.on("join_request:created", (p) => {
+      const { workspace_id } = p as JoinRequestCreatedPayload;
+      const wsId = workspace_id || getCurrentWsId();
+      if (wsId) {
+        qc.invalidateQueries({ queryKey: workspaceKeys.joinRequestsAll(wsId) });
+      }
+      qc.invalidateQueries({ queryKey: workspaceKeys.myJoinRequests() });
+      qc.invalidateQueries({ queryKey: workspaceKeys.discoverAll() });
+    });
+
+    // join_request:updated fires on approve / reject / cancel. The applicant's
+    // request list always moves; an approval additionally grants membership,
+    // so refresh the workspace list and the auth profile that carries
+    // `onboarded_at`.
+    const unsubJoinRequestUpdated = ws.on("join_request:updated", (p) => {
+      const { request, user_id, workspace_id } = p as JoinRequestUpdatedPayload;
+      const wsId = workspace_id || request?.workspace_id || getCurrentWsId();
+      if (wsId) {
+        qc.invalidateQueries({ queryKey: workspaceKeys.joinRequestsAll(wsId) });
+        if (request?.id) {
+          qc.invalidateQueries({
+            queryKey: workspaceKeys.joinRequest(wsId, request.id),
+          });
+        }
+      }
+      qc.invalidateQueries({ queryKey: workspaceKeys.myJoinRequests() });
+      qc.invalidateQueries({ queryKey: workspaceKeys.discoverAll() });
+      if (
+        request?.status === "approved" &&
+        user_id === authStore.getState().user?.id
+      ) {
+        qc.invalidateQueries({ queryKey: workspaceKeys.list() });
+        void authStore.getState().refreshMe();
       }
     });
 
@@ -2340,6 +2391,8 @@ export function useRealtimeSync(
       unsubInvitationAccepted();
       unsubInvitationDeclined();
       unsubInvitationRevoked();
+      unsubJoinRequestCreated();
+      unsubJoinRequestUpdated();
       unsubTaskMessage();
       unsubChatMessage();
       unsubChatDone();

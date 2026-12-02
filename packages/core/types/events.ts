@@ -4,7 +4,7 @@ import type { Agent } from "./agent";
 import type { InboxItem } from "./inbox";
 import type { Comment, Reaction } from "./comment";
 import type { TimelineEntry } from "./activity";
-import type { Workspace, MemberWithUser, Invitation } from "./workspace";
+import type { Workspace, MemberWithUser, Invitation, WorkspaceJoinRequest } from "./workspace";
 import type { Project } from "./project";
 import type { Module } from "./module";
 import type { Label } from "./label";
@@ -110,6 +110,8 @@ export type WSEventType =
   | "invitation:accepted"
   | "invitation:declined"
   | "invitation:revoked"
+  | "join_request:created"
+  | "join_request:updated"
   | "github_installation:created"
   | "github_installation:deleted"
   | "pull_request:linked"
@@ -706,6 +708,24 @@ export interface InvitationRevokedPayload {
   invitee_email: string;
 }
 
+/**
+ * Sent to the workspace room and the applicant when a join request is filed.
+ * The applicant's own connections need `user_id` to refresh their request list;
+ * admins use the workspace-scoped payload to refresh pending approvals.
+ */
+export interface JoinRequestCreatedPayload {
+  request: WorkspaceJoinRequest;
+  user_id: string;
+  workspace_id: string;
+}
+
+/** Every decision (approved / rejected / cancelled) publishes this event. */
+export interface JoinRequestUpdatedPayload {
+  request: WorkspaceJoinRequest;
+  user_id: string;
+  workspace_id: string;
+}
+
 export interface ChatSessionCreatedPayload {
   workspace_id: string;
   chat_session_id: string;
@@ -814,6 +834,8 @@ export interface WSEventPayloadMap {
   "invitation:accepted": InvitationAcceptedPayload;
   "invitation:declined": InvitationDeclinedPayload;
   "invitation:revoked": InvitationRevokedPayload;
+  "join_request:created": JoinRequestCreatedPayload;
+  "join_request:updated": JoinRequestUpdatedPayload;
   // No formal payload interfaces yet — server emits domain objects clients
   // currently consume as opaque triggers (refetch on receipt).
   "daemon:heartbeat": unknown;

@@ -5,6 +5,19 @@ import type { Agent, Squad, Workspace } from "../types";
 export const workspaceKeys = {
   all: (wsId: string) => ["workspaces", wsId] as const,
   list: () => ["workspaces", "list"] as const,
+  /**
+   * One cached discovery search. Invalidate `discoverAll()` to cover every
+   * query string at once; a bare `discover()` would only match the empty one.
+   */
+  discover: (q = "") => ["workspaces", "discover", q] as const,
+  discoverAll: () => ["workspaces", "discover"] as const,
+  myJoinRequests: () => ["workspaces", "join-requests", "mine"] as const,
+  joinRequests: (wsId: string, status = "pending") =>
+    ["workspaces", wsId, "join-requests", status] as const,
+  /** Every status bucket for one workspace, for broad invalidation. */
+  joinRequestsAll: (wsId: string) => ["workspaces", wsId, "join-requests"] as const,
+  joinRequest: (wsId: string, requestId: string) =>
+    ["workspaces", wsId, "join-requests", "detail", requestId] as const,
   members: (wsId: string) => ["workspaces", wsId, "members"] as const,
   invitations: (wsId: string) => ["workspaces", wsId, "invitations"] as const,
   shareLinks: (wsId: string) => ["workspaces", wsId, "share-links"] as const,
@@ -248,6 +261,64 @@ export function myInvitationListOptions() {
     // Recover missed realtime events without refetching on every tab switch.
     staleTime: 30 * 1000,
     refetchOnWindowFocus: true,
+  });
+}
+
+/**
+ * The workspace directory, filtered by an optional search string. Bounded
+ * server-side; the caller supplies `limit`/`offset` for paging.
+ */
+export function discoverWorkspacesOptions(
+  params: { q?: string; limit?: number; offset?: number } = {},
+) {
+  return queryOptions({
+    queryKey: workspaceKeys.discover(params.q),
+    queryFn: () => api.discoverWorkspaces(params),
+    // Realtime invalidates on every join request; this only recovers a missed
+    // event or an approval that happened while offline.
+    staleTime: 30 * 1000,
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** The caller's own join requests across all workspaces. */
+export function myJoinRequestsOptions() {
+  return queryOptions({
+    queryKey: workspaceKeys.myJoinRequests(),
+    queryFn: () => api.listMyJoinRequests(),
+    staleTime: 30 * 1000,
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** Admin view of one workspace's join requests. */
+export function workspaceJoinRequestsOptions(
+  wsId: string,
+  params: { status?: "pending" | "all"; limit?: number; offset?: number } = {},
+) {
+  return queryOptions({
+    queryKey: workspaceKeys.joinRequests(wsId, params.status),
+    // The key defaults to "pending", so the request must too; pass
+    // status: "all" explicitly to include handled requests.
+    queryFn: () =>
+      api.listWorkspaceJoinRequests(wsId, {
+        ...params,
+        status: params.status ?? "pending",
+      }),
+    enabled: wsId !== "",
+  });
+}
+
+/** One join request, used by the Inbox approval card to poll live status. */
+export function workspaceJoinRequestOptions(
+  wsId: string,
+  requestId: string,
+) {
+  return queryOptions({
+    queryKey: workspaceKeys.joinRequest(wsId, requestId),
+    queryFn: () => api.getWorkspaceJoinRequest(wsId, requestId),
+    enabled: wsId !== "" && requestId !== "",
+    retry: false,
   });
 }
 

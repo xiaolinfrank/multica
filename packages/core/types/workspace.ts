@@ -19,9 +19,36 @@ export interface Workspace {
   repos: WorkspaceRepo[];
   issue_prefix: string;
   avatar_url: string | null;
+  /**
+   * Whether the workspace is listed in the workspace directory. Defaults to
+   * true; absent only on responses from servers that predate discoverability,
+   * which must be treated as discoverable.
+   */
+  discoverable?: boolean;
   created_at: string;
   updated_at: string;
   pinned_at?: string | null;
+}
+
+export interface CreateWorkspaceRequest {
+  name: string;
+  slug: string;
+  description?: string;
+  context?: string;
+  issue_prefix?: string;
+  /** Omit to accept the server default (true). */
+  discoverable?: boolean;
+}
+
+export interface UpdateWorkspaceRequest {
+  name?: string;
+  description?: string;
+  context?: string;
+  settings?: Record<string, unknown>;
+  repos?: WorkspaceRepo[];
+  issue_prefix?: string;
+  avatar_url?: string;
+  discoverable?: boolean;
 }
 
 /**
@@ -166,4 +193,84 @@ export interface ShareLinkInfo {
   workspace_slug: string;
   creator_name?: string;
   role: MemberRole;
+}
+
+/** One workspace in the discoverable directory (`GET /api/workspaces/discover`). */
+export interface DiscoverableWorkspace {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  avatar_url: string | null;
+  member_count: number;
+  /** Display names of up to five owners/admins. */
+  admin_names: string[];
+  membership_status: "member" | "pending" | "none";
+  /** The caller's pending request, when `membership_status` is "pending". */
+  pending_request_id?: string | null;
+  /** The caller already has an unexpired email invitation for this workspace. */
+  has_pending_invitation: boolean;
+}
+
+export interface DiscoverWorkspacesResponse {
+  items: DiscoverableWorkspace[];
+  total: number;
+}
+
+export type WorkspaceJoinRequestStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "cancelled";
+
+/** A join request as seen by the workspace's admins. */
+export interface WorkspaceJoinRequest {
+  id: string;
+  workspace_id: string;
+  user_id: string;
+  status: WorkspaceJoinRequestStatus;
+  message: string;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string;
+  created_at: string;
+  updated_at: string;
+  user_name?: string;
+  user_email?: string;
+  user_avatar_url?: string | null;
+  reviewer_name?: string | null;
+}
+
+/** A join request as seen by the applicant, with its workspace. */
+export interface MyWorkspaceJoinRequest {
+  id: string;
+  workspace_id: string;
+  workspace_name: string;
+  workspace_slug: string;
+  workspace_avatar_url: string | null;
+  workspace_description: string | null;
+  admin_names: string[];
+  status: WorkspaceJoinRequestStatus;
+  message: string;
+  review_note: string;
+  created_at: string;
+  reviewed_at: string | null;
+  updated_at: string;
+}
+
+export interface WorkspaceJoinRequestListResponse {
+  items: WorkspaceJoinRequest[];
+  total: number;
+  pending_count: number;
+}
+
+export interface TransferWorkspaceOwnershipRequest {
+  target_member_id: string;
+  /** Role the current owner takes after the transfer. Defaults to "admin". */
+  demote_self_to?: "admin" | "member";
+}
+
+export interface TransferWorkspaceOwnershipResponse {
+  target: MemberWithUser;
+  actor: MemberWithUser;
 }

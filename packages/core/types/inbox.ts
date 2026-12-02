@@ -56,7 +56,11 @@ export type InboxItemType =
   // Team todos: someone handed the recipient a todo, or completed one the
   // recipient created. `details.todo_id` addresses the todo.
   | "todo_assigned"
-  | "todo_completed";
+  | "todo_completed"
+  // Workspace discovery: someone applied to join a workspace the recipient
+  // manages, or the recipient's own request was approved.
+  | "workspace_join_requested"
+  | "workspace_join_approved";
 
 /**
  * One workspace's unread inbox count in the cross-workspace summary
@@ -107,6 +111,12 @@ export interface InboxItem {
   read: boolean;
   archived: boolean;
   created_at: string;
+  /**
+   * Type-specific metadata. Join-request notifications carry `request_id`,
+   * `workspace_id`, `workspace_name`, `workspace_slug`, `applicant_id`,
+   * `applicant_name`, `applicant_email`, `message`, and (on approval)
+   * `approved_by`.
+   */
   details: Record<string, string> | null;
   /**
    * When the issue came back from a snooze. A listed row only carries a time

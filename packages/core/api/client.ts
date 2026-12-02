@@ -235,8 +235,15 @@ import type {
   Reaction,
   IssueReaction,
   Workspace,
-  WorkspaceRepo,
   WorkspaceMcpServer,
+  CreateWorkspaceRequest,
+  UpdateWorkspaceRequest,
+  DiscoverWorkspacesResponse,
+  WorkspaceJoinRequest,
+  MyWorkspaceJoinRequest,
+  WorkspaceJoinRequestListResponse,
+  TransferWorkspaceOwnershipRequest,
+  TransferWorkspaceOwnershipResponse,
   MemberWithUser,
   User,
   Skill,
@@ -836,6 +843,16 @@ import {
   MemberWithUserListSchema,
   WorkspaceListItemSchema,
   WorkspacePinnedSchema,
+  DiscoverWorkspacesResponseSchema,
+  EMPTY_DISCOVER_WORKSPACES_RESPONSE,
+  WorkspaceJoinRequestSchema,
+  EMPTY_WORKSPACE_JOIN_REQUEST,
+  MyWorkspaceJoinRequestsResponseSchema,
+  EMPTY_MY_WORKSPACE_JOIN_REQUESTS_RESPONSE,
+  WorkspaceJoinRequestListResponseSchema,
+  EMPTY_WORKSPACE_JOIN_REQUEST_LIST_RESPONSE,
+  WorkspaceJoinRequestEnvelopeSchema,
+  TransferWorkspaceOwnershipResponseSchema,
   type IssueView,
   type IssueViewPreference,
   type CreateIssueViewRequest,
@@ -6194,14 +6211,14 @@ export class ApiClient {
     return parseWithFallback(raw, WorkspacePinnedSchema, { pinned_at: null }, { endpoint: "PUT /api/workspaces/{id}/pin" });
   }
 
-  async createWorkspace(data: { name: string; slug: string; description?: string; context?: string; issue_prefix?: string }): Promise<Workspace> {
+  async createWorkspace(data: CreateWorkspaceRequest): Promise<Workspace> {
     return this.fetch("/api/workspaces", {
       method: "POST",
       body: JSON.stringify(data),
     });
   }
 
-  async updateWorkspace(id: string, data: { name?: string; description?: string; context?: string; settings?: Record<string, unknown>; repos?: WorkspaceRepo[]; issue_prefix?: string; avatar_url?: string }): Promise<Workspace> {
+  async updateWorkspace(id: string, data: UpdateWorkspaceRequest): Promise<Workspace> {
     return this.fetch(`/api/workspaces/${id}`, {
       method: "PATCH",
       body: JSON.stringify(data),
@@ -6590,6 +6607,148 @@ export class ApiClient {
     await this.fetch(`/api/workspaces/${workspaceId}/leave`, {
       method: "POST",
     });
+  }
+
+  // Workspace discovery & join requests
+  async discoverWorkspaces(
+    params: { q?: string; limit?: number; offset?: number } = {},
+  ): Promise<DiscoverWorkspacesResponse> {
+    const search = new URLSearchParams();
+    if (params.q) search.set("q", params.q);
+    if (typeof params.limit === "number") search.set("limit", String(params.limit));
+    if (typeof params.offset === "number") search.set("offset", String(params.offset));
+    const query = search.toString();
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/discover${query ? `?${query}` : ""}`,
+    );
+    return parseWithFallback(
+      raw,
+      DiscoverWorkspacesResponseSchema,
+      EMPTY_DISCOVER_WORKSPACES_RESPONSE,
+      { endpoint: "GET /api/workspaces/discover" },
+    );
+  }
+
+  async listMyJoinRequests(): Promise<MyWorkspaceJoinRequest[]> {
+    const raw = await this.fetch<unknown>("/api/join-requests");
+    const parsed = parseWithFallback(
+      raw,
+      MyWorkspaceJoinRequestsResponseSchema,
+      EMPTY_MY_WORKSPACE_JOIN_REQUESTS_RESPONSE,
+      { endpoint: "GET /api/join-requests" },
+    );
+    return parsed.items;
+  }
+
+  async createJoinRequest(
+    workspaceId: string,
+    data: { message?: string } = {},
+  ): Promise<WorkspaceJoinRequest> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/join-requests`,
+      { method: "POST", body: JSON.stringify(data) },
+    );
+    return parseWithFallback(
+      raw,
+      WorkspaceJoinRequestSchema,
+      EMPTY_WORKSPACE_JOIN_REQUEST,
+      { endpoint: "POST /api/workspaces/{id}/join-requests" },
+    );
+  }
+
+  async cancelJoinRequest(requestId: string): Promise<void> {
+    await this.fetch(`/api/join-requests/${requestId}`, { method: "DELETE" });
+  }
+
+  async listWorkspaceJoinRequests(
+    workspaceId: string,
+    params: { status?: "pending" | "all"; limit?: number; offset?: number } = {},
+  ): Promise<WorkspaceJoinRequestListResponse> {
+    const search = new URLSearchParams();
+    if (params.status) search.set("status", params.status);
+    if (typeof params.limit === "number") search.set("limit", String(params.limit));
+    if (typeof params.offset === "number") search.set("offset", String(params.offset));
+    const query = search.toString();
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/join-requests${query ? `?${query}` : ""}`,
+    );
+    return parseWithFallback(
+      raw,
+      WorkspaceJoinRequestListResponseSchema,
+      EMPTY_WORKSPACE_JOIN_REQUEST_LIST_RESPONSE,
+      { endpoint: "GET /api/workspaces/{id}/join-requests" },
+    );
+  }
+
+  async getWorkspaceJoinRequest(
+    workspaceId: string,
+    requestId: string,
+  ): Promise<WorkspaceJoinRequest> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/join-requests/${requestId}`,
+    );
+    const parsed = parseWithFallback<WorkspaceJoinRequest | null>(
+      raw,
+      WorkspaceJoinRequestSchema,
+      null,
+      { endpoint: "GET /api/workspaces/{id}/join-requests/{requestId}" },
+    );
+    if (!parsed) throw new Error("Invalid workspace join request response");
+    return parsed;
+  }
+
+  async approveJoinRequest(
+    workspaceId: string,
+    requestId: string,
+    data: { role?: "member" | "admin"; review_note?: string } = {},
+  ): Promise<WorkspaceJoinRequest> {
+    return this.decideJoinRequest(workspaceId, requestId, "approve", data);
+  }
+
+  async rejectJoinRequest(
+    workspaceId: string,
+    requestId: string,
+    data: { review_note?: string } = {},
+  ): Promise<WorkspaceJoinRequest> {
+    return this.decideJoinRequest(workspaceId, requestId, "reject", data);
+  }
+
+  private async decideJoinRequest(
+    workspaceId: string,
+    requestId: string,
+    action: "approve" | "reject",
+    data: { role?: "member" | "admin"; review_note?: string },
+  ): Promise<WorkspaceJoinRequest> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/join-requests/${requestId}/${action}`,
+      { method: "POST", body: JSON.stringify(data) },
+    );
+    const parsed = parseWithFallback<{ request: WorkspaceJoinRequest } | null>(
+      raw,
+      WorkspaceJoinRequestEnvelopeSchema,
+      null,
+      { endpoint: `POST /api/workspaces/{id}/join-requests/{requestId}/${action}` },
+    );
+    if (!parsed) throw new Error("Invalid workspace join request response");
+    return parsed.request;
+  }
+
+  async transferWorkspaceOwnership(
+    workspaceId: string,
+    data: TransferWorkspaceOwnershipRequest,
+  ): Promise<TransferWorkspaceOwnershipResponse> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/transfer-ownership`,
+      { method: "POST", body: JSON.stringify(data) },
+    );
+    const parsed = parseWithFallback<TransferWorkspaceOwnershipResponse | null>(
+      raw,
+      TransferWorkspaceOwnershipResponseSchema,
+      null,
+      { endpoint: "POST /api/workspaces/{id}/transfer-ownership" },
+    );
+    if (!parsed) throw new Error("Invalid transfer ownership response");
+    return parsed;
   }
 
   // Invitations

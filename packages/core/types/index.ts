@@ -141,7 +141,7 @@ export type {
   MikaBootstrapResponse,
 } from "./agent";
 export { RUNTIME_PROFILE_PROTOCOL_FAMILIES, RUNTIME_PROFILE_RUNTIME_TYPES } from "./agent";
-export type { Workspace, WorkspaceRepo, WorkspaceMcpServer, Member, MemberRole, User, MemberWithUser, Invitation, ShareLink, ShareLinkInfo } from "./workspace";
+export type { Workspace, WorkspaceRepo, WorkspaceMcpServer, Member, MemberRole, User, MemberWithUser, Invitation, ShareLink, ShareLinkInfo, CreateWorkspaceRequest, UpdateWorkspaceRequest, DiscoverableWorkspace, DiscoverWorkspacesResponse, WorkspaceJoinRequestStatus, WorkspaceJoinRequest, MyWorkspaceJoinRequest, WorkspaceJoinRequestListResponse, TransferWorkspaceOwnershipRequest, TransferWorkspaceOwnershipResponse } from "./workspace";
 export type { FleetDevice, FleetStatus, FleetDockerState } from "./fleet";
 export type {
   PluginInstallation,

@@ -26,6 +26,10 @@ import {
   isWorkspaceDeletePending,
   unmarkWorkspaceDeletePending,
 } from "./pending-delete";
+import {
+  isWorkspaceLeavePending,
+  unmarkWorkspaceLeavePending,
+} from "./pending-leave";
 
 function createWrapper(qc: QueryClient) {
   return function Wrapper({ children }: { children: ReactNode }) {
@@ -370,6 +374,7 @@ describe("useUpdateWorkspaceMcpServer", () => {
 describe("useLeaveWorkspace", () => {
   afterEach(() => {
     vi.mocked(forgetLocalSearchIndex).mockClear();
+    unmarkWorkspaceLeavePending("ws-3");
   });
 
   it("destroys the local search copy only after the server confirms", async () => {
@@ -387,6 +392,70 @@ describe("useLeaveWorkspace", () => {
       await result.current.mutateAsync("ws-3");
     });
     expect(forgetLocalSearchIndex).toHaveBeenCalledWith("ws-3");
+  });
+
+  it("marks the leave as self-initiated and clears the slug's storage on success", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const leaveWorkspace = vi.fn().mockResolvedValue(undefined);
+    setApiInstance({
+      leaveWorkspace,
+      listWorkspaces: vi.fn().mockResolvedValue([]),
+    } as unknown as ApiClient);
+    qc.setQueryData<Workspace[]>(workspaceKeys.list(), [
+      makeWorkspace("ws-3", "leave-me"),
+      makeWorkspace("ws-4", "keep-me"),
+    ]);
+    defaultStorage.setItem("multica_issue_draft:leave-me", "draft");
+    defaultStorage.setItem("multica_issue_draft:keep-me", "draft");
+
+    const { result } = renderHook(() => useLeaveWorkspace(), {
+      wrapper: createWrapper(qc),
+    });
+
+    // While the LEAVE is in flight the realtime handler must know it is
+    // self-initiated, so it does not relocate on the WS echo.
+    let resolveLeave!: () => void;
+    leaveWorkspace.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveLeave = resolve;
+      }),
+    );
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = result.current.mutateAsync("ws-3");
+      await Promise.resolve();
+    });
+    expect(isWorkspaceLeavePending("ws-3")).toBe(true);
+
+    await act(async () => {
+      resolveLeave();
+      await pending;
+    });
+
+    // The marker survives success to suppress a late WS echo; storage for the
+    // left slug is gone and the other workspace's drafts remain.
+    expect(isWorkspaceLeavePending("ws-3")).toBe(true);
+    expect(defaultStorage.getItem("multica_issue_draft:leave-me")).toBeNull();
+    expect(defaultStorage.getItem("multica_issue_draft:keep-me")).toBe("draft");
+    expect(qc.getQueryState(workspaceKeys.list())?.isInvalidated).toBe(true);
+  });
+
+  it("lifts the marker when the LEAVE fails", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const leaveWorkspace = vi.fn().mockRejectedValue(new Error("boom"));
+    setApiInstance({
+      leaveWorkspace,
+      listWorkspaces: vi.fn().mockResolvedValue([]),
+    } as unknown as ApiClient);
+    const { result } = renderHook(() => useLeaveWorkspace(), {
+      wrapper: createWrapper(qc),
+    });
+
+    await act(async () => {
+      await expect(result.current.mutateAsync("ws-3")).rejects.toThrow("boom");
+    });
+
+    expect(isWorkspaceLeavePending("ws-3")).toBe(false);
   });
 });
 

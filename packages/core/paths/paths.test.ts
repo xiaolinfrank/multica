@@ -76,12 +76,20 @@ describe("paths (global)", () => {
     expect(paths.invite("inv-1")).toBe("/invite/inv-1");
     expect(paths.authCallback()).toBe("/auth/callback");
   });
+
+  it("builds discovery and share-link join paths", () => {
+    expect(paths.discoverWorkspaces()).toBe("/workspaces/discover");
+    expect(paths.join()).toBe("/join");
+    expect(paths.join("abc 123")).toBe("/join?code=abc%20123");
+  });
 });
 
 describe("isGlobalPath", () => {
   it("returns true for pre-workspace routes", () => {
     expect(isGlobalPath("/login")).toBe(true);
     expect(isGlobalPath("/workspaces/new")).toBe(true);
+    expect(isGlobalPath("/workspaces/discover")).toBe(true);
+    expect(isGlobalPath("/join")).toBe(true);
     expect(isGlobalPath("/invite/abc")).toBe(true);
     expect(isGlobalPath("/auth/callback")).toBe(true);
   });

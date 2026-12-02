@@ -104,6 +104,20 @@ import {
   EMPTY_ISSUE_STATUS_ENTRY,
 } from "./schemas";
 import { IssueUnreadPageSchema, EMPTY_ISSUE_UNREAD_PAGE } from "./schemas";
+import {
+  WorkspaceListItemSchema,
+  DiscoverableWorkspaceSchema,
+  DiscoverWorkspacesResponseSchema,
+  EMPTY_DISCOVER_WORKSPACES_RESPONSE,
+  WorkspaceJoinRequestSchema,
+  EMPTY_WORKSPACE_JOIN_REQUEST,
+  MyWorkspaceJoinRequestSchema,
+  MyWorkspaceJoinRequestListSchema,
+  WorkspaceJoinRequestListResponseSchema,
+  EMPTY_WORKSPACE_JOIN_REQUEST_LIST_RESPONSE,
+  WorkspaceJoinRequestEnvelopeSchema,
+  TransferWorkspaceOwnershipResponseSchema,
+} from "./schemas";
 import { parseWithFallback } from "./schema";
 
 describe("IssueUnreadPageSchema", () => {
@@ -3120,5 +3134,191 @@ describe("Issue requester compatibility", () => {
     expect(IssueSchema.parse({ ...baseIssue, requester_id: null }).requester_id).toBeNull();
     expect(IssueSchema.parse({ ...baseIssue, requester_id: "member" }).requester_id).toBe("member");
     expect(IssueSchema.parse({ ...baseIssue, requester_id: 42 }).requester_id).toBeUndefined();
+  });
+});
+
+describe("workspace discoverability", () => {
+  it("defaults a workspace without the field to discoverable", () => {
+    const parsed = WorkspaceListItemSchema.parse({
+      id: "ws-1",
+      name: "Acme",
+      slug: "acme",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    expect(parsed.discoverable).toBe(true);
+  });
+
+  it("preserves an explicit false and falls back from malformed values", () => {
+    const base = {
+      id: "ws-1",
+      name: "Acme",
+      slug: "acme",
+      created_at: "2026-01-01T00:00:00Z",
+    };
+    expect(
+      WorkspaceListItemSchema.parse({ ...base, discoverable: false }).discoverable,
+    ).toBe(false);
+    expect(
+      WorkspaceListItemSchema.parse({ ...base, discoverable: "no" }).discoverable,
+    ).toBe(true);
+  });
+});
+
+describe("discoverable workspace responses", () => {
+  it("parses a directory row and fills older-server defaults", () => {
+    const parsed = DiscoverableWorkspaceSchema.parse({
+      id: "ws-2",
+      name: "Beta",
+      slug: "beta",
+      membership_status: "pending",
+      pending_request_id: "req-1",
+    });
+    expect(parsed).toMatchObject({
+      description: null,
+      avatar_url: null,
+      member_count: 0,
+      admin_names: [],
+      membership_status: "pending",
+      pending_request_id: "req-1",
+      has_pending_invitation: false,
+    });
+  });
+
+  it("falls back to an empty directory when the list is malformed", () => {
+    const parsed = parseWithFallback(
+      { items: "nope", total: "many" },
+      DiscoverWorkspacesResponseSchema,
+      EMPTY_DISCOVER_WORKSPACES_RESPONSE,
+      { endpoint: "test" },
+    );
+    expect(parsed).toEqual({ items: [], total: 0 });
+  });
+
+  it("keeps an unknown membership status as a string rather than failing", () => {
+    expect(
+      DiscoverableWorkspaceSchema.parse({
+        id: "ws-2",
+        name: "Beta",
+        slug: "beta",
+        membership_status: "invited",
+      }).membership_status,
+    ).toBe("invited");
+  });
+});
+
+describe("workspace join request responses", () => {
+  it("parses a join request with reviewer and applicant projections", () => {
+    const parsed = WorkspaceJoinRequestSchema.parse({
+      id: "req-1",
+      workspace_id: "ws-1",
+      user_id: "u-1",
+      status: "approved",
+      message: "Please let me in",
+      reviewed_by: "admin-1",
+      reviewed_at: "2026-01-02T00:00:00Z",
+      review_note: "welcome",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-02T00:00:00Z",
+      user_name: "Applicant",
+      user_email: "applicant@example.com",
+      user_avatar_url: null,
+      reviewer_name: "Admin",
+    });
+    expect(parsed.status).toBe("approved");
+    expect(parsed.user_name).toBe("Applicant");
+    expect(parsed.reviewer_name).toBe("Admin");
+  });
+
+  it("falls back to a pending request when the body is malformed", () => {
+    const parsed = parseWithFallback(
+      { id: 42 },
+      WorkspaceJoinRequestSchema,
+      EMPTY_WORKSPACE_JOIN_REQUEST,
+      { endpoint: "test" },
+    );
+    expect(parsed).toBe(EMPTY_WORKSPACE_JOIN_REQUEST);
+    expect(parsed.status).toBe("pending");
+  });
+
+  it("parses the applicant's request list with workspace context", () => {
+    const parsed = MyWorkspaceJoinRequestListSchema.parse([
+      {
+        id: "req-1",
+        workspace_id: "ws-1",
+        workspace_name: "Acme",
+        workspace_slug: "acme",
+        admin_names: ["Ada", "Grace"],
+        status: "pending",
+        message: "hi",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    expect(parsed[0]).toMatchObject({
+      workspace_name: "Acme",
+      admin_names: ["Ada", "Grace"],
+      workspace_avatar_url: null,
+      workspace_description: null,
+      reviewed_at: null,
+      review_note: "",
+    });
+    expect(
+      MyWorkspaceJoinRequestSchema.parse({
+        id: "req-1",
+        workspace_id: "ws-1",
+        status: "rejected",
+      }),
+    ).toMatchObject({ workspace_name: "", admin_names: [] });
+  });
+
+  it("parses the admin list with truthful counts and defaults missing ones", () => {
+    expect(
+      WorkspaceJoinRequestListResponseSchema.parse({
+        items: [{ id: "req-1", workspace_id: "ws-1", user_id: "u-1" }],
+        total: 3,
+        pending_count: 2,
+      }),
+    ).toMatchObject({ total: 3, pending_count: 2 });
+    expect(
+      parseWithFallback(
+        { items: [{ id: 7 }], total: null },
+        WorkspaceJoinRequestListResponseSchema,
+        EMPTY_WORKSPACE_JOIN_REQUEST_LIST_RESPONSE,
+        { endpoint: "test" },
+      ),
+    ).toEqual({ items: [], total: 0, pending_count: 0 });
+  });
+
+  it("unwraps the decision envelope and tolerates the extra member field", () => {
+    const parsed = WorkspaceJoinRequestEnvelopeSchema.parse({
+      request: {
+        id: "req-1",
+        workspace_id: "ws-1",
+        user_id: "u-1",
+        status: "approved",
+      },
+      member: { id: "m-1" },
+    });
+    expect(parsed.request.status).toBe("approved");
+    expect(parsed.request.id).toBe("req-1");
+  });
+
+  it("parses a transfer ownership result for both members", () => {
+    const member = (id: string, role: string) => ({
+      id,
+      workspace_id: "ws-1",
+      user_id: `u-${id}`,
+      role,
+      created_at: "2026-01-01T00:00:00Z",
+      name: id,
+      email: `${id}@example.com`,
+      avatar_url: null,
+    });
+    const parsed = TransferWorkspaceOwnershipResponseSchema.parse({
+      target: member("new-owner", "owner"),
+      actor: member("old-owner", "admin"),
+    });
+    expect(parsed.target.role).toBe("owner");
+    expect(parsed.actor.role).toBe("admin");
   });
 });

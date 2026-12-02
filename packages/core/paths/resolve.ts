@@ -4,24 +4,22 @@ import { paths } from "./paths";
 import { useWorkspaceStartStore } from "./workspace-start-store";
 
 /**
- * Priority (onboarded-first):
- *   !hasOnboarded               → /onboarding
- *   hasOnboarded + workspace[0] → /<first.slug>/<preferred page>
- *   hasOnboarded + no workspace → /workspaces/new
+ * Priority (zero-workspace users discover first):
+ *   no workspace                  → /workspaces/discover
+ *   workspace + !hasOnboarded     → /onboarding
+ *   workspace + hasOnboarded      → /<first.slug>/<preferred page>
+ *
+ * A user with zero workspaces — brand-new (`onboarded_at == null`) or a
+ * returning user who left them all — lands on discovery. The page shows
+ * pending invitations and join requests at the top, so it replaces the old
+ * "create a workspace or log out" dead-end.
  *
  * V3 invariant: `onboarded_at != null` is the single source of truth for
  * "may access /<slug>/*". The web workspace layout and the desktop App.tsx
  * overlay decision both gate on this — sending an un-onboarded user
  * straight to /issues would just be redirected back to /onboarding by
- * the layout gate, costing a navigation round-trip. Check onboarded
- * first.
- *
- * In v3 "has workspace but !onboarded" is physically rare (a user can
- * only land in that state by closing the app between Step 2 and Step 3
- * — both questionnaire and runtime picker steps run after workspace
- * creation but before CompleteOnboarding). OnboardingFlow's Step 2
- * already recognizes existing workspaces and offers "Continue with
- * {name}", so the recovery is seamless.
+ * the layout gate, costing a navigation round-trip. Check the zero-workspace
+ * case first, then onboarded.
  *
  * Callers that need invitation-aware routing (callback / login) handle
  * the "un-onboarded with pending invites" branch themselves before calling
@@ -32,14 +30,14 @@ export function resolvePostAuthDestination(
   workspaces: Workspace[],
   hasOnboarded: boolean,
 ): string {
+  const first = workspaces[0];
+  if (!first) {
+    return paths.discoverWorkspaces();
+  }
   if (!hasOnboarded) {
     return paths.onboarding();
   }
-  const first = workspaces[0];
-  if (first) {
-    return preferredWorkspacePath(first.slug);
-  }
-  return paths.newWorkspace();
+  return preferredWorkspacePath(first.slug);
 }
 
 /**
