@@ -120,7 +120,7 @@ export function CockpitMeetingDefaultsDialog({
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{t(($) => $.meetings.defaults_title)}</DialogTitle>
-          <DialogDescription>{t(($) => $.meetings.defaults_description)}</DialogDescription>
+          <DialogDescription>{t(($) => (nasEnabled ? $.meetings.defaults_description : $.meetings.defaults_description_no_nas))}</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-2">
           <Label>{t(($) => $.meetings.destination_tree)}</Label>
@@ -134,7 +134,7 @@ export function CockpitMeetingDefaultsDialog({
             allowClear={false}
             disabled={update.isPending}
           />
-          <p className="text-caption text-muted-foreground">{t(($) => $.meetings.destination_tree_hint)}</p>
+          <p className="text-caption text-muted-foreground">{t(($) => (nasEnabled ? $.meetings.destination_tree_hint : $.meetings.destination_tree_hint_no_nas))}</p>
           {nasEnabled && (
             <>
               {destination.isError ? (

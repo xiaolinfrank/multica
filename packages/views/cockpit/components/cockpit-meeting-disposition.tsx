@@ -9,6 +9,7 @@ import {
 } from "@multica/core/cockpit";
 import type { CockpitMeetingDispositionTransition, CockpitMeetingOperationBasis } from "@multica/core/types";
 import { useWorkspacePaths } from "@multica/core/paths";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { Button } from "@multica/ui/components/ui/button";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import { Spinner } from "@multica/ui/components/ui/spinner";
@@ -30,7 +31,7 @@ export function CockpitMeetingDispositionForm({ wsId, basis, transition, disable
   wsId: string; basis: CockpitMeetingOperationBasis; transition: CockpitMeetingDispositionTransition; disabled: boolean;
   onBusy: (busy: boolean) => void; onDone: () => void; onRefresh: () => void;
 }) {
-  const { t } = useT("cockpit"); const client = useQueryClient(); const key = cockpitMeetingPreparationDraftKey(wsId, "disposition", basis.meeting_id, transition);
+  const { t } = useT("cockpit"); const nasEnabled = useWorkspaceNasEnabled(); const client = useQueryClient(); const key = cockpitMeetingPreparationDraftKey(wsId, "disposition", basis.meeting_id, transition);
   const request = useCockpitPreparationRequest(key); const mutation = useCockpitMeetingDisposition(wsId, basis.meeting_id);
   const pending = request.pending?.kind === "disposition" ? request.pending : null;
   const [initial] = useState<Extract<CockpitPreparationFormDraft, { kind: "disposition" }>>(() => ({ kind: "disposition", observedRevision: pending?.body.expected_revision ?? basis.lifecycle_revision ?? 0, transition, reason: pending?.body.reason ?? "" }));
@@ -56,7 +57,7 @@ export function CockpitMeetingDispositionForm({ wsId, basis, transition, disable
     });
     if (result) { clearCockpitPreparationForm(key, value); if (result.stillCurrent()) onDone(); }
   };
-  return <section className="space-y-3"><p className="text-caption text-muted-foreground">{t(($) => $.meeting_disposition[`${transition}_hint`])}</p>
+  return <section className="space-y-3"><p className="text-caption text-muted-foreground">{transition === "reinstate" && !nasEnabled && (basis.pending.nas_operations ?? 0) === 0 ? t(($) => $.meeting_disposition.reinstate_hint_no_nas) : t(($) => $.meeting_disposition[`${transition}_hint`])}</p>
     {transition === "archive" && <CockpitMeetingPendingResponsibilities basis={basis} />}
     <label className="block space-y-1 text-caption">{t(($) => $.meeting_lifecycle.reason)}<Textarea className="max-h-56 resize-y overflow-y-auto" disabled={request.busy || Boolean(pending)} value={value.reason} onChange={(event) => setCockpitPreparationForm(key, { ...value, reason: event.target.value })} /></label>
     {!permitted && <CockpitPreparationReasons codes={basis[transition].reason_codes} targets={basis.targets} />}

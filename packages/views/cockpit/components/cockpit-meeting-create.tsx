@@ -341,7 +341,7 @@ export function CockpitMeetingCreate({
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t(($) => $.meetings.create_title)}</DialogTitle>
-          <DialogDescription>{t(($) => $.meetings.create_description)}</DialogDescription>
+          <DialogDescription>{t(($) => (nasEnabled ? $.meetings.create_description : $.meetings.create_description_no_nas))}</DialogDescription>
         </DialogHeader>
 
         <fieldset disabled={submitting || Boolean(pending && !pending.meetingId)} className="flex min-w-0 flex-col gap-3">
@@ -514,7 +514,7 @@ export function CockpitMeetingCreate({
             </p>
             {nextCode.isError && <div role="alert" className="flex flex-wrap items-center gap-2 text-caption text-destructive">{t(($) => $.meeting_center.code_preview_failed)}<Button type="button" variant="ghost" size="sm" onClick={() => void nextCode.refetch()}>{t(($) => $.binding.retry)}</Button></div>}
             <p className="text-caption text-muted-foreground">
-              {t(($) => $.meetings.name_preview_hint)}
+              {t(($) => (nasEnabled ? $.meetings.name_preview_hint : $.meetings.name_preview_hint_no_nas))}
             </p>
           </div>
 
@@ -537,10 +537,10 @@ export function CockpitMeetingCreate({
                 scopeConstraint={{ projectId: scope.projectId, moduleId: scope.moduleId }}
                 allowClear={!requireNode}
               />
-              <p className="text-caption text-muted-foreground">{t(($) => $.meetings.destination_tree_hint)}</p>
+              <p className="text-caption text-muted-foreground">{t(($) => (nasEnabled ? $.meetings.destination_tree_hint : $.meetings.destination_tree_hint_no_nas))}</p>
             </div>
             {selectedScope.isError && <div className="col-span-2"><CockpitFlowError onRetry={() => void selectedScope.refetch()} /></div>}
-            {requestedSetup && selectedScope.isPending && <p role="status" className="col-span-2 flex items-center gap-2 text-caption text-muted-foreground"><Spinner />{t(($) => $.meeting_center.checking_destination)}</p>}
+            {requestedSetup && selectedScope.isPending && <p role="status" className="col-span-2 flex items-center gap-2 text-caption text-muted-foreground"><Spinner />{t(($) => (nasEnabled ? $.meeting_center.checking_destination : $.meeting_center.checking_destination_no_nas))}</p>}
             {withDir && projectId && destination.isError && <div className="col-span-2"><CockpitFlowError onRetry={() => void destination.refetch()} /></div>}
             {withDir && projectId && directoryRoots.isError && <div className="col-span-2"><CockpitFlowError onRetry={() => void directoryRoots.refetch()} /></div>}
             {withDir && projectId && (destination.isPending || selectedScope.isPending || directoryRoots.isPending) && <p role="status" className="col-span-2 flex items-center gap-2 text-caption text-muted-foreground"><Spinner />{t(($) => $.meeting_center.checking_destination)}</p>}
@@ -548,7 +548,7 @@ export function CockpitMeetingCreate({
             {requireNode && !nodeId && <p className="col-span-2 text-caption text-muted-foreground">{t(($) => $.meeting_center.anchor_required)}</p>}
             {nodeId && selectedNode.data && !selectedNode.data.scope_match && <p role="alert" className="col-span-2 text-caption text-destructive">{t(($) => $.shell.scope_outside)}</p>}
             <AppLink href={cockpitSurfacePath(paths.cockpit(), "plan", scope)} target="_blank" rel="noopener noreferrer" className="col-span-2 text-caption text-primary underline">{t(($) => $.meeting_center.open_plan_setup)}</AppLink>
-            <p className="col-span-2 text-caption text-muted-foreground">{t(($) => $.meetings.destination_node_hint)}</p>
+            <p className="col-span-2 text-caption text-muted-foreground">{t(($) => (nasEnabled ? $.meetings.destination_node_hint : $.meetings.destination_node_hint_no_nas))}</p>
 
             {nasEnabled && (
             <div className="col-span-2 flex items-start gap-2">

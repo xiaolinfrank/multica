@@ -231,6 +231,7 @@ function OfficialMinutesWithdrawal({ wsId, workflow, disabled }: {
   wsId: string; workflow: CockpitMeetingWorkflowSummary; disabled: boolean;
 }) {
   const { t } = useT("cockpit");
+  const nasEnabled = useWorkspaceNasEnabled();
   const unpublish = useUnpublishCockpitMinutesVersion(wsId);
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
@@ -257,7 +258,7 @@ function OfficialMinutesWithdrawal({ wsId, workflow, disabled }: {
     <DialogTrigger render={<Button type="button" size="sm" variant="outline" disabled={disabled} />}>{t(($) => $.workflow.unpublish)}</DialogTrigger>
     <DialogContent className="sm:max-w-lg" showCloseButton={!unpublish.isPending}><DialogHeader>
       <DialogTitle>{t(($) => $.workflow.unpublish)}</DialogTitle>
-      <DialogDescription>{t(($) => $.workflow.unpublish_description)}</DialogDescription>
+      <DialogDescription>{t(($) => (nasEnabled || workflow.history_counts.nas_exports > 0 ? $.workflow.unpublish_description : $.workflow.unpublish_description_no_nas))}</DialogDescription>
     </DialogHeader>
       {published && <p className="text-caption text-muted-foreground">{t(($) => $.workflow.version, { number: published.version_number })}</p>}
       <label className="space-y-1 text-caption">{t(($) => $.workflow.unpublish_reason)}

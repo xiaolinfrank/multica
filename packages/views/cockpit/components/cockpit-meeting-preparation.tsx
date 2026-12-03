@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { cockpitKeys, useAppendCockpitMeetingIssue, useSetCockpitMeetingIssueRolesCompact } from "@multica/core/cockpit";
 import type { CockpitMeeting, Issue } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { useT } from "../../i18n";
 import { openCockpitMeetingIssueCreate } from "./cockpit-meeting-issue-create";
 
@@ -24,6 +25,7 @@ export function CockpitMeetingPreparation({ wsId, currentUserId, meeting, defaul
   readOnly?: boolean;
 }) {
   const { t } = useT("cockpit");
+  const nasEnabled = useWorkspaceNasEnabled();
   const client = useQueryClient();
   const append = useAppendCockpitMeetingIssue(wsId);
   const roles = useSetCockpitMeetingIssueRolesCompact(wsId);
@@ -48,6 +50,6 @@ export function CockpitMeetingPreparation({ wsId, currentUserId, meeting, defaul
   });
   return <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
     <Button type="button" size="sm" disabled={readOnly} onClick={create}>{t(($) => $.meeting_lifecycle.create_preparation_issue)}</Button>
-    <p className="text-caption text-muted-foreground">{t(($) => $.meeting_stage.preparation_hint)}</p>
+    {nasEnabled && <p className="text-caption text-muted-foreground">{t(($) => $.meeting_stage.preparation_hint)}</p>}
   </div>;
 }

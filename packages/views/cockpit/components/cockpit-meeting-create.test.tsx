@@ -149,6 +149,11 @@ describe("meeting creation command recovery", () => {
     const user = userEvent.setup();
 
     expect(screen.queryByText("Create its material folder")).toBeNull();
+    expect(screen.getByText(enCockpit.meetings.create_description_no_nas)).toBeVisible();
+    expect(screen.getByText(enCockpit.meetings.name_preview_hint_no_nas)).toBeVisible();
+    expect(screen.getByText(enCockpit.meetings.destination_tree_hint_no_nas)).toBeVisible();
+    expect(screen.getByText(enCockpit.meetings.destination_node_hint_no_nas)).toBeVisible();
+    expect(screen.queryByText(enCockpit.meetings.create_description)).toBeNull();
     await user.type(screen.getByRole("textbox", { name: "Subject" }), "No folder meeting");
     const create = screen.getByRole("button", { name: "Create meeting" });
     await waitFor(() => expect(create).toBeEnabled());

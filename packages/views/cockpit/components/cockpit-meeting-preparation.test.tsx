@@ -8,6 +8,11 @@ import type { Issue, CockpitMeetingIssueLink } from "@multica/core/types";
 import { CockpitMeetingPreparation } from "./cockpit-meeting-preparation";
 import en from "../../locales/en/cockpit.json";
 
+const nasState = vi.hoisted(() => ({ settings: { nas_enabled: true } }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => nasState.settings.nas_enabled === true,
+}));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
 vi.mock("@multica/core/api", async (original) => ({ ...(await original<typeof import("@multica/core/api")>()), api: {
   createIssue: vi.fn(), appendCockpitMeetingIssue: vi.fn(), setCockpitMeetingIssueRolesCompact: vi.fn(),
@@ -23,7 +28,7 @@ function show(nodeId: string | null = null) {
     defaultAssigneeType="member" defaultAssigneeId="user-1" /></I18nProvider></QueryClientProvider>);
 }
 beforeEach(() => {
-  vi.clearAllMocks(); useModalStore.getState().close();
+  vi.clearAllMocks(); nasState.settings = { nas_enabled: true }; useModalStore.getState().close();
   vi.mocked(api.appendCockpitMeetingIssue).mockResolvedValue(link);
   vi.mocked(api.setCockpitMeetingIssueRolesCompact).mockResolvedValue(link);
 });
@@ -58,5 +63,12 @@ describe("meeting preparation stage", () => {
     const onCreated = useModalStore.getState().data?.on_created as (created: Issue) => Promise<unknown>;
     await onCreated(issue);
     await waitFor(() => expect(api.appendCockpitMeetingIssue).toHaveBeenCalledTimes(1));
+  });
+
+  it("hides the meeting directory hint when NAS is off", () => {
+    nasState.settings = { nas_enabled: false };
+    show();
+    expect(screen.getByRole("button", { name: en.meeting_lifecycle.create_preparation_issue })).toBeVisible();
+    expect(screen.queryByText(en.meeting_stage.preparation_hint)).toBeNull();
   });
 });

@@ -9,6 +9,11 @@ import { CockpitMeetingOccurrence, CockpitMeetingMaterialsConfirmation } from ".
 import { lifecycleFixture, lifecycleResultFixture } from "./meeting-lifecycle-test-fixtures";
 import enCockpit from "../../locales/en/cockpit.json";
 
+const nasState = vi.hoisted(() => ({ settings: { nas_enabled: true } }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => nasState.settings.nas_enabled === true,
+}));
 const navigation = vi.hoisted(() => ({ pathname: "/ws/cockpit", searchParams: new URLSearchParams("meeting=meeting-1&meeting_view=agenda"), push: vi.fn() }));
 vi.mock("@multica/core/paths", () => ({ issueRouteRef: (issue: { id: string; identifier?: string | null }) => issue.identifier || issue.id,  useWorkspacePaths: () => ({ cockpit: () => "/ws/cockpit", issueDetail: (id: string) => `/ws/issues/${id}` }) }));
 vi.mock("../../navigation", () => ({ useNavigation: () => navigation, AppLink: ({ children, href, ...props }: React.ComponentProps<"a">) => <a href={href} {...props}>{children}</a> }));
@@ -18,7 +23,7 @@ const client = () => new QueryClient({ defaultOptions: { queries: { retry: false
 // test injects the exact strings so assertions survive the final wording.
 const reopenCockpitCopy = { ...enCockpit, meeting_lifecycle: { ...enCockpit.meeting_lifecycle, reopen: "Correct end confirmation", reopen_hint: "Withdraw the end confirmation: the meeting returns to scheduled and can still be cancelled or rescheduled. The original confirmation and your reason stay in the confirmation history." } };
 function shell(children: React.ReactNode, cache = client(), copy: typeof enCockpit = enCockpit) { return <QueryClientProvider client={cache}><I18nProvider locale="en" resources={{ en: { cockpit: copy } }}>{children}</I18nProvider></QueryClientProvider>; }
-beforeEach(() => { vi.clearAllMocks(); useCockpitMeetingAgendaDraftStore.getState().clearDraft(); navigation.searchParams = new URLSearchParams("meeting=meeting-1&meeting_view=agenda"); });
+beforeEach(() => { vi.clearAllMocks(); nasState.settings = { nas_enabled: true }; useCockpitMeetingAgendaDraftStore.getState().clearDraft(); navigation.searchParams = new URLSearchParams("meeting=meeting-1&meeting_view=agenda"); });
 
 describe("meeting occurrence and material confirmation", () => {
   it("names each recorded material conclusion without loading every receipt", async () => {
@@ -96,5 +101,14 @@ describe("meeting occurrence and material confirmation", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "I have checked the minutes inputs" })); await screen.findByText("Network timeout");
     expect(vi.mocked(api.confirmCockpitMaterials).mock.calls[0]![2]).toMatchObject({ expected_revision: 4, materials_ready: true }); expect(screen.getByRole("checkbox")).not.toBeChecked();
     expect(screen.getByRole("button", { name: "Retry the same request" })).toBeEnabled();
+  });
+
+  it("omits directory link and uses non-NAS hint for material confirmation when NAS is off", () => {
+    nasState.settings = { nas_enabled: false };
+    const header = lifecycleFixture({ workflow_enabled: true, can_confirm_materials: true, materials: { workflow_revision: 4, ready: false, confirmed_at: null, confirmed_by: null, released: false } });
+    render(shell(<CockpitMeetingMaterialsConfirmation wsId="ws-1" header={header} resourcesHref="/ws/cockpit?meeting=meeting-1&meeting_view=resources" />));
+    expect(screen.getByText(enCockpit.meeting_lifecycle.materials_hint_no_nas)).toBeVisible();
+    expect(screen.queryByText(enCockpit.meeting_lifecycle.materials_hint)).toBeNull();
+    expect(screen.queryByRole("link", { name: enCockpit.meeting_lifecycle.open_directory })).toBeNull();
   });
 });

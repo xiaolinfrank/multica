@@ -10,6 +10,11 @@ import { overviewAttention, overviewScope, workOverview } from "./overview-test-
 import enCockpit from "../../locales/en/cockpit.json";
 import enIssues from "../../locales/en/issues.json";
 
+const nasState = vi.hoisted(() => ({ settings: { nas_enabled: true } }));
+vi.mock("@multica/core/workspace", async (original) => ({
+  ...(await original<typeof import("@multica/core/workspace")>()),
+  useWorkspaceNasEnabled: () => nasState.settings.nas_enabled === true,
+}));
 vi.mock("@multica/core/api", async (original) => ({ ...(await original<typeof import("@multica/core/api")>()), api: {
   getCockpitWorkOverview: vi.fn(), getCockpitOverviewAttention: vi.fn(), getCockpitOverviewExecution: vi.fn(), getCockpitOverviewMeetings: vi.fn(), searchProjects: vi.fn(),
 } }));
@@ -31,6 +36,7 @@ function scrollElement(): HTMLElement {
 }
 beforeEach(() => {
   vi.clearAllMocks(); useCockpitDashboardViewStore.getState().reset();
+  nasState.settings = { nas_enabled: true };
   vi.mocked(api.getCockpitWorkOverview).mockImplementation(async (_wsId, query) => {
     const result = workOverview();
     return { ...result, attention: { ...result.attention, view: query.attention_view ?? "mine", total: query.attention_view === "team" ? 100 : 40 } };
@@ -155,5 +161,19 @@ describe("work overview read model", () => {
     act(() => resetAllRegisteredDrafts());
     view.unmount();
     expect(useCockpitDashboardViewStore.getState().views).toEqual({});
+  });
+
+  it("hides NAS copy tiles and work-type filter and ignores stale NAS filter when NAS is off", async () => {
+    nasState.settings = { nas_enabled: false };
+    useCockpitDashboardViewStore.getState().update(viewKey, { kind: "nas" });
+    const result = workOverview();
+    result.summary.attention.team_by_kind = { workflow: 2, issue: 96, action: 1, nas: 0 };
+    vi.mocked(api.getCockpitWorkOverview).mockResolvedValue(result);
+    setup();
+    await screen.findByText("Open item 1");
+    expect(screen.queryByRole("button", { name: new RegExp(enCockpit.work_overview.team_nas) })).toBeNull();
+    expect(screen.queryByText(enCockpit.work_overview.team_nas)).toBeNull();
+    expect(screen.queryByText(enCockpit.work_overview.kind_nas)).toBeNull();
+    expect(api.getCockpitOverviewAttention).not.toHaveBeenCalled();
   });
 });

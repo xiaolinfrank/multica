@@ -399,6 +399,9 @@ describe("minutes surfaces in a workspace without NAS", () => {
     expect(await screen.findByRole("button", { name: enCockpit.workflow.unpublish })).toBeVisible();
     expect(screen.queryByText(enCockpit.nas.title)).toBeNull();
     expect(screen.queryByRole("button", { name: enCockpit.nas.refresh })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: enCockpit.workflow.unpublish }));
+    expect(await screen.findByText(enCockpit.workflow.unpublish_description_no_nas)).toBeVisible();
+    expect(screen.queryByText(enCockpit.workflow.unpublish_description)).toBeNull();
   });
 
   it("renders nothing for an unpublished meeting with no NAS history", () => {

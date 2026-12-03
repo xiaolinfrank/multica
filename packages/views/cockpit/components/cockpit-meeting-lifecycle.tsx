@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cockpitMeetingPreparationPath, cockpitMeetingDirectoryPath, cockpitLifecycleCommandOptions, cockpitLifecycleCommandsOptions, cockpitMeetingAgendaDraftKey, useCockpitMeetingAgendaDraftStore, setCockpitMeetingFormDraft, clearCockpitMeetingFormDraft, type CockpitMeetingFormDraft } from "@multica/core/cockpit";
 import type { CockpitMeetingLifecycleHeader, CockpitOccurrenceTransition, CockpitOccurrenceView, CockpitLifecycleCommandDetail } from "@multica/core/types";
 import { issueRouteRef, useWorkspacePaths } from "@multica/core/paths";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { Button, buttonVariants } from "@multica/ui/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@multica/ui/components/ui/dialog";
 import { Input } from "@multica/ui/components/ui/input";
@@ -109,13 +110,13 @@ function CockpitOccurrenceForm({ wsId, header, transition, onDone, refresh, read
 }
 
 export function CockpitMeetingMaterialsConfirmation({ wsId, header, resourcesHref, readOnly }: { wsId: string; header: CockpitMeetingLifecycleHeader; resourcesHref: string; readOnly?: boolean }) {
-  const { t } = useT("cockpit"); const command = useCockpitMeetingCommand(wsId, header.meeting_id, cockpitMeetingAgendaDraftKey(wsId, header.meeting_id, "materials"));
+  const { t } = useT("cockpit"); const nasEnabled = useWorkspaceNasEnabled(); const command = useCockpitMeetingCommand(wsId, header.meeting_id, cockpitMeetingAgendaDraftKey(wsId, header.meeting_id, "materials"));
   const ready = header.materials?.ready === true;
   const save = () => { if (command.busy || !command.pending && (readOnly || !header.can_confirm_materials || !header.materials)) return;
     void command.run(command.pending ?? { kind: "materials", body: { command_key: createSafeId(), expected_revision: header.materials?.workflow_revision ?? 0, materials_ready: !ready } }); };
   return <section className="space-y-3 rounded-lg border border-border p-3" aria-label={t(($) => $.meeting_lifecycle.materials)}>
-    <h3 className="text-body font-medium">{t(($) => $.meeting_lifecycle.materials)}</h3><p className="text-caption text-muted-foreground">{t(($) => $.meeting_lifecycle.materials_hint)}</p>
-    <div className="flex flex-wrap gap-2"><AppLink className={buttonVariants({ variant: "outline", size: "sm" })} href={resourcesHref}>{t(($) => $.meeting_lifecycle.open_directory)}</AppLink></div>
+    <h3 className="text-body font-medium">{t(($) => $.meeting_lifecycle.materials)}</h3><p className="text-caption text-muted-foreground">{t(($) => (nasEnabled ? $.meeting_lifecycle.materials_hint : $.meeting_lifecycle.materials_hint_no_nas))}</p>
+    {nasEnabled && <div className="flex flex-wrap gap-2"><AppLink className={buttonVariants({ variant: "outline", size: "sm" })} href={resourcesHref}>{t(($) => $.meeting_lifecycle.open_directory)}</AppLink></div>}
     {!header.materials ? <p className="text-caption text-muted-foreground">{t(($) => $.meeting_lifecycle.workflow_needed)}</p> : <>
       <label className="flex items-start gap-2 text-caption"><input type="checkbox" checked={ready} disabled={command.busy || Boolean(command.pending) || readOnly || !header.can_confirm_materials} onChange={save} className="mt-0.5 size-4 accent-primary" />{t(($) => $.meeting_lifecycle.materials_ready)}</label>
       {header.materials.released && <p className="text-caption text-muted-foreground">{t(($) => $.meeting_lifecycle.released)}</p>}

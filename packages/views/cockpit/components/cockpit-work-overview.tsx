@@ -9,6 +9,7 @@ import {
 } from "@multica/core/cockpit";
 import type { CockpitAttentionItem, CockpitExecutionOverviewItem, CockpitOverviewIssueCounts, CockpitRecentMeeting } from "@multica/core/types";
 import { issueRouteRef, useWorkspacePaths } from "@multica/core/paths";
+import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { formatCodedTitle } from "@multica/core/projects/coded-title";
 import { isBuiltInIssueStatus, isIssueStatusCategory } from "@multica/core/issue-statuses";
 import { Button, buttonVariants } from "@multica/ui/components/ui/button";
@@ -176,6 +177,7 @@ export function CockpitWorkOverview({ wsId, today, scope }: CockpitWorkOverviewP
   const { t } = useT("cockpit");
   const locale = useLocale();
   const paths = useWorkspacePaths();
+  const nasEnabled = useWorkspaceNasEnabled();
   const client = useQueryClient();
   const viewKey = cockpitScopeViewKey(wsId, scope);
   const view = useCockpitDashboardViewStore((state) => state.views[viewKey] ?? EMPTY_COCKPIT_DASHBOARD_VIEW);
@@ -187,16 +189,18 @@ export function CockpitWorkOverview({ wsId, today, scope }: CockpitWorkOverviewP
   const overview = useQuery({ ...cockpitWorkOverviewOptions(wsId, { as_of: today, project_id: scope.projectId || undefined, module_id: scope.moduleId || undefined, attention_view: view.audience }),
     placeholderData: (previous) => previous?.workspace_id === wsId && previous.project_id === scope.projectId && (previous.module_id ?? null) === scope.moduleId && previous.as_of === today ? previous : undefined });
   const data = overview.data;
+  const showNas = nasEnabled || (data?.summary.attention.team_by_kind.nas ?? 0) > 0;
+  const effectiveKind = !showNas && view.kind === "nas" ? "" : view.kind;
   const full = view.mode === "attention";
   const size = full ? 25 : 8;
   const queueSection = full ? "attention-full" : "attention-preview";
-  const signature = JSON.stringify([wsId, today, scope.projectId, scope.moduleId, view.audience, view.kind, size]);
+  const signature = JSON.stringify([wsId, today, scope.projectId, scope.moduleId, view.audience, effectiveKind, size]);
   const queueCursors = view.pages[queueSection]?.signature === signature ? view.pages[queueSection]!.cursors : [""];
   const pageSignature = JSON.stringify([wsId, today, scope.projectId, scope.moduleId, 6]);
   const executionCursors = view.pages.execution?.signature === pageSignature ? view.pages.execution.cursors : [""];
   const meetingCursors = view.pages.meetings?.signature === pageSignature ? view.pages.meetings.cursors : [""];
-  const bundledQueue = !full && !view.kind && queueCursors.length === 1;
-  const attentionQuery = useQuery({ ...cockpitOverviewAttentionOptions(wsId, { as_of: today, project_id: scope.projectId || undefined, module_id: scope.moduleId || undefined, view: view.audience, kind: view.kind || undefined, page_size: size, cursor: queueCursors.at(-1) || undefined }), enabled: Boolean(wsId && today && !bundledQueue) });
+  const bundledQueue = !full && !effectiveKind && queueCursors.length === 1;
+  const attentionQuery = useQuery({ ...cockpitOverviewAttentionOptions(wsId, { as_of: today, project_id: scope.projectId || undefined, module_id: scope.moduleId || undefined, view: view.audience, kind: effectiveKind || undefined, page_size: size, cursor: queueCursors.at(-1) || undefined }), enabled: Boolean(wsId && today && !bundledQueue) });
   const executionQuery = useQuery({ ...cockpitOverviewExecutionOptions(wsId, { as_of: today, project_id: scope.projectId || undefined, module_id: scope.moduleId || undefined, page_size: 6, cursor: executionCursors.at(-1) || undefined }), enabled: Boolean(wsId && today && !full && executionCursors.length > 1) });
   const meetingsQuery = useQuery({ ...cockpitOverviewMeetingsOptions(wsId, { as_of: today, project_id: scope.projectId || undefined, module_id: scope.moduleId || undefined, days: 30, page_size: 6, cursor: meetingCursors.at(-1) || undefined }), enabled: Boolean(wsId && today && !full && meetingCursors.length > 1) });
   const attention = bundledQueue ? data?.attention.view === view.audience ? data.attention : undefined : attentionQuery.data;
@@ -209,7 +213,7 @@ export function CockpitWorkOverview({ wsId, today, scope }: CockpitWorkOverviewP
   const setPage = (section: string, scope: string, cursors: string[]) => useCockpitDashboardViewStore.getState().setPage(viewKey, section, scope, cursors);
   const refresh = () => { void client.invalidateQueries({ queryKey: cockpitDashboardKeys.all(wsId) }); };
   const scrollToTop = () => { if (scroll.current) scroll.current.scrollTop = 0; lastScroll.current = 0; };
-  const openQueue = (kind = view.kind, audience = view.audience) => {
+  const openQueue = (kind = effectiveKind, audience = view.audience) => {
     update({ mode: "attention", kind, audience, scrollTop: 0 });
     setPage("attention-full", "", [""]);
     scrollToTop();
@@ -229,7 +233,12 @@ export function CockpitWorkOverview({ wsId, today, scope }: CockpitWorkOverviewP
     };
   }, [viewKey]);
   const counts = data ? view.audience === "mine" ? data.summary.my_primary_issues : data.summary.primary_issues : null;
-  const kindOptions = [{ value: "__all__", label: t(($) => $.work_overview.all_work) }, ...Object.entries(kinds).map(([value, label]) => ({ value, label }))];
+  const kindOptions = [
+    { value: "__all__", label: t(($) => $.work_overview.all_work) },
+    ...Object.entries(kinds)
+      .filter(([value]) => value !== "nas" || showNas)
+      .map(([value, label]) => ({ value, label })),
+  ];
   return <section aria-label={t(($) => $.work_overview.work)} className="cockpit-skin cockpit-work-overview flex h-full min-h-0 flex-col">
     <div ref={scroll} onScroll={(event) => { lastScroll.current = event.currentTarget.scrollTop; }} className="min-h-0 flex-1 overflow-y-auto">
       <div className="cockpit-overview-grid mx-auto max-w-[1480px] space-y-4 p-4 lg:space-y-6 lg:p-6">
@@ -260,7 +269,7 @@ export function CockpitWorkOverview({ wsId, today, scope }: CockpitWorkOverviewP
                 <div className="flex items-baseline gap-1.5"><span className="text-title-lg font-semibold tabular-nums">{attention?.total ?? "—"}</span><span className="text-caption text-muted-foreground">{t(($) => $.work_overview.items)}</span></div></div>
                 <div className="inline-flex rounded-lg border border-border bg-card p-1"><Button type="button" size="sm" variant={view.audience === "mine" ? "brandSubtle" : "ghost"} aria-pressed={view.audience === "mine"} onClick={() => update({ audience: "mine" })}>{t(($) => $.work_overview.mine)}</Button>
                   <Button type="button" size="sm" variant={view.audience === "team" ? "brandSubtle" : "ghost"} aria-pressed={view.audience === "team"} onClick={() => update({ audience: "team" })}><Users className="size-3.5" aria-hidden />{t(($) => $.work_overview.team)}</Button></div></div>
-                <div className="flex flex-wrap items-center justify-between gap-3"><Select value={view.kind || "__all__"} items={kindOptions} onValueChange={(kind) => { if (kind !== null) update({ kind: kind === "__all__" ? "" : kind }); }}><SelectTrigger className="w-full bg-card sm:w-48" aria-label={t(($) => $.work_overview.work_type)}><SelectValue /></SelectTrigger><SelectContent>{kindOptions.map((kind) => <SelectItem key={kind.value} value={kind.value}>{kind.label}</SelectItem>)}</SelectContent></Select>
+                <div className="flex flex-wrap items-center justify-between gap-3"><Select value={effectiveKind || "__all__"} items={kindOptions} onValueChange={(kind) => { if (kind !== null) update({ kind: kind === "__all__" ? "" : kind }); }}><SelectTrigger className="w-full bg-card sm:w-48" aria-label={t(($) => $.work_overview.work_type)}><SelectValue /></SelectTrigger><SelectContent>{kindOptions.map((kind) => <SelectItem key={kind.value} value={kind.value}>{kind.label}</SelectItem>)}</SelectContent></Select>
                   {!full && <Button type="button" size="sm" variant="ghost" onClick={() => openQueue()}>{t(($) => $.work_overview.view_all)}<ArrowRight className="size-3.5" /></Button>}</div>
               </div>
               <div className="space-y-3 p-4 lg:p-6"><OverviewPager page={queueCursors.length} shown={attention?.items.length} total={attention?.total} next={attention?.next_cursor} loading={attentionLoading || attentionQuery.isFetching || (bundledQueue && overview.isFetching)}
@@ -281,7 +290,7 @@ export function CockpitWorkOverview({ wsId, today, scope }: CockpitWorkOverviewP
               <div className="grid gap-2 sm:grid-cols-2">{[
                 { key: "overdue", label: view.audience === "mine" ? t(($) => $.work_overview.your_overdue) : t(($) => $.work_overview.team_overdue), count: counts.overdue, icon: Clock3, kind: "issue", audience: view.audience },
                 { key: "blocked", label: view.audience === "mine" ? t(($) => $.work_overview.your_blocked) : t(($) => $.work_overview.team_blocked), count: counts.blocked, icon: TriangleAlert, kind: "issue", audience: view.audience },
-                { key: "nas", label: t(($) => $.work_overview.team_nas), count: data.summary.attention.team_by_kind.nas ?? 0, icon: HardDrive, kind: "nas", audience: "team" as const },
+                ...(showNas ? [{ key: "nas", label: t(($) => $.work_overview.team_nas), count: data.summary.attention.team_by_kind.nas ?? 0, icon: HardDrive, kind: "nas", audience: "team" as const }] : []),
                 { key: "actions", label: t(($) => $.work_overview.team_actions), count: data.summary.attention.team_by_kind.action ?? 0, icon: ListTodo, kind: "action", audience: "team" as const },
               ].map((item) => <Button key={item.key} type="button" variant="ghost" className="h-auto min-h-11 w-full justify-between gap-2 rounded-lg px-2 py-2 text-left whitespace-normal" onClick={() => openQueue(item.kind, item.audience)} disabled={item.count === 0}
                 aria-label={`${item.label}: ${item.count}. ${item.kind === "issue" ? t(($) => $.work_overview.open_issue_queue) : t(($) => $.work_overview.view_details)}`}><span className="min-w-0 flex-1"><span className="flex min-w-0 items-center gap-2 text-caption"><item.icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />{item.label}</span>

@@ -141,6 +141,9 @@ describe("default meeting location", () => {
 
     expect(screen.queryByText(/\/Volumes\/team/)).toBeNull();
     expect(screen.queryByText(en.meetings.defaults_settings)).toBeNull();
+    expect(screen.getByText(en.meetings.defaults_description_no_nas)).toBeVisible();
+    expect(screen.getByText(en.meetings.destination_tree_hint_no_nas)).toBeVisible();
+    expect(screen.queryByText(en.meetings.defaults_description)).toBeNull();
     expect(api.getCockpitMeetingDestination).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole("button", { name: en.meetings.defaults_save }));
     await waitFor(() => expect(api.updateCockpit).toHaveBeenCalledExactlyOnceWith({
