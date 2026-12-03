@@ -48,6 +48,11 @@ const bundler = requireFromHere("../../scripts/bundle-cli-and-skills.cjs") as {
       sha256: string;
       fileCount: number;
     }>;
+    caCert?: {
+      relativePath: string;
+      sha256: string;
+      certificateCount: number;
+    } | null;
   }>;
 };
 
@@ -382,5 +387,63 @@ describe("bundleCliAndSkills", () => {
         },
       }),
     ).rejects.toThrow(/Go toolchain/);
+  });
+
+  it("bundles a CA certificate and records it in the manifest", async () => {
+    const appOutDir = makeTempDir();
+    const caFile = path.join(
+      path.resolve(__dirname, "..", ".."),
+      "src",
+      "main",
+      "__fixtures__",
+      "test-root-ca.pem",
+    );
+    const normalized = `${fs.readFileSync(caFile, "utf8").trim()}\n`;
+
+    const manifest = await bundler.bundleCliAndSkills(
+      makeContext(appOutDir),
+      {
+        env: {
+          BAYCLAW_SKIP_CLI_BUNDLE: "1",
+          BAYCLAW_CA_CERT_FILE: caFile,
+        },
+        skillSourceDir: REAL_SKILL_DIR,
+        shellRoot: makeTempDir(),
+      },
+    );
+
+    const resourcesDir = path.join(appOutDir, "resources");
+    const destCaPath = path.join(resourcesDir, "certs", "bayclaw-ca.pem");
+    expect(fs.readFileSync(destCaPath, "utf8")).toBe(normalized);
+    expect(fs.statSync(destCaPath).mode & 0o777).toBe(0o644);
+    expect(manifest.caCert).toEqual({
+      relativePath: "certs/bayclaw-ca.pem",
+      sha256: crypto.createHash("sha256").update(normalized, "utf8").digest("hex"),
+      certificateCount: 1,
+    });
+
+    const written = JSON.parse(
+      fs.readFileSync(path.join(resourcesDir, "bundle-manifest.json"), "utf8"),
+    );
+    expect(written.caCert).toEqual(manifest.caCert);
+  });
+
+  it("omits caCert from the manifest for a generic build", async () => {
+    const appOutDir = makeTempDir();
+    const manifest = await bundler.bundleCliAndSkills(makeContext(appOutDir), {
+      env: { BAYCLAW_SKIP_CLI_BUNDLE: "1" },
+      skillSourceDir: REAL_SKILL_DIR,
+      shellRoot: makeTempDir(),
+    });
+
+    expect(manifest.caCert).toBeUndefined();
+    expect(fs.existsSync(path.join(appOutDir, "resources", "certs"))).toBe(false);
+    const written = JSON.parse(
+      fs.readFileSync(
+        path.join(appOutDir, "resources", "bundle-manifest.json"),
+        "utf8",
+      ),
+    );
+    expect(written.caCert).toBeUndefined();
   });
 });

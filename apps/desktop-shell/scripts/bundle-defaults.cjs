@@ -1,10 +1,17 @@
 "use strict";
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { Buffer } = require("node:buffer");
 
 const SHELL_ROOT = path.resolve(__dirname, "..");
 const DEFAULTS_FILENAME = "shell-defaults.json";
+const CA_CERT_FILENAME = "ca-cert.pem";
+const MAX_CA_CERT_BYTES = 256 * 1024;
+const PRIVATE_KEY_PATTERN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i;
+const PEM_CERTIFICATE_PATTERN =
+  /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
 
 /**
  * Resolves the optional IT defaults file to bundle into the packaged app.
@@ -35,6 +42,92 @@ function resolveDefaultsSource({
     return { sourcePath: implicit, explicit: false };
   }
   return null;
+}
+
+/**
+ * Resolves the optional public CA certificate bundled into an enterprise build.
+ * - Explicit `BAYCLAW_CA_CERT_FILE` MUST exist (fails fast if missing).
+ * - Implicit `apps/desktop-shell/ca-cert.pem` is used only when present.
+ */
+function resolveCaCertSource({
+  shellRoot = SHELL_ROOT,
+  env = process.env,
+  existsSync = fs.existsSync,
+} = {}) {
+  const explicit =
+    typeof env.BAYCLAW_CA_CERT_FILE === "string"
+      ? env.BAYCLAW_CA_CERT_FILE.trim()
+      : "";
+  if (explicit) {
+    const resolved = path.resolve(explicit);
+    if (!existsSync(resolved)) {
+      throw new Error(
+        `BAYCLAW_CA_CERT_FILE does not exist: ${resolved}`,
+      );
+    }
+    return { sourcePath: resolved, explicit: true };
+  }
+
+  const implicit = path.join(shellRoot, CA_CERT_FILENAME);
+  if (existsSync(implicit)) {
+    return { sourcePath: implicit, explicit: false };
+  }
+  return null;
+}
+
+/**
+ * Reads and strictly validates a public CA certificate PEM before bundling.
+ * Only `CERTIFICATE` blocks are accepted: a private key is refused outright so
+ * an enterprise build can never ship a signing secret by accident.
+ */
+function loadAndValidateCaCertFile(filePath, readFileSync = fs.readFileSync) {
+  let raw;
+  try {
+    raw = readFileSync(filePath, "utf8");
+  } catch (error) {
+    throw new Error(
+      `Could not read CA certificate file ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  if (Buffer.byteLength(raw, "utf8") > MAX_CA_CERT_BYTES) {
+    throw new Error(
+      `CA certificate file ${filePath} is too large (limit ${MAX_CA_CERT_BYTES} bytes)`,
+    );
+  }
+
+  if (PRIVATE_KEY_PATTERN.test(raw)) {
+    throw new Error(
+      `Refusing to bundle ${filePath}: file contains a PRIVATE KEY. Bundle only the public root CA certificate (e.g. rootCA.pem).`,
+    );
+  }
+
+  const blocks = raw.match(PEM_CERTIFICATE_PATTERN);
+  if (!blocks || blocks.length === 0) {
+    throw new Error(`No PEM CERTIFICATE blocks found in ${filePath}`);
+  }
+
+  const certificates = [];
+  for (const block of blocks) {
+    try {
+      certificates.push(new crypto.X509Certificate(block));
+    } catch (error) {
+      throw new Error(
+        `Invalid X.509 certificate in ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  const pem = `${blocks.map((block) => block.trim()).join("\n")}\n`;
+  const sha256 = crypto.createHash("sha256").update(pem, "utf8").digest("hex");
+
+  return {
+    pem,
+    sha256,
+    certificateCount: certificates.length,
+    subject: certificates[0].subject,
+    fingerprint256: certificates[0].fingerprint256,
+  };
 }
 
 function loadConfigValidator() {
@@ -129,6 +222,9 @@ async function bundleDefaults(context) {
 bundleDefaults.default = bundleDefaults;
 bundleDefaults.resolveDefaultsSource = resolveDefaultsSource;
 bundleDefaults.loadAndValidateDefaultsFile = loadAndValidateDefaultsFile;
+bundleDefaults.resolveCaCertSource = resolveCaCertSource;
+bundleDefaults.loadAndValidateCaCertFile = loadAndValidateCaCertFile;
+bundleDefaults.CA_CERT_FILENAME = CA_CERT_FILENAME;
 bundleDefaults.resourcesDirForPack = resourcesDirForPack;
 
 module.exports = bundleDefaults;

@@ -332,6 +332,27 @@ async function bundleCliAndSkills(context, options = {}) {
     );
   }
 
+  const caFound = bundleDefaults.resolveCaCertSource({ shellRoot, env });
+  let caCertManifest = null;
+  if (caFound) {
+    const validated = bundleDefaults.loadAndValidateCaCertFile(caFound.sourcePath);
+    const destCaDir = path.join(resourcesDir, "certs");
+    const destCaPath = path.join(destCaDir, "bayclaw-ca.pem");
+    fs.mkdirSync(destCaDir, { recursive: true });
+    fs.writeFileSync(destCaPath, validated.pem, {
+      encoding: "utf8",
+      mode: 0o644,
+    });
+    caCertManifest = {
+      relativePath: "certs/bayclaw-ca.pem",
+      sha256: validated.sha256,
+      certificateCount: validated.certificateCount,
+    };
+    console.log(
+      `[desktop-shell] Bundled CA certificate (${validated.certificateCount} cert(s)) into ${destCaPath}`,
+    );
+  }
+
   const manifest = {
     schemaVersion: 1,
     appVersion,
@@ -344,6 +365,7 @@ async function bundleCliAndSkills(context, options = {}) {
         fileCount: skill.fileCount,
       },
     ],
+    ...(caCertManifest ? { caCert: caCertManifest } : {}),
   };
 
   const manifestPath = path.join(resourcesDir, "bundle-manifest.json");

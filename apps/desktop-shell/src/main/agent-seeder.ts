@@ -33,11 +33,18 @@ export interface BundledSkillManifest {
   fileCount: number;
 }
 
+export interface BundledCaCertManifest {
+  relativePath: string;
+  sha256: string;
+  certificateCount?: number;
+}
+
 export interface BundleManifest {
   schemaVersion: 1;
   appVersion: string;
   cli: BundledCliManifest | null;
   skills: BundledSkillManifest[];
+  caCert?: BundledCaCertManifest | null;
 }
 
 export interface AgentSkillTarget {
@@ -81,6 +88,7 @@ export type PathConfigStatus =
 export interface AgentSeedState {
   pathConfiguredOnce?: boolean;
   lastSeededCliSha256?: string;
+  lastSeededCaCertSha256?: string;
   seededSkills?: Record<string, string>;
   lastLegacyPromptKey?: string;
   updatedAt?: string;
@@ -98,6 +106,36 @@ export interface SeedCliResult {
   targetPath: string;
   version?: string;
   sha256?: string;
+  error?: string;
+}
+
+export type CaCertSeedStatus =
+  | "installed"
+  | "updated"
+  | "up_to_date"
+  | "skipped_symlink"
+  | "skipped_user_managed"
+  | "error";
+
+export interface SeedCaCertResult {
+  status: CaCertSeedStatus;
+  targetPath: string;
+  sha256?: string;
+  error?: string;
+}
+
+export type CliConfigSeedStatus =
+  | "installed"
+  | "updated"
+  | "up_to_date"
+  | "skipped_symlink"
+  | "skipped_other_server"
+  | "error";
+
+export interface SeedCliConfigResult {
+  status: CliConfigSeedStatus;
+  targetPath: string;
+  updatedFields?: string[];
   error?: string;
 }
 
@@ -137,6 +175,8 @@ export interface SeedRunReport {
   cli: SeedCliResult | null;
   path: EnsureCliPathResult | null;
   skills: SeedSkillTargetResult[];
+  caCert: SeedCaCertResult | null;
+  cliConfig: SeedCliConfigResult | null;
   counts: SeedCounts;
   error?: string;
 }
@@ -937,6 +977,292 @@ export function seedCliBinary(options: SeedCliBinaryOptions): SeedCliResult {
   };
 }
 
+export interface SeedCaCertOptions {
+  sourcePath: string;
+  bundledSha256?: string;
+  state: AgentSeedState;
+  forceReplace?: boolean;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+}
+
+export function resolveCaCertInstallPath(
+  options: { homeDir?: string } = {},
+): string {
+  const homeDir = options.homeDir ?? os.homedir();
+  return path.join(homeDir, ".multica", "certs", "bayclaw-ca.pem");
+}
+
+/**
+ * Installs the bundled public CA certificate next to the CLI config. A symlink,
+ * a directory, or a file the user replaces themselves is left untouched unless
+ * the caller explicitly forces a replacement.
+ */
+export function seedCaCert(options: SeedCaCertOptions): SeedCaCertResult {
+  const platform = options.platform ?? process.platform;
+  const targetPath = resolveCaCertInstallPath({
+    ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+  });
+
+  let sourceStat: ReturnType<typeof fs.lstatSync>;
+  try {
+    sourceStat = fs.lstatSync(options.sourcePath);
+  } catch {
+    return {
+      status: "error",
+      targetPath,
+      error: "Bundled CA certificate is missing",
+    };
+  }
+  if (!sourceStat.isFile() || sourceStat.size === 0) {
+    return {
+      status: "error",
+      targetPath,
+      error: "Bundled CA certificate is invalid or empty",
+    };
+  }
+
+  let sourceSha256: string;
+  try {
+    sourceSha256 = computeFileSha256(options.sourcePath);
+  } catch (error) {
+    return { status: "error", targetPath, error: errorMessage(error) };
+  }
+  if (options.bundledSha256 && sourceSha256 !== options.bundledSha256) {
+    return {
+      status: "error",
+      targetPath,
+      error: "Bundled CA certificate checksum mismatch",
+    };
+  }
+
+  let existing: ReturnType<typeof fs.lstatSync> | null = null;
+  try {
+    existing = fs.lstatSync(targetPath);
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") {
+      return { status: "error", targetPath, error: errorMessage(error) };
+    }
+  }
+
+  if (existing?.isSymbolicLink()) {
+    return { status: "skipped_symlink", targetPath };
+  }
+  if (existing?.isDirectory()) {
+    return {
+      status: "error",
+      targetPath,
+      error: "Target CA certificate path is a directory",
+    };
+  }
+  if (existing && !existing.isFile()) {
+    return {
+      status: "error",
+      targetPath,
+      error: "Target CA certificate path is not a regular file",
+    };
+  }
+
+  const certDir = path.dirname(targetPath);
+  const installCopy = (status: "installed" | "updated"): SeedCaCertResult => {
+    fs.mkdirSync(certDir, { recursive: true });
+    const tempPath = path.join(
+      certDir,
+      `.bayclaw-ca.pem.bayclaw-tmp-${process.pid}-${Date.now()}-${randomSuffix()}`,
+    );
+    try {
+      fs.writeFileSync(tempPath, fs.readFileSync(options.sourcePath), {
+        mode: 0o644,
+      });
+      if (platform !== "win32") fs.chmodSync(tempPath, 0o644);
+      const renamed = renameOverExisting(tempPath, targetPath, platform);
+      if (!renamed.ok) {
+        return { status: "error", targetPath, error: renamed.error };
+      }
+      return { status, targetPath, sha256: sourceSha256 };
+    } catch (error) {
+      fs.rmSync(tempPath, { force: true });
+      return { status: "error", targetPath, error: errorMessage(error) };
+    }
+  };
+
+  if (!existing) return installCopy("installed");
+
+  let existingSha256: string;
+  try {
+    existingSha256 = computeFileSha256(targetPath);
+  } catch (error) {
+    return { status: "error", targetPath, error: errorMessage(error) };
+  }
+
+  if (existingSha256 === sourceSha256) {
+    return { status: "up_to_date", targetPath, sha256: sourceSha256 };
+  }
+  if (
+    existingSha256 === options.state.lastSeededCaCertSha256 ||
+    options.forceReplace
+  ) {
+    return installCopy("updated");
+  }
+  return {
+    status: "skipped_user_managed",
+    targetPath,
+    sha256: existingSha256,
+  };
+}
+
+export interface SeedCliConfigOptions {
+  serverUrl?: string | null;
+  caCertPath?: string | null;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+}
+
+export function resolveCliConfigPath(
+  options: { homeDir?: string } = {},
+): string {
+  const homeDir = options.homeDir ?? os.homedir();
+  return path.join(homeDir, ".multica", "config.json");
+}
+
+function urlHost(raw: string): string {
+  try {
+    return new URL(raw).host.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Initializes `~/.multica/config.json` for a fresh user, or backfills
+ * `ca_cert_file` for a profile that already targets the same server host.
+ * Existing tokens, workspaces, servers, custom CA paths, and symlinks win.
+ */
+export function seedCliConfig(
+  options: SeedCliConfigOptions,
+): SeedCliConfigResult | null {
+  const platform = options.platform ?? process.platform;
+  const homeDir = options.homeDir ?? os.homedir();
+  const targetPath = resolveCliConfigPath({ homeDir });
+  const serverUrl = (options.serverUrl ?? "").trim().replace(/\/+$/, "");
+  const caCertPath = (options.caCertPath ?? "").trim();
+  if (!serverUrl && !caCertPath) return null;
+
+  let existing: ReturnType<typeof fs.lstatSync> | null = null;
+  try {
+    existing = fs.lstatSync(targetPath);
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") {
+      return { status: "error", targetPath, error: errorMessage(error) };
+    }
+  }
+
+  if (existing?.isSymbolicLink()) {
+    return { status: "skipped_symlink", targetPath };
+  }
+  if (existing?.isDirectory()) {
+    return { status: "error", targetPath, error: "CLI config path is a directory" };
+  }
+  if (existing && !existing.isFile()) {
+    return { status: "error", targetPath, error: "CLI config path is not a regular file" };
+  }
+
+  let parsed: unknown = {};
+  if (existing) {
+    try {
+      parsed = JSON.parse(fs.readFileSync(targetPath, "utf8"));
+    } catch {
+      return {
+        status: "error",
+        targetPath,
+        error: "Existing CLI config is not valid JSON",
+      };
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      status: "error",
+      targetPath,
+      error: "Existing CLI config is not valid JSON",
+    };
+  }
+
+  const existingConfig = parsed as Record<string, unknown>;
+  const next: Record<string, unknown> = { ...existingConfig };
+  const updatedFields: string[] = [];
+
+  const existingServerUrl =
+    typeof existingConfig.server_url === "string"
+      ? existingConfig.server_url.trim()
+      : "";
+  const existingAppUrl =
+    typeof existingConfig.app_url === "string"
+      ? existingConfig.app_url.trim()
+      : "";
+  const existingCaCert =
+    typeof existingConfig.ca_cert_file === "string"
+      ? existingConfig.ca_cert_file.trim()
+      : "";
+
+  if (serverUrl && existingServerUrl === "" && existingAppUrl === "") {
+    next.server_url = serverUrl;
+    updatedFields.push("server_url");
+    next.app_url = serverUrl;
+    updatedFields.push("app_url");
+  }
+
+  const effectiveServerUrl =
+    typeof next.server_url === "string" ? next.server_url.trim() : "";
+  const matchesShellHost = Boolean(
+    serverUrl &&
+      effectiveServerUrl &&
+      urlHost(effectiveServerUrl) !== "" &&
+      urlHost(effectiveServerUrl) === urlHost(serverUrl),
+  );
+  if (caCertPath && existingCaCert === "" && matchesShellHost) {
+    next.ca_cert_file = caCertPath;
+    updatedFields.push("ca_cert_file");
+  }
+
+  if (updatedFields.length === 0) {
+    if (
+      existingServerUrl !== "" &&
+      serverUrl &&
+      urlHost(existingServerUrl) !== urlHost(serverUrl)
+    ) {
+      return { status: "skipped_other_server", targetPath };
+    }
+    return { status: "up_to_date", targetPath };
+  }
+
+  const configDir = path.dirname(targetPath);
+  const tempPath = path.join(
+    configDir,
+    `.config.json.bayclaw-tmp-${process.pid}-${Date.now()}-${randomSuffix()}`,
+  );
+  try {
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(tempPath, `${JSON.stringify(next, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    if (platform !== "win32") fs.chmodSync(tempPath, 0o600);
+    const renamed = renameOverExisting(tempPath, targetPath, platform);
+    if (!renamed.ok) {
+      return { status: "error", targetPath, error: renamed.error };
+    }
+  } catch (error) {
+    fs.rmSync(tempPath, { force: true });
+    return { status: "error", targetPath, error: errorMessage(error) };
+  }
+
+  return {
+    status: existing ? "updated" : "installed",
+    targetPath,
+    updatedFields,
+  };
+}
+
 export interface InspectCliPathOptions {
   binDir: string;
   platform?: NodeJS.Platform;
@@ -1467,12 +1793,35 @@ export function readBundleManifest(
     };
   }
 
+  let caCert: BundledCaCertManifest | null = null;
+  if (candidate.caCert !== null && candidate.caCert !== undefined) {
+    const raw = candidate.caCert as Partial<BundledCaCertManifest>;
+    if (
+      typeof raw.relativePath !== "string" ||
+      typeof raw.sha256 !== "string" ||
+      !resolveInside(resourcesDir, raw.relativePath)
+    ) {
+      return {
+        manifest: null,
+        error: "Bundle manifest references a path outside the resources directory",
+      };
+    }
+    caCert = {
+      relativePath: raw.relativePath,
+      sha256: raw.sha256,
+      ...(typeof raw.certificateCount === "number"
+        ? { certificateCount: raw.certificateCount }
+        : {}),
+    };
+  }
+
   return {
     manifest: {
       schemaVersion: 1,
       appVersion: typeof candidate.appVersion === "string" ? candidate.appVersion : "",
       cli,
       skills: skills as BundledSkillManifest[],
+      ...(caCert ? { caCert } : {}),
     },
   };
 }
@@ -1488,6 +1837,9 @@ export function loadSeedState(userDataDir: string): AgentSeedState {
       ...(state.pathConfiguredOnce === true ? { pathConfiguredOnce: true } : {}),
       ...(typeof state.lastSeededCliSha256 === "string"
         ? { lastSeededCliSha256: state.lastSeededCliSha256 }
+        : {}),
+      ...(typeof state.lastSeededCaCertSha256 === "string"
+        ? { lastSeededCaCertSha256: state.lastSeededCaCertSha256 }
         : {}),
       ...(state.seededSkills && typeof state.seededSkills === "object"
         ? { seededSkills: state.seededSkills }
@@ -1530,6 +1882,8 @@ export interface SeedBundledCliAndSkillsOptions extends FsLike {
   ensurePath?: boolean;
   forceReplaceCli?: boolean;
   forceReplaceSkills?: boolean;
+  forceReplaceCaCert?: boolean;
+  serverUrl?: string | null;
   platform?: NodeJS.Platform;
   homeDir?: string;
   env?: Env;
@@ -1596,6 +1950,8 @@ export function seedBundledCliAndSkills(
     cli: null,
     path: null,
     skills: [],
+    caCert: null,
+    cliConfig: null,
     counts: emptyCounts(),
     ...(error ? { error } : {}),
   });
@@ -1709,6 +2065,48 @@ export function seedBundledCliAndSkills(
     }
   }
 
+  let caCert: SeedCaCertResult | null = null;
+  if (manifest.caCert) {
+    const caSource = resolveInside(options.resourcesDir, manifest.caCert.relativePath);
+    if (!caSource) {
+      return unavailable("Bundle manifest references a path outside the resources directory");
+    }
+    caCert = seedCaCert({
+      sourcePath: caSource,
+      bundledSha256: manifest.caCert.sha256,
+      state,
+      forceReplace: options.forceReplaceCaCert ?? false,
+      platform,
+      homeDir,
+    });
+    if (
+      caCert.sha256 &&
+      (caCert.status === "installed" ||
+        caCert.status === "updated" ||
+        caCert.status === "up_to_date")
+    ) {
+      state.lastSeededCaCertSha256 = caCert.sha256;
+    }
+  }
+
+  const usableCaCertPath =
+    caCert &&
+    (caCert.status === "installed" ||
+      caCert.status === "updated" ||
+      caCert.status === "up_to_date")
+      ? caCert.targetPath
+      : null;
+
+  let cliConfig: SeedCliConfigResult | null = null;
+  if ((options.serverUrl ?? "").trim() || usableCaCertPath) {
+    cliConfig = seedCliConfig({
+      serverUrl: options.serverUrl,
+      caCertPath: usableCaCertPath,
+      platform,
+      homeDir,
+    });
+  }
+
   state.updatedAt = new Date().toISOString();
   try {
     saveSeedState(options.userDataDir, state, platform);
@@ -1722,6 +2120,8 @@ export function seedBundledCliAndSkills(
     cli,
     path: pathResult,
     skills: skillResults,
+    caCert,
+    cliConfig,
     counts,
   };
 }
@@ -1764,6 +2164,40 @@ function pathStatusLabel(status: PathConfigStatus): string {
   }
 }
 
+function caCertStatusLabel(status: CaCertSeedStatus): string {
+  switch (status) {
+    case "installed":
+      return "installed";
+    case "updated":
+      return "updated";
+    case "up_to_date":
+      return "up to date";
+    case "skipped_symlink":
+      return "skipped (managed by a symlink)";
+    case "skipped_user_managed":
+      return "skipped (custom file)";
+    default:
+      return "failed";
+  }
+}
+
+function cliConfigStatusLabel(status: CliConfigSeedStatus): string {
+  switch (status) {
+    case "installed":
+      return "initialized";
+    case "updated":
+      return "updated";
+    case "up_to_date":
+      return "up to date";
+    case "skipped_symlink":
+      return "skipped (managed by a symlink)";
+    case "skipped_other_server":
+      return "skipped (other server)";
+    default:
+      return "failed";
+  }
+}
+
 /** Builds a compact, scannable dialog summary from a seed report. */
 export function formatSeedSummary(
   report: SeedRunReport,
@@ -1784,6 +2218,7 @@ export function formatSeedSummary(
 
   const hasSkippedCustom =
     report.cli?.status === "skipped_user_managed" ||
+    report.caCert?.status === "skipped_user_managed" ||
     report.skills.some(
       (entry) =>
         entry.result.status === "skipped_user_managed" ||
@@ -1825,6 +2260,31 @@ export function formatSeedSummary(
     }
   }
 
+  if (report.caCert) {
+    const caErr =
+      report.caCert.status === "error" && report.caCert.error
+        ? ` (${report.caCert.error})`
+        : "";
+    lines.push(
+      `CA certificate: ${caCertStatusLabel(report.caCert.status)}${caErr}`,
+    );
+    lines.push(`Location: ${report.caCert.targetPath}`);
+  }
+
+  if (report.cliConfig) {
+    const fields = report.cliConfig.updatedFields?.length
+      ? ` (${report.cliConfig.updatedFields.join(", ")})`
+      : "";
+    const configErr =
+      report.cliConfig.status === "error" && report.cliConfig.error
+        ? ` (${report.cliConfig.error})`
+        : "";
+    lines.push(
+      `CLI config: ${cliConfigStatusLabel(report.cliConfig.status)}${fields}${configErr}`,
+    );
+    lines.push(`Location: ${report.cliConfig.targetPath}`);
+  }
+
   const { counts } = report;
   const total = report.skills.length;
   const changed = counts.installed + counts.updated;
@@ -1864,12 +2324,23 @@ export function formatSeedSummary(
     lines.push(`Failed: ${failedAgents.join(", ")}.`);
   }
 
+  const caOrConfigChanged =
+    report.caCert?.status === "installed" ||
+    report.caCert?.status === "updated" ||
+    report.cliConfig?.status === "installed" ||
+    report.cliConfig?.status === "updated";
+
   let message: string;
   if (hasSkippedCustom) {
     message = "BayClaw CLI & agent skills synced; custom items were left untouched.";
-  } else if (counts.errors > 0 || report.cli?.status === "error") {
+  } else if (
+    counts.errors > 0 ||
+    report.cli?.status === "error" ||
+    report.caCert?.status === "error" ||
+    report.cliConfig?.status === "error"
+  ) {
     message = "BayClaw CLI & agent skills sync finished with errors.";
-  } else if (changed === 0 && counts.skippedSymlink === 0) {
+  } else if (changed === 0 && !caOrConfigChanged && counts.skippedSymlink === 0) {
     message = "BayClaw CLI & agent skills are up to date.";
   } else {
     message = "BayClaw CLI & agent skills are ready.";

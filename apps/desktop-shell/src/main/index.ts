@@ -787,6 +787,11 @@ function applyConfig(config: ShellConfig): void {
   createMainWindow(config);
   void ensureCollabSpaceHost();
   flushPendingProtocolPaths();
+
+  if (!seedInProgress && (app.isPackaged || process.env.BAYCLAW_AUTO_SEED === "1")) {
+    clearStartupSeedTimer();
+    void runStartupAutoSeed();
+  }
 }
 
 function registerIpcHandlers(): void {
@@ -1059,6 +1064,8 @@ function runSeed(options: {
     resourcesDir: process.resourcesPath,
     userDataDir: app.getPath("userData"),
     ...options,
+    serverUrl: currentConfig?.serverUrl ?? null,
+    forceReplaceCaCert: options.forceReplaceCli ?? false,
   });
 }
 

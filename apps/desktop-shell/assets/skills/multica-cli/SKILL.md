@@ -60,6 +60,11 @@ multica login     # interactive auth + workspace setup
 multica setup     # alternative: configure CLI, authenticate, start the daemon
 ```
 
+Self-hosted HTTPS deployments with an internal CA use `ca_cert_file` (or
+`MULTICA_CA_CERT_FILE`). BayClaw Desktop seeds it automatically when the build
+bundles a root CA; set it manually with
+`multica config set ca_cert_file <path>` otherwise.
+
 Discover scope, then prefer explicit flags when the user names them:
 
 ```bash

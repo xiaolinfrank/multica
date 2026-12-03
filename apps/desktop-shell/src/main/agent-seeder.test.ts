@@ -1,4 +1,5 @@
 // @vitest-environment node
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,10 +18,14 @@ import {
   inspectCliPath,
   loadSeedState,
   readBundleManifest,
+  resolveCaCertInstallPath,
+  resolveCliConfigPath,
   resolveCliInstallPath,
   saveSeedState,
   seedBundledCliAndSkills,
+  seedCaCert,
   seedCliBinary,
+  seedCliConfig,
   seedSkillToTarget,
   shouldShowLegacyMigrationPrompt,
   type AgentSeedState,
@@ -836,6 +841,8 @@ describe("bundle manifest handling and the orchestrator", () => {
           result: { status: "skipped_user_managed", targetPath: "/c" },
         },
       ],
+      caCert: null,
+      cliConfig: null,
       counts: {
         installed: 1,
         updated: 0,
@@ -959,6 +966,8 @@ describe("bundle manifest handling and the orchestrator", () => {
           result: { status: "error", targetPath: "/c", error: "EACCES" },
         },
       ],
+      caCert: null,
+      cliConfig: null,
       counts: {
         installed: 0,
         updated: 0,
@@ -1124,6 +1133,8 @@ describe("legacy migration detection and prompts", () => {
           result: { status: "up_to_date", targetPath: "/a" },
         },
       ],
+      caCert: null,
+      cliConfig: null,
       counts: {
         installed: 0,
         updated: 0,
@@ -1329,5 +1340,436 @@ describe("legacy migration detection and prompts", () => {
       pathConfiguredOnce: true,
       lastLegacyPromptKey: "legacy-key",
     });
+  });
+});
+
+describe("seedCaCert", () => {
+  const CA_FIXTURE = path.join(__dirname, "__fixtures__", "test-root-ca.pem");
+  const OTHER_CA_FIXTURE = path.join(__dirname, "__fixtures__", "test-leaf.pem");
+
+  function sha256File(filePath: string): string {
+    return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+  }
+
+  it("installs the bundled certificate into ~/.multica/certs with 0644", () => {
+    const home = makeTempDir();
+    const result = seedCaCert({
+      sourcePath: CA_FIXTURE,
+      state: {},
+      platform: "darwin",
+      homeDir: home,
+    });
+
+    const target = resolveCaCertInstallPath({ homeDir: home });
+    expect(target).toBe(path.join(home, ".multica", "certs", "bayclaw-ca.pem"));
+    expect(result).toEqual({
+      status: "installed",
+      targetPath: target,
+      sha256: sha256File(CA_FIXTURE),
+    });
+    expect(fs.readFileSync(target)).toEqual(fs.readFileSync(CA_FIXTURE));
+    expect(fs.statSync(target).mode & 0o777).toBe(0o644);
+  });
+
+  it("reports up_to_date for identical content", () => {
+    const home = makeTempDir();
+    seedCaCert({ sourcePath: CA_FIXTURE, state: {}, platform: "darwin", homeDir: home });
+    const result = seedCaCert({
+      sourcePath: CA_FIXTURE,
+      state: {},
+      platform: "darwin",
+      homeDir: home,
+    });
+    expect(result.status).toBe("up_to_date");
+    expect(result.sha256).toBe(sha256File(CA_FIXTURE));
+  });
+
+  it("updates a certificate the seeder previously wrote", () => {
+    const home = makeTempDir();
+    const target = resolveCaCertInstallPath({ homeDir: home });
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(OTHER_CA_FIXTURE, target);
+    const previousSha = sha256File(OTHER_CA_FIXTURE);
+
+    const result = seedCaCert({
+      sourcePath: CA_FIXTURE,
+      state: { lastSeededCaCertSha256: previousSha },
+      platform: "darwin",
+      homeDir: home,
+    });
+
+    expect(result.status).toBe("updated");
+    expect(result.sha256).toBe(sha256File(CA_FIXTURE));
+    expect(fs.readFileSync(target)).toEqual(fs.readFileSync(CA_FIXTURE));
+  });
+
+  it("replaces a user-managed certificate only when forced", () => {
+    const home = makeTempDir();
+    const target = resolveCaCertInstallPath({ homeDir: home });
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(OTHER_CA_FIXTURE, target);
+
+    const skipped = seedCaCert({
+      sourcePath: CA_FIXTURE,
+      state: {},
+      platform: "darwin",
+      homeDir: home,
+    });
+    expect(skipped.status).toBe("skipped_user_managed");
+    expect(skipped.sha256).toBe(sha256File(OTHER_CA_FIXTURE));
+    expect(fs.readFileSync(target)).toEqual(fs.readFileSync(OTHER_CA_FIXTURE));
+
+    const forced = seedCaCert({
+      sourcePath: CA_FIXTURE,
+      state: {},
+      forceReplace: true,
+      platform: "darwin",
+      homeDir: home,
+    });
+    expect(forced.status).toBe("updated");
+    expect(fs.readFileSync(target)).toEqual(fs.readFileSync(CA_FIXTURE));
+  });
+
+  it("never touches a symlinked certificate path", () => {
+    const home = makeTempDir();
+    const target = resolveCaCertInstallPath({ homeDir: home });
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const userFile = path.join(home, "managed-root.pem");
+    fs.copyFileSync(OTHER_CA_FIXTURE, userFile);
+    fs.symlinkSync(userFile, target);
+
+    const result = seedCaCert({
+      sourcePath: CA_FIXTURE,
+      state: {},
+      forceReplace: true,
+      platform: "darwin",
+      homeDir: home,
+    });
+
+    expect(result.status).toBe("skipped_symlink");
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(userFile)).toEqual(fs.readFileSync(OTHER_CA_FIXTURE));
+  });
+
+  it("fails on a checksum mismatch or a directory target", () => {
+    const home = makeTempDir();
+    const mismatch = seedCaCert({
+      sourcePath: CA_FIXTURE,
+      bundledSha256: "0".repeat(64),
+      state: {},
+      platform: "darwin",
+      homeDir: home,
+    });
+    expect(mismatch.status).toBe("error");
+    expect(mismatch.error).toMatch(/checksum mismatch/);
+
+    const target = resolveCaCertInstallPath({ homeDir: home });
+    fs.mkdirSync(target, { recursive: true });
+    const directory = seedCaCert({
+      sourcePath: CA_FIXTURE,
+      state: {},
+      platform: "darwin",
+      homeDir: home,
+    });
+    expect(directory.status).toBe("error");
+    expect(directory.error).toMatch(/is a directory/);
+  });
+});
+
+describe("seedCliConfig", () => {
+  const CA_PATH = "/Users/tester/.multica/certs/bayclaw-ca.pem";
+  const SHELL_URL = "https://10.35.178.181:13000";
+
+  function readConfig(home: string): Record<string, unknown> {
+    return JSON.parse(
+      fs.readFileSync(resolveCliConfigPath({ homeDir: home }), "utf8"),
+    );
+  }
+
+  function writeConfig(home: string, value: unknown): void {
+    const target = resolveCliConfigPath({ homeDir: home });
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(
+      target,
+      typeof value === "string" ? value : `${JSON.stringify(value, null, 2)}\n`,
+    );
+  }
+
+  it("returns null when there is nothing to seed", () => {
+    expect(
+      seedCliConfig({ platform: "darwin", homeDir: makeTempDir() }),
+    ).toBeNull();
+  });
+
+  it("initializes a fresh config with 0600 permissions", () => {
+    const home = makeTempDir();
+    const result = seedCliConfig({
+      serverUrl: `${SHELL_URL}/`,
+      caCertPath: ` ${CA_PATH} `,
+      platform: "darwin",
+      homeDir: home,
+    });
+
+    const target = resolveCliConfigPath({ homeDir: home });
+    expect(result).toEqual({
+      status: "installed",
+      targetPath: target,
+      updatedFields: ["server_url", "app_url", "ca_cert_file"],
+    });
+    expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+    expect(readConfig(home)).toEqual({
+      server_url: SHELL_URL,
+      app_url: SHELL_URL,
+      ca_cert_file: CA_PATH,
+    });
+  });
+
+  it("preserves tokens, workspaces, and unknown fields when adding ca_cert_file", () => {
+    const home = makeTempDir();
+    writeConfig(home, {
+      server_url: SHELL_URL,
+      token: "secret-token",
+      workspace_id: "ws-1",
+      unknown_field: { nested: true },
+    });
+
+    const result = seedCliConfig({
+      serverUrl: SHELL_URL,
+      caCertPath: CA_PATH,
+      platform: "darwin",
+      homeDir: home,
+    });
+
+    expect(result?.status).toBe("updated");
+    expect(result?.updatedFields).toEqual(["ca_cert_file"]);
+    expect(readConfig(home)).toEqual({
+      server_url: SHELL_URL,
+      token: "secret-token",
+      workspace_id: "ws-1",
+      unknown_field: { nested: true },
+      ca_cert_file: CA_PATH,
+    });
+  });
+
+  it("matches the same host and port across schemes", () => {
+    const home = makeTempDir();
+    writeConfig(home, {
+      server_url: "http://10.35.178.181:13000",
+      token: "secret-token",
+    });
+
+    const result = seedCliConfig({
+      serverUrl: "https://10.35.178.181:13000",
+      caCertPath: CA_PATH,
+      platform: "darwin",
+      homeDir: home,
+    });
+
+    expect(result?.status).toBe("updated");
+    expect(result?.updatedFields).toEqual(["ca_cert_file"]);
+    expect(readConfig(home)).toEqual({
+      server_url: "http://10.35.178.181:13000",
+      token: "secret-token",
+      ca_cert_file: CA_PATH,
+    });
+  });
+
+  it.each([
+    "http://10.35.178.181:18080",
+    "http://localhost:18080",
+    "https://api.multica.ai",
+  ])("leaves a profile pointing at another server untouched (%s)", (serverUrl) => {
+    const home = makeTempDir();
+    writeConfig(home, { server_url: serverUrl, token: "secret-token" });
+    const target = resolveCliConfigPath({ homeDir: home });
+    const before = fs.readFileSync(target);
+
+    const result = seedCliConfig({
+      serverUrl: SHELL_URL,
+      caCertPath: CA_PATH,
+      platform: "darwin",
+      homeDir: home,
+    });
+
+    expect(result?.status).toBe("skipped_other_server");
+    expect(fs.readFileSync(target)).toEqual(before);
+  });
+
+  it("leaves an existing custom ca_cert_file untouched", () => {
+    const home = makeTempDir();
+    writeConfig(home, {
+      server_url: SHELL_URL,
+      ca_cert_file: "/custom/rootCA.pem",
+    });
+    const target = resolveCliConfigPath({ homeDir: home });
+    const before = fs.readFileSync(target);
+
+    const result = seedCliConfig({
+      serverUrl: SHELL_URL,
+      caCertPath: CA_PATH,
+      platform: "darwin",
+      homeDir: home,
+    });
+
+    expect(result?.status).toBe("up_to_date");
+    expect(fs.readFileSync(target)).toEqual(before);
+  });
+
+  it("never follows a symlinked config and never clobbers malformed JSON", () => {
+    const home = makeTempDir();
+    const target = resolveCliConfigPath({ homeDir: home });
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const realConfig = path.join(home, "dotfiles-config.json");
+    fs.writeFileSync(realConfig, `${JSON.stringify({ server_url: SHELL_URL })}\n`);
+    fs.symlinkSync(realConfig, target);
+
+    expect(
+      seedCliConfig({
+        serverUrl: SHELL_URL,
+        caCertPath: CA_PATH,
+        platform: "darwin",
+        homeDir: home,
+      })?.status,
+    ).toBe("skipped_symlink");
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(realConfig, "utf8")).toBe(
+      `${JSON.stringify({ server_url: SHELL_URL })}\n`,
+    );
+
+    const brokenHome = makeTempDir();
+    writeConfig(brokenHome, "{ broken");
+    const brokenTarget = resolveCliConfigPath({ homeDir: brokenHome });
+    const before = fs.readFileSync(brokenTarget);
+
+    const malformed = seedCliConfig({
+      serverUrl: SHELL_URL,
+      caCertPath: CA_PATH,
+      platform: "darwin",
+      homeDir: brokenHome,
+    });
+    expect(malformed?.status).toBe("error");
+    expect(malformed?.error).toMatch(/not valid JSON/);
+    expect(fs.readFileSync(brokenTarget)).toEqual(before);
+  });
+
+  it("reports an error for a directory config path", () => {
+    const home = makeTempDir();
+    const target = resolveCliConfigPath({ homeDir: home });
+    fs.mkdirSync(target, { recursive: true });
+
+    const result = seedCliConfig({
+      serverUrl: SHELL_URL,
+      caCertPath: CA_PATH,
+      platform: "darwin",
+      homeDir: home,
+    });
+    expect(result?.status).toBe("error");
+    expect(result?.error).toMatch(/CLI config path is a directory/);
+  });
+});
+
+describe("CA certificate and CLI config end-to-end seeding", () => {
+  const CA_FIXTURE = path.join(__dirname, "__fixtures__", "test-root-ca.pem");
+
+  it("seeds the bundled CA certificate and initializes ~/.multica/config.json", () => {
+    const resourcesDir = makeTempDir();
+    const skillDir = path.join(resourcesDir, "skills", "multica-cli");
+    makeSkillTree(skillDir);
+    const caTarget = writeFile(
+      resourcesDir,
+      "certs/bayclaw-ca.pem",
+      fs.readFileSync(CA_FIXTURE, "utf8"),
+    );
+    const caSha = computeFileSha256(caTarget);
+    fs.writeFileSync(
+      path.join(resourcesDir, "bundle-manifest.json"),
+      `${JSON.stringify(
+        {
+          schemaVersion: 1,
+          appVersion: "0.3.2",
+          cli: null,
+          skills: [
+            {
+              name: "multica-cli",
+              relativePath: "skills/multica-cli",
+              sha256: computeDirectorySha256(skillDir),
+              fileCount: 3,
+            },
+          ],
+          caCert: {
+            relativePath: "certs/bayclaw-ca.pem",
+            sha256: caSha,
+            certificateCount: 1,
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+
+    const home = makeTempDir();
+    const userDataDir = makeTempDir();
+    const report = seedBundledCliAndSkills({
+      resourcesDir,
+      userDataDir,
+      serverUrl: "https://10.35.178.181:13000",
+      platform: "darwin",
+      homeDir: home,
+      env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" },
+      applicationsDir: path.join(home, "Applications"),
+      ensurePath: false,
+    });
+
+    const installedPath = resolveCaCertInstallPath({ homeDir: home });
+    expect(report.available).toBe(true);
+    expect(report.caCert).toEqual({
+      status: "installed",
+      targetPath: installedPath,
+      sha256: caSha,
+    });
+    expect(report.cliConfig).toEqual({
+      status: "installed",
+      targetPath: resolveCliConfigPath({ homeDir: home }),
+      updatedFields: ["server_url", "app_url", "ca_cert_file"],
+    });
+    expect(fs.readFileSync(installedPath)).toEqual(fs.readFileSync(caTarget));
+    expect(
+      JSON.parse(fs.readFileSync(resolveCliConfigPath({ homeDir: home }), "utf8")),
+    ).toEqual({
+      server_url: "https://10.35.178.181:13000",
+      app_url: "https://10.35.178.181:13000",
+      ca_cert_file: installedPath,
+    });
+
+    const state = JSON.parse(
+      fs.readFileSync(path.join(userDataDir, SEED_STATE_FILENAME), "utf8"),
+    ) as AgentSeedState;
+    expect(state.lastSeededCaCertSha256).toBe(caSha);
+
+    const summary = formatSeedSummary(report);
+    expect(summary.detail).toContain("CA certificate: installed");
+    expect(summary.detail).toContain("CLI config: initialized");
+  });
+
+  it("rejects a manifest whose caCert path escapes the resources directory", () => {
+    const resourcesDir = makeTempDir();
+    fs.writeFileSync(
+      path.join(resourcesDir, "bundle-manifest.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        appVersion: "0.3.2",
+        cli: null,
+        skills: [],
+        caCert: {
+          relativePath: "../evil.pem",
+          sha256: "0".repeat(64),
+          certificateCount: 1,
+        },
+      }),
+    );
+
+    const read = readBundleManifest(resourcesDir);
+    expect(read.manifest).toBeNull();
+    expect(read.error).toMatch(/outside the resources directory/);
   });
 });

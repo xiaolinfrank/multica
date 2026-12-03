@@ -118,6 +118,34 @@ The NAS host is normally discovered from `${serverUrl}/api/config`
 (`collab_space_host`). The override exists for deployments that expose it at a
 different address or block the discovery request.
 
+#### Enterprise CA certificate
+
+An enterprise build can also bundle the public root CA certificate of an
+internal HTTPS deployment (for example a mkcert `rootCA.pem`):
+
+- Copy it to `apps/desktop-shell/ca-cert.pem` (gitignored), pass
+  `BAYCLAW_CA_CERT_FILE=/path/to/rootCA.pem`, or use `-- --ca-cert=/path/to/rootCA.pem`.
+- The file must contain at least one `CERTIFICATE` PEM block and is limited to
+  256 KiB. Every block is parsed as a real X.509 certificate.
+- A file containing a `PRIVATE KEY` block is rejected outright: bundle only the
+  public root CA, never a signing key.
+- The normalized certificate is written to the packaged
+  `Resources/certs/bayclaw-ca.pem` and recorded under `caCert` in
+  `bundle-manifest.json`.
+
+At runtime the shell installs it non-destructively to
+`~/.multica/certs/bayclaw-ca.pem` and wires it into the CLI config:
+
+- A symlinked certificate or config file is never touched.
+- A certificate the user replaced is left alone unless the user explicitly
+  chooses `Overwrite Custom…`.
+- `~/.multica/config.json` is created with `0600` permissions for a fresh user,
+  setting `server_url`, `app_url`, and `ca_cert_file`.
+- An existing profile is only extended with `ca_cert_file` when it already
+  points at the same host and port, and only when it has no custom
+  `ca_cert_file`. Tokens, workspaces, unknown fields, and profiles for other
+  servers are preserved untouched.
+
 ## Packaging
 
 ```bash
@@ -126,6 +154,9 @@ pnpm --filter @bayclaw/desktop-shell package:win
 
 # Enterprise preconfigured build (file validated and bundled into Resources/)
 BAYCLAW_DEFAULTS_FILE=/path/to/shell-defaults.json pnpm --filter @bayclaw/desktop-shell package:mac
+
+# Preconfigured build with an internal root CA as well
+pnpm --filter @bayclaw/desktop-shell package:mac -- --defaults=/path/to/shell-defaults.json --ca-cert=/path/to/rootCA.pem
 ```
 
 Artifacts land in `release/` (`bayclaw-shell-<version>-mac-<arch>.{dmg,zip}`,
@@ -142,6 +173,7 @@ OS/arch and the `multica-cli` Agent skill:
 BayClaw.app/Contents/Resources/     (or resources/ next to BayClaw.exe)
   cli/multica[.exe]                 compiled from server/cmd/multica
   skills/multica-cli/               SKILL.md, agents/, references/
+  certs/bayclaw-ca.pem              optional enterprise root CA
   bundle-manifest.json              versions, SHA-256 digests, file counts
 ```
 
@@ -195,6 +227,10 @@ Guardrails — the seeder is non-destructive by design:
   an optional manifest `sha256` is enforced when supplied.
 - Config roots are not created for Agents that are not installed, except
   `~/.agents/skills`.
+- The enterprise CA certificate and `~/.multica/config.json` follow the same
+  rules: symlinks, custom certificates, other-server profiles, and malformed
+  JSON are never overwritten. `config.json` is written with `0600` because it
+  may hold a token.
 
 Packaging flags:
 
@@ -202,6 +238,7 @@ Packaging flags:
 | --- | --- |
 | `BAYCLAW_SKIP_CLI_BUNDLE` | `1` packages without the CLI (skill and manifest still ship). |
 | `BAYCLAW_CLI_BINARY_PATH` | Copies a prebuilt CLI instead of compiling one; optional `BAYCLAW_CLI_VERSION` / `BAYCLAW_CLI_COMMIT` label the manifest. |
+| `BAYCLAW_CA_CERT_FILE` | Bundles a public root CA PEM (also `--ca-cert=…` or an implicit `ca-cert.pem`); private keys are rejected. |
 
 Runtime flags:
 
