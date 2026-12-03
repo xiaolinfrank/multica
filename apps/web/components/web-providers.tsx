@@ -56,6 +56,19 @@ function deriveWsUrl(): string | undefined {
 const WEB_VERSION =
   process.env.NEXT_PUBLIC_APP_VERSION || packageJson.version || "dev";
 
+// Clearing the session also clears the OS dock/tray badge, which the thin
+// desktop shell mirrors from the previous user's unread counts.
+function handleLogout(): void {
+  clearLoggedInCookie();
+  if (typeof window !== "undefined") {
+    (
+      window as unknown as {
+        desktopAPI?: { setUnreadBadge?: (count: number) => void };
+      }
+    ).desktopAPI?.setUnreadBadge?.(0);
+  }
+}
+
 registerEE();
 
 export function WebProviders({
@@ -95,7 +108,7 @@ export function WebProviders({
             wsUrl={wsUrl || deriveWsUrl()}
             cookieAuth={cookieAuth}
             onLogin={setLoggedInCookie}
-            onLogout={clearLoggedInCookie}
+            onLogout={handleLogout}
             identity={identity}
             locale={locale}
             resources={resources}

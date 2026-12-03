@@ -13,6 +13,7 @@ export {
   requestWebNotificationPermission,
   showWebNotification,
   showSystemNotification,
+  hasNativeNotificationBridge,
   systemNotificationSuppressedByFocus,
   systemNotificationPath,
   type SystemNotificationPayload,

@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getWebNotificationPermission,
+  hasNativeNotificationBridge,
   isWebNotificationSupported,
   registerSystemNotificationClickHandler,
   requestWebNotificationPermission,
+  showSystemNotification,
   showWebNotification,
   systemNotificationPath,
+  systemNotificationSuppressedByFocus,
   type SystemNotificationPayload,
 } from "./system-notification";
 
@@ -56,6 +59,8 @@ afterEach(() => {
   FakeNotification.requestPermission.mockClear();
   registerSystemNotificationClickHandler(null);
   delete (globalThis as Record<string, unknown>).window;
+  delete (globalThis as Record<string, unknown>).desktopAPI;
+  delete (globalThis as Record<string, unknown>).document;
 });
 
 describe("isWebNotificationSupported / getWebNotificationPermission", () => {
@@ -157,5 +162,66 @@ describe("showWebNotification", () => {
     }
     installWindow(ThrowingNotification);
     expect(() => showWebNotification(payload())).not.toThrow();
+  });
+});
+
+describe("hasNativeNotificationBridge / systemNotificationSuppressedByFocus", () => {
+  function installDesktopAPI(value: unknown): void {
+    (globalThis as Record<string, unknown>).desktopAPI = value;
+  }
+
+  function installDocument(focused: boolean): void {
+    (globalThis as Record<string, unknown>).document = { hasFocus: () => focused };
+  }
+
+  it("is false without a desktopAPI", () => {
+    expect(hasNativeNotificationBridge()).toBe(false);
+  });
+
+  it("is false when showNotification is missing or not a function", () => {
+    installDesktopAPI({});
+    expect(hasNativeNotificationBridge()).toBe(false);
+    installDesktopAPI({ showNotification: "nope" });
+    expect(hasNativeNotificationBridge()).toBe(false);
+  });
+
+  it("is true when showNotification is a function, even for the thin shell", () => {
+    installDesktopAPI({ shellKind: "thin", showNotification: vi.fn() });
+    expect(hasNativeNotificationBridge()).toBe(true);
+  });
+
+  it("suppresses web notifications on web focus but not on the native bridge", () => {
+    installDocument(true);
+    expect(systemNotificationSuppressedByFocus()).toBe(true);
+
+    installDesktopAPI({ shellKind: "thin", showNotification: vi.fn() });
+    expect(systemNotificationSuppressedByFocus()).toBe(false);
+  });
+
+  it("does not suppress when the document is unfocused", () => {
+    installDocument(false);
+    expect(systemNotificationSuppressedByFocus()).toBe(false);
+  });
+});
+
+describe("showSystemNotification", () => {
+  it("routes to desktopAPI.showNotification without constructing a browser notification", () => {
+    const showNotification = vi.fn();
+    (globalThis as Record<string, unknown>).desktopAPI = { showNotification };
+    installWindow(FakeNotification);
+
+    const next = payload();
+    showSystemNotification(next);
+
+    expect(showNotification).toHaveBeenCalledWith(next);
+    expect(created).toHaveLength(0);
+  });
+
+  it("falls back to showWebNotification when no native bridge exists", () => {
+    installWindow(FakeNotification);
+
+    showSystemNotification(payload());
+
+    expect(created).toHaveLength(1);
   });
 });

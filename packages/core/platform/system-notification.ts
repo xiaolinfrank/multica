@@ -45,9 +45,14 @@ function getNativeNotificationAPI() {
   }).desktopAPI;
 }
 
+/** True when an Electron host exposes native OS notification delivery. */
+export function hasNativeNotificationBridge(): boolean {
+  return typeof getNativeNotificationAPI()?.showNotification === "function";
+}
+
 /** Native main owns app-wide focus; Electron's DOM focus can remain stale. */
 export function systemNotificationSuppressedByFocus(): boolean {
-  return !getNativeNotificationAPI()?.showNotification &&
+  return !hasNativeNotificationBridge() &&
     typeof document !== "undefined" && document.hasFocus();
 }
 

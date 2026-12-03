@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import {
   getWebNotificationPermission,
+  hasNativeNotificationBridge,
   isWebNotificationSupported,
   requestWebNotificationPermission,
   type WebNotificationPermission,
@@ -16,9 +17,18 @@ import { SettingsCard, SettingsRow } from "./settings-layout";
  * Whether the browser-permission row exists on this platform: web only, and
  * only where the Notification API is present. The settings search index reads
  * this too, so search never offers a row the page will not render.
+ *
+ * `isDesktopShell()` only recognizes the full Electron app (`pickDirectory`), so
+ * also exclude any host exposing the native notification bridge — the thin
+ * remote-loading shell delivers banners through the OS, where a browser
+ * permission row would be misleading.
  */
 export function browserNotificationSettingAvailable(): boolean {
-  return !isDesktopShell() && isWebNotificationSupported();
+  return (
+    !isDesktopShell() &&
+    !hasNativeNotificationBridge() &&
+    isWebNotificationSupported()
+  );
 }
 
 /**
