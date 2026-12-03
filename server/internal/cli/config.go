@@ -26,6 +26,13 @@ type CLIConfig struct {
 	WorkspaceID string `json:"workspace_id,omitempty"`
 	Token       string `json:"token,omitempty"`
 
+	// CACertFile is a PEM bundle of extra root CAs the CLI and daemon should
+	// trust — typically the private root CA of a self-hosted deployment. It is
+	// additive: the platform root store is kept, so public certificates still
+	// verify normally. Resolution precedence (highest wins):
+	// MULTICA_CA_CERT_FILE env, this field, system roots only.
+	CACertFile string `json:"ca_cert_file,omitempty"`
+
 	// DeviceName is the human-readable label shown in the server's Runtimes
 	// UI for the daemon started with this profile. When multiple daemons run
 	// on the same host under different profiles (typical for shared servers

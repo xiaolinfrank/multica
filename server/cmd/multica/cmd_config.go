@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/pkg/httptransport"
 )
 
 var configCmd = &cobra.Command{
@@ -31,6 +32,7 @@ var configShowCmd = &cobra.Command{
 var configSetSupportedKeys = []string{
 	"server_url",
 	"app_url",
+	"ca_cert_file",
 	"workspace_id",
 	"device_name",
 	"runtime_name",
@@ -57,7 +59,7 @@ var configSetCmd = &cobra.Command{
 	Use:   "set <key> <value>",
 	Short: "Set a CLI configuration value",
 	Long: "Supported keys: " +
-		"server_url, app_url, workspace_id, " +
+		"server_url, app_url, ca_cert_file, workspace_id, " +
 		"device_name, runtime_name, workspaces_root, max_concurrent_tasks, poll_interval, ws_claim_poll_interval, " +
 		"daemon_log_max_size_mb, daemon_log_max_backups, daemon_log_max_age_days, " +
 		"heartbeat_interval, agent_timeout, agent_idle_watchdog, agent_tool_watchdog, " +
@@ -81,6 +83,10 @@ var configSetCmd = &cobra.Command{
 		"'false' clears the override so env/default decides). Pass an empty " +
 		"string to clear a persisted " +
 		"value (e.g. `config set poll_interval \"\"`). " +
+		"ca_cert_file takes the path to a PEM bundle of extra root CAs (for example a " +
+		"self-hosted deployment's private root) that the CLI and daemon trust in addition " +
+		"to the platform roots; it is validated at write time and stored as an absolute path. " +
+		"MULTICA_CA_CERT_FILE overrides it. " +
 		"log_level controls daemon logs (debug, info, warn, error). LOG_LEVEL overrides it.",
 	Args: exactArgs(2),
 	RunE: runConfigSet,
@@ -108,6 +114,7 @@ func runConfigShow(cmd *cobra.Command, _ []string) error {
 	}
 	fmt.Fprintf(os.Stdout, "%-34s %s\n", "server_url:", valueOrDefault(cfg.ServerURL, "(not set)"))
 	fmt.Fprintf(os.Stdout, "%-34s %s\n", "app_url:", valueOrDefault(cfg.AppURL, "(not set)"))
+	fmt.Fprintf(os.Stdout, "%-34s %s\n", "ca_cert_file:", valueOrDefault(cfg.CACertFile, "(not set)"))
 	fmt.Fprintf(os.Stdout, "%-34s %s\n", "workspace_id:", valueOrDefault(cfg.WorkspaceID, "(not set)"))
 	fmt.Fprintf(os.Stdout, "%-34s %s\n", "device_name:", valueOrDefault(cfg.DeviceName, "(not set)"))
 	fmt.Fprintf(os.Stdout, "%-34s %s\n", "runtime_name:", valueOrDefault(cfg.RuntimeName, "(not set)"))
@@ -152,8 +159,11 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	}
 
 	storedValue := value
-	if key == "workspaces_root" {
+	switch key {
+	case "workspaces_root":
 		storedValue = cfg.WorkspacesRoot
+	case "ca_cert_file":
+		storedValue = cfg.CACertFile
 	}
 	fmt.Fprintf(os.Stderr, "Set %s = %s\n", key, storedValue)
 	return nil
@@ -181,6 +191,20 @@ func applyConfigSet(cfg *cli.CLIConfig, key, value string) error {
 		return assignDaemonLogInt(&cfg.DaemonLogMaxAgeDays, key, value, maxDaemonLogAgeDays)
 	case "app_url":
 		cfg.AppURL = value
+	case "ca_cert_file":
+		value = strings.TrimSpace(value)
+		if value == "" {
+			cfg.CACertFile = ""
+			return nil
+		}
+		absPath, err := filepath.Abs(value)
+		if err != nil {
+			return fmt.Errorf("resolve ca_cert_file: %w", err)
+		}
+		if _, err := httptransport.TLSClientConfigForCAFile(absPath); err != nil {
+			return fmt.Errorf("invalid ca_cert_file: %w", err)
+		}
+		cfg.CACertFile = absPath
 	case "workspace_id":
 		cfg.WorkspaceID = value
 	case "device_name":

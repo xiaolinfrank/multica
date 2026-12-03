@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/multica-ai/multica/server/pkg/httptransport"
 )
 
 // Transfer-stall detection.
@@ -125,6 +127,14 @@ func (e *StallError) Unwrap() error { return e.Err }
 // file: bounded connect/TLS/header phases, a response body that fails when it
 // stops making progress, and a loose whole-request ceiling behind both.
 func NewStallAwareHTTPClient() *http.Client {
+	// An empty CA path cannot fail, so the error is always nil here.
+	client, _ := NewStallAwareHTTPClientWithCAFile("")
+	return client
+}
+
+// NewStallAwareHTTPClientWithCAFile is NewStallAwareHTTPClient with the extra
+// PEM root CAs in caCertFile trusted in addition to the platform roots.
+func NewStallAwareHTTPClientWithCAFile(caCertFile string) (*http.Client, error) {
 	idle := StallTimeout()
 	base := &http.Transport{
 		// ProxyFromEnvironment matches http.DefaultTransport. Dropping it
@@ -142,6 +152,11 @@ func NewStallAwareHTTPClient() *http.Client {
 		// sent, server never replies.
 		ResponseHeaderTimeout: idle,
 	}
+	if strings.TrimSpace(caCertFile) != "" {
+		if err := httptransport.ApplyCAFileToTransport(base, caCertFile); err != nil {
+			return nil, err
+		}
+	}
 	return &http.Client{
 		Transport: &stallGuardTransport{base: base, idle: idle},
 		// The wall clock stays, but demoted from primary failure test to
@@ -150,7 +165,7 @@ func NewStallAwareHTTPClient() *http.Client {
 		// the response-body guard cannot see — with no deadline at all, so
 		// removing one wall clock would have quietly removed two.
 		Timeout: TransferCeiling(),
-	}
+	}, nil
 }
 
 // StallAwareContext derives a command context for a client built by

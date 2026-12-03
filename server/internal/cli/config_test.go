@@ -470,3 +470,56 @@ func TestCLIConfig_OpenClawCLITimeout_RoundTrip(t *testing.T) {
 		t.Errorf("BinaryPath should stay empty, got %q", got)
 	}
 }
+
+func TestCLIConfig_CACertFileRoundTrip(t *testing.T) {
+	tmp := t.TempDir()
+	redirectTestHome(t, tmp)
+
+	cfg := CLIConfig{
+		ServerURL:  "https://api.example.test",
+		CACertFile: "/etc/multica/private-ca.pem",
+	}
+	if err := SaveCLIConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := LoadCLIConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.CACertFile != cfg.CACertFile {
+		t.Fatalf("CACertFile = %q, want %q", loaded.CACertFile, cfg.CACertFile)
+	}
+
+	var raw map[string]any
+	data, err := os.ReadFile(filepath.Join(tmp, ".multica", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw["ca_cert_file"] != cfg.CACertFile {
+		t.Fatalf("ca_cert_file = %v, want %q", raw["ca_cert_file"], cfg.CACertFile)
+	}
+}
+
+func TestCLIConfig_CACertFileOmittedWhenEmpty(t *testing.T) {
+	tmp := t.TempDir()
+	redirectTestHome(t, tmp)
+
+	if err := SaveCLIConfig(CLIConfig{ServerURL: "https://api.example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(tmp, ".multica", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw["ca_cert_file"]; ok {
+		t.Fatal("ca_cert_file should be omitted when empty")
+	}
+}

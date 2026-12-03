@@ -30,6 +30,7 @@ func TestMain(m *testing.M) {
 		"MULTICA_SERVER_URL",
 		"MULTICA_TASK_CONFIG_ROOT",
 		"MULTICA_TASK_WORKSPACES_ROOT",
+		"MULTICA_CA_CERT_FILE",
 		"MULTICA_AGENT_NAME",
 		agent.TaskEnvFileEnv,
 		devEnvHomeEnv,

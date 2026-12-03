@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/multica-ai/multica/server/internal/util"
+	"github.com/multica-ai/multica/server/pkg/httptransport"
 )
 
 // Hermes discovers skills in HERMES_HOME/skills before skills.external_dirs;
@@ -722,6 +723,7 @@ func HermesTaskEnvPassthroughNames() []string {
 		"MULTICA_AGENT_ID",
 		"MULTICA_TASK_ID",
 		"MULTICA_TASK_SLOT",
+		httptransport.CACertFileEnv,
 		"MULTICA_AUTOPILOT_RUN_ID",
 		"MULTICA_AUTOPILOT_ID",
 		"MULTICA_QUICK_CREATE_TASK_ID",

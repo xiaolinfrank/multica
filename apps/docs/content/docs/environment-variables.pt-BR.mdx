@@ -256,6 +256,7 @@ As variáveis abaixo são lidas no computador que executa seus agentes, e não n
 | Variável | Padrão | Descrição |
 |---|---|---|
 | `MULTICA_SERVER_URL` | `ws://localhost:8080/ws` | URL da API / WebSocket do Multica; também aceita `http(s)` |
+| `MULTICA_CA_CERT_FILE` | vazio (usa o repositório de confiança do sistema) | Caminho de um pacote de certificados CA PEM adicionado ao repositório de confiança do sistema para conexões TLS da CLI e do daemon com um servidor self-hosted (substitui `ca_cert_file` em `config.json`; também é repassado às tarefas de agente gerenciadas pelo daemon) |
 | `MULTICA_DAEMON_DEVICE_NAME` | hostname | Nome do dispositivo exibido na lista de runtimes |
 | `MULTICA_AGENT_RUNTIME_NAME` | `Local Agent` | Nome de exibição do runtime |
 | `MULTICA_DAEMON_POLL_INTERVAL` | `30s` | Intervalo de polling de execuções quando nenhum evento de despertar chega |
@@ -406,6 +407,7 @@ Chaves suportadas:
 |---|---|---|
 | `server_url` | `ws://localhost:8080/ws` | URL da API / WebSocket do Multica |
 | `app_url` | vazio | URL web usada para login pelo navegador |
+| `ca_cert_file` | vazio | Caminho de um pacote adicional de certificados CA PEM para servidores HTTPS self-hosted (substituído por `MULTICA_CA_CERT_FILE`) |
 | `workspace_id` | vazio | Espaço de trabalho padrão |
 | `device_name` | hostname | Nome do dispositivo exibido na lista de runtimes |
 | `runtime_name` | `Local Agent` | Nome de exibição do runtime |

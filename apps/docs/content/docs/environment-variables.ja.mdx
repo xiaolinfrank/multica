@@ -256,6 +256,7 @@ API key と base URL の両方が空の場合、このレイヤーは無効に�
 | 変数 | デフォルト | 説明 |
 |---|---|---|
 | `MULTICA_SERVER_URL` | `ws://localhost:8080/ws` | Multica API / WebSocket アドレス。`http(s)` も受け付けます |
+| `MULTICA_CA_CERT_FILE` | 空（システムのトラストストアを使用） | セルフホストサーバーへの CLI とデーモンの TLS 接続で、システムのトラストストアに追加して使う PEM CA 証明書バンドルのパス（`config.json` の `ca_cert_file` を上書き。デーモンが管理するエージェントタスクにも引き継がれます） |
 | `MULTICA_DAEMON_DEVICE_NAME` | ホスト名 | ランタイム一覧に表示されるデバイス名 |
 | `MULTICA_AGENT_RUNTIME_NAME` | `Local Agent` | ランタイムの表示名 |
 | `MULTICA_DAEMON_POLL_INTERVAL` | `30s` | ウェイクイベントがないときの実行ポーリング間隔 |
@@ -400,6 +401,7 @@ multica config show
 |---|---|---|
 | `server_url` | `ws://localhost:8080/ws` | Multica API / WebSocket アドレス |
 | `app_url` | 空 | ブラウザログインに使う Web アドレス |
+| `ca_cert_file` | 空 | セルフホストの HTTPS サーバー向けに追加する PEM CA 証明書バンドルのパス（`MULTICA_CA_CERT_FILE` が優先されます） |
 | `workspace_id` | 空 | デフォルトのワークスペース |
 | `device_name` | ホスト名 | ランタイム一覧に表示されるデバイス名 |
 | `runtime_name` | `Local Agent` | ランタイムの表示名 |

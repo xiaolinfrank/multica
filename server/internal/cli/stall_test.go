@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -316,5 +318,42 @@ func TestTruncatedBodyIsReportedAsNetworkFailure(t *testing.T) {
 	}
 	if got := ExitCodeFor(err); got != ExitNetwork {
 		t.Errorf("ExitCodeFor = %d, want %d", got, ExitNetwork)
+	}
+}
+
+func TestStallAwareClientWithCAFileTrustsPrivateCA(t *testing.T) {
+	ca := newTestCABundle(t)
+	srv := newPrivateCATLSServer(t, ca)
+
+	plain := NewStallAwareHTTPClient()
+	if _, err := plain.Get(srv.URL + "/api/me"); err == nil {
+		t.Fatal("stall-aware client unexpectedly trusted the private CA")
+	}
+
+	client, err := NewStallAwareHTTPClientWithCAFile(ca.path)
+	if err != nil {
+		t.Fatalf("NewStallAwareHTTPClientWithCAFile: %v", err)
+	}
+	resp, err := client.Get(srv.URL + "/api/me")
+	if err != nil {
+		t.Fatalf("request with CA file failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestStallAwareClientWithCAFileRejectsInvalidFiles(t *testing.T) {
+	if _, err := NewStallAwareHTTPClientWithCAFile(filepath.Join(t.TempDir(), "missing.pem")); err == nil {
+		t.Fatal("expected error for a missing CA file")
+	}
+
+	garbage := filepath.Join(t.TempDir(), "garbage.pem")
+	if err := os.WriteFile(garbage, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewStallAwareHTTPClientWithCAFile(garbage); err == nil {
+		t.Fatal("expected error for a non-PEM CA file")
 	}
 }

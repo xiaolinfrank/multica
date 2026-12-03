@@ -256,6 +256,7 @@ The variables below are read on the computer that runs your agents, not in the A
 | Variable | Default | Description |
 |---|---|---|
 | `MULTICA_SERVER_URL` | `ws://localhost:8080/ws` | Multica API / WebSocket URL; also accepts `http(s)` |
+| `MULTICA_CA_CERT_FILE` | empty (uses the system trust store) | Path to a PEM CA certificate bundle added on top of the system trust store for CLI and daemon TLS connections to a self-hosted server (overrides `ca_cert_file` in `config.json`; forwarded to daemon-managed agent tasks) |
 | `MULTICA_DAEMON_DEVICE_NAME` | hostname | Device name shown in the runtime list |
 | `MULTICA_AGENT_RUNTIME_NAME` | `Local Agent` | Runtime display name |
 | `MULTICA_DAEMON_POLL_INTERVAL` | `30s` | Run polling interval when no wake event arrives |
@@ -406,6 +407,7 @@ Supported keys:
 |---|---|---|
 | `server_url` | `ws://localhost:8080/ws` | Multica API / WebSocket URL |
 | `app_url` | empty | Web URL used for browser sign-in |
+| `ca_cert_file` | empty | Path to an additional PEM CA certificate bundle for self-hosted HTTPS servers (overridden by `MULTICA_CA_CERT_FILE`) |
 | `workspace_id` | empty | Default workspace |
 | `device_name` | hostname | Device name shown in the runtime list |
 | `runtime_name` | `Local Agent` | Runtime display name |

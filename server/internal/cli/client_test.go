@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -743,5 +745,58 @@ func TestHTTPErrorKeepsLargeStructuredBody(t *testing.T) {
 	}
 	if got.Code != "workflow_status_mapping_required" || len(got.Plan.Required) != 45 {
 		t.Fatalf("code = %q, required = %d; want the full plan", got.Code, len(got.Plan.Required))
+	}
+}
+
+func TestAPIClientSetCACertFileTrustsPrivateCA(t *testing.T) {
+	ca := newTestCABundle(t)
+	srv := newPrivateCATLSServer(t, ca)
+
+	client := NewAPIClient(srv.URL, "", "test-token")
+	var me map[string]any
+	// The port is reached but the certificate is unknown to the platform
+	// roots, so the failure is a TLS verification error rather than a plain
+	// connectivity error.
+	err := client.GetJSON(context.Background(), "/api/me", &me)
+	if err == nil {
+		t.Fatal("GetJSON unexpectedly succeeded without the CA file")
+	}
+	var netErr *NetworkError
+	if !errors.As(err, &netErr) || netErr.Kind != KindNetworkTLS {
+		t.Fatalf("error = %v, want KindNetworkTLS", err)
+	}
+
+	if err := client.SetCACertFile(ca.path); err != nil {
+		t.Fatalf("SetCACertFile: %v", err)
+	}
+	if err := client.GetJSON(context.Background(), "/api/me", &me); err != nil {
+		t.Fatalf("GetJSON with CA file failed: %v", err)
+	}
+	if got := me["name"]; got != "CA Test" {
+		t.Fatalf("name = %v, want CA Test", got)
+	}
+}
+
+func TestAPIClientSetCACertFileRejectsInvalidFiles(t *testing.T) {
+	client := NewAPIClient("https://example.test", "", "")
+	before := client.HTTPClient
+
+	if err := client.SetCACertFile(""); err != nil {
+		t.Fatalf("empty path must be a no-op, got %v", err)
+	}
+	if client.HTTPClient != before {
+		t.Fatal("empty path must leave the HTTP client untouched")
+	}
+
+	if err := client.SetCACertFile(filepath.Join(t.TempDir(), "missing.pem")); err == nil {
+		t.Fatal("expected error for a missing CA file")
+	}
+
+	garbage := filepath.Join(t.TempDir(), "garbage.pem")
+	if err := os.WriteFile(garbage, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetCACertFile(garbage); err == nil {
+		t.Fatal("expected error for a non-PEM CA file")
 	}
 }

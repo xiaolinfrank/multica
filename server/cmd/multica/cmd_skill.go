@@ -224,7 +224,11 @@ func newSkillAPIClient(cmd *cobra.Command) (*cli.APIClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	client.HTTPClient = cli.NewStallAwareHTTPClient()
+	httpClient, err := cli.NewStallAwareHTTPClientWithCAFile(resolveCACertFile(cmd))
+	if err != nil {
+		return nil, err
+	}
+	client.HTTPClient = httpClient
 	return client, nil
 }
 

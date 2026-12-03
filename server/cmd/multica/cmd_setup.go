@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/pkg/httptransport"
 )
 
 var setupCmd = &cobra.Command{
@@ -230,7 +231,14 @@ func runSetupSelfHost(cmd *cobra.Command, args []string) error {
 	}
 
 	// Verify backend health before writing so a failed setup preserves the profile.
-	probeResult, err := persistSelfHostConfigIfReachable(serverURL, appURL, profile, existing, probeServer)
+	caCertFile := resolveHumanCACertFile(cmd)
+	if caCertFile != "" {
+		if _, err := httptransport.TLSClientConfigForCAFile(caCertFile); err != nil {
+			return err
+		}
+	}
+	probe := func(target string) serverProbeResult { return probeServerWithCA(target, caCertFile) }
+	probeResult, err := persistSelfHostConfigIfReachable(serverURL, appURL, profile, existing, probe)
 	if err != nil {
 		return fmt.Errorf("save config: %w", err)
 	}
@@ -472,6 +480,12 @@ const maxServerHealthResponseBytes = 4 * 1024
 
 // probeServer requires a healthy Multica payload, including after redirects.
 func probeServer(baseURL string) serverProbeResult {
+	return probeServerWithCA(baseURL, "")
+}
+
+// probeServerWithCA is probeServer with the extra PEM root CAs in caCertFile
+// trusted, so `setup self-host` can reach a deployment behind a private CA.
+func probeServerWithCA(baseURL, caCertFile string) serverProbeResult {
 	url := strings.TrimRight(baseURL, "/") + "/health"
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -481,7 +495,15 @@ func probeServer(baseURL string) serverProbeResult {
 		return serverProbeResult{}
 	}
 
-	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	client := &http.Client{Timeout: 2 * time.Second}
+	if strings.TrimSpace(caCertFile) != "" {
+		transport, err := httptransport.CloneDefaultWithCAFile(caCertFile)
+		if err != nil {
+			return serverProbeResult{}
+		}
+		client.Transport = transport
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return serverProbeResult{}
 	}

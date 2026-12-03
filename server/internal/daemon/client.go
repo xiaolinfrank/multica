@@ -135,6 +135,33 @@ func NewClient(baseURL string) *Client {
 	}
 }
 
+// SetCACertFile makes both daemon HTTP clients trust the extra PEM root CAs
+// in caCertFile in addition to the platform roots. Each client gets its own
+// cloned transport so CloseIdleConnections keeps behaving per client. A blank
+// path is a no-op.
+func (c *Client) SetCACertFile(caCertFile string) error {
+	if strings.TrimSpace(caCertFile) == "" {
+		return nil
+	}
+	transport, err := httptransport.CloneDefaultWithCAFile(caCertFile)
+	if err != nil {
+		return err
+	}
+	bundleTransport, err := httptransport.CloneDefaultWithCAFile(caCertFile)
+	if err != nil {
+		return err
+	}
+	if c.client == nil {
+		c.client = &http.Client{Timeout: 30 * time.Second}
+	}
+	if c.bundleClient == nil {
+		c.bundleClient = &http.Client{}
+	}
+	c.client.Transport = transport
+	c.bundleClient.Transport = bundleTransport
+	return nil
+}
+
 // CloseIdleConnections drops pooled daemon HTTP connections. The
 // daemon calls this after repeated heartbeat transport failures so a stale
 // keep-alive socket from a server restart cannot delay recovery indefinitely.

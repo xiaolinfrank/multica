@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/multica-ai/multica/server/pkg/httptransport"
 )
 
 // ClientVersion is the CLI version sent on every request as X-Client-Version.
@@ -203,6 +205,33 @@ func NewAPIClient(baseURL, workspaceID, token string) *APIClient {
 		Token:       token,
 		HTTPClient:  &http.Client{Timeout: httpTimeout()},
 	}
+}
+
+// SetCACertFile makes the client trust the extra PEM root CAs in caCertFile
+// in addition to the platform roots. A blank path is a no-op, so callers can
+// pass an unresolved setting unconditionally.
+//
+// Every request path — GET/POST/PUT/PATCH/DELETE, uploads, downloads — goes
+// through c.HTTPClient (the file helpers copy it), so installing the transport
+// here covers all of them.
+func (c *APIClient) SetCACertFile(caCertFile string) error {
+	caCertFile = strings.TrimSpace(caCertFile)
+	if caCertFile == "" {
+		return nil
+	}
+	transport, err := httptransport.CloneDefaultWithCAFile(caCertFile)
+	if err != nil {
+		return err
+	}
+	if c.HTTPClient == nil {
+		c.HTTPClient = &http.Client{Timeout: httpTimeout()}
+	}
+	// Copy the struct so a caller that shared this *http.Client with another
+	// component does not silently pick up the new transport.
+	client := *c.HTTPClient
+	client.Transport = transport
+	c.HTTPClient = &client
+	return nil
 }
 
 // clientCapabilities is the X-Client-Capabilities value every CLI request

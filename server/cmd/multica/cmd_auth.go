@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/pkg/httptransport"
 )
 
 // loginTokenPrefixes are the token prefixes `multica login --token` accepts.
@@ -256,6 +257,12 @@ func detectOutboundIP(serverURL string) net.IP {
 func runAuthLoginBrowser(cmd *cobra.Command) error {
 	serverURL := resolveHumanServerURL(cmd)
 	appURL := resolveAppURL(cmd)
+	caCertFile := resolveHumanCACertFile(cmd)
+	if caCertFile != "" {
+		if _, err := httptransport.TLSClientConfigForCAFile(caCertFile); err != nil {
+			return err
+		}
+	}
 
 	flagHost := callbackHostFlagValue(cmd)
 	callbackHost, bindAddr, err := resolveCallbackBinding(flagHost, serverURL, appURL, detectOutboundIP)
@@ -332,6 +339,9 @@ func runAuthLoginBrowser(cmd *cobra.Command) error {
 
 	// Use the JWT to create a PAT via the existing API.
 	client := cli.NewAPIClient(serverURL, "", jwtToken)
+	if err := client.SetCACertFile(caCertFile); err != nil {
+		return err
+	}
 
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
@@ -356,6 +366,9 @@ func runAuthLoginBrowser(cmd *cobra.Command) error {
 
 	// Verify the PAT works.
 	patClient := cli.NewAPIClient(serverURL, "", patResp.Token)
+	if err := patClient.SetCACertFile(caCertFile); err != nil {
+		return err
+	}
 	var me struct {
 		Name  string `json:"name"`
 		Email string `json:"email"`
@@ -458,6 +471,9 @@ func runAuthLoginToken(cmd *cobra.Command, providedToken string) error {
 
 	serverURL := resolveLoginTokenServerURL(cmd)
 	client := cli.NewAPIClient(serverURL, "", token)
+	if err := client.SetCACertFile(resolveHumanCACertFile(cmd)); err != nil {
+		return err
+	}
 
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
@@ -503,6 +519,9 @@ func runAuthStatus(cmd *cobra.Command, _ []string) error {
 	}
 
 	client := cli.NewAPIClient(serverURL, "", token)
+	if err := client.SetCACertFile(resolveCACertFile(cmd)); err != nil {
+		return err
+	}
 
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()

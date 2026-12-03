@@ -27,6 +27,7 @@ func TestMain(m *testing.M) {
 		"MULTICA_WORKSPACE_ID",
 		"MULTICA_SERVER_URL",
 		"MULTICA_TASK_CONFIG_ROOT",
+		"MULTICA_CA_CERT_FILE",
 	} {
 		os.Unsetenv(key)
 	}

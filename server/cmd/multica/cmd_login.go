@@ -101,6 +101,9 @@ func autoWatchWorkspaces(cmd *cobra.Command) error {
 	}
 
 	client := cli.NewAPIClient(normalizeAPIBaseURL(cfg.ServerURL), "", cfg.Token)
+	if err := client.SetCACertFile(resolveHumanCACertFile(cmd)); err != nil {
+		return err
+	}
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
 

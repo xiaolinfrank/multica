@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +39,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/pkg/agent"
 	"github.com/multica-ai/multica/server/pkg/awakeclock"
+	"github.com/multica-ai/multica/server/pkg/httptransport"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/redact"
 	"github.com/multica-ai/multica/server/pkg/skillbundle"
@@ -235,6 +237,16 @@ func taskMulticaEnvironment(task Task, provider, agentName, token, configRoot, w
 		}
 	}
 	return env
+}
+
+// addCACertEnv propagates the daemon's extra CA bundle into the explicit task
+// environment so the multica CLI and provider tools inside the task trust the
+// same private CA the daemon does. Being explicit task env also keeps it
+// inside Codex's shell env allowlist.
+func (d *Daemon) addCACertEnv(env map[string]string) {
+	if d.cfg.CACertFile != "" {
+		env[httptransport.CACertFileEnv] = d.cfg.CACertFile
+	}
 }
 
 // taskRunner executes a single agent task and returns the result.
@@ -463,8 +475,13 @@ type repoCacheBackend interface {
 
 // Daemon is the local agent runtime that polls for and executes tasks.
 type Daemon struct {
-	cfg        Config
-	client     *Client
+	cfg    Config
+	client *Client
+
+	// tlsClientConfig trusts the configured extra CA bundle for the wakeup
+	// WebSocket dialer. nil means "platform roots only".
+	tlsClientConfig *tls.Config
+
 	repoCache  repoCacheBackend
 	skillCache *SkillBundleCache
 	warmPool   *agent.WarmSessionPool
@@ -817,9 +834,23 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 	// Tag every daemon HTTP request with the daemon's CLI version so the
 	// server can split logs/metrics by client version (parallel to the CLI).
 	client.SetVersion(cfg.CLIVersion)
+	var tlsClientConfig *tls.Config
+	if strings.TrimSpace(cfg.CACertFile) != "" {
+		if err := client.SetCACertFile(cfg.CACertFile); err != nil {
+			// LoadConfig already validated the file; a failure here means the
+			// file changed or disappeared between validation and use.
+			logger.Error("could not apply CA certificate file", "path", cfg.CACertFile, "error", err)
+		}
+		if tlsCfg, err := httptransport.TLSClientConfigForCAFile(cfg.CACertFile); err != nil {
+			logger.Error("could not load CA certificate file for WebSocket", "path", cfg.CACertFile, "error", err)
+		} else {
+			tlsClientConfig = tlsCfg
+		}
+	}
 	d := &Daemon{
 		cfg:                         cfg,
 		client:                      client,
+		tlsClientConfig:             tlsClientConfig,
 		repoCache:                   repocache.New(cacheRoot, logger),
 		skillCache:                  NewSkillBundleCache(skillCacheRoot),
 		warmPool:                    agent.NewWarmSessionPoolFromEnv(logger),
@@ -9339,6 +9370,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		return TaskResult{}, err
 	}
 	agentEnv := taskMulticaEnvironment(task, provider, agentName, agentToken, env.MulticaConfigRoot, d.cfg.WorkspacesRoot, d.cfg.ServerBaseURL, d.cfg.HealthPort, slot, taskTempDir)
+	d.addCACertEnv(agentEnv)
 	if checkoutMode := repoCheckoutModeFor(provider, runtime.GOOS); checkoutMode != "" {
 		agentEnv[repoCheckoutModeEnv] = checkoutMode
 	}

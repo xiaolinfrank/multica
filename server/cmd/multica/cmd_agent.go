@@ -17,6 +17,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/cli"
 	"github.com/multica-ai/multica/server/internal/daemon"
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
+	"github.com/multica-ai/multica/server/pkg/httptransport"
 )
 
 var agentCmd = &cobra.Command{
@@ -283,6 +284,9 @@ func newAPIClient(cmd *cobra.Command) (*cli.APIClient, error) {
 	}
 
 	client := cli.NewAPIClient(serverURL, workspaceID, token)
+	if err := client.SetCACertFile(resolveCACertFile(cmd)); err != nil {
+		return nil, err
+	}
 	// When running inside a daemon task, attribute actions to the agent.
 	if agentID := os.Getenv("MULTICA_AGENT_ID"); agentID != "" {
 		client.AgentID = agentID
@@ -334,6 +338,40 @@ func tryResolveProfileServerURL(cmd *cobra.Command) string {
 		return normalizeAPIBaseURL(cfg.ServerURL)
 	}
 	return ""
+}
+
+// resolveCACertFile returns the extra PEM CA bundle the current command should
+// trust: MULTICA_CA_CERT_FILE wins, then the profile's ca_cert_file, then none.
+// Inside a daemon-managed task it fails closed like tryResolveServerURL: a
+// task without its own config root must not silently inherit the user-global
+// profile's trust anchor.
+func resolveCACertFile(cmd *cobra.Command) string {
+	if v := strings.TrimSpace(os.Getenv(httptransport.CACertFileEnv)); v != "" {
+		return v
+	}
+	if inDaemonManagedExecutionContext() && strings.TrimSpace(os.Getenv(cli.TaskConfigRootEnv)) == "" {
+		return ""
+	}
+	return resolveProfileCACertFile(cmd)
+}
+
+// resolveHumanCACertFile is the human/local counterpart, used after
+// requireHumanLocalCommand so a stale daemon marker in the host environment
+// does not hide the profile login/setup is meant to update.
+func resolveHumanCACertFile(cmd *cobra.Command) string {
+	if v := strings.TrimSpace(os.Getenv(httptransport.CACertFileEnv)); v != "" {
+		return v
+	}
+	return resolveProfileCACertFile(cmd)
+}
+
+func resolveProfileCACertFile(cmd *cobra.Command) string {
+	profile := resolveProfile(cmd)
+	cfg, err := cli.LoadCLIConfigForProfile(profile)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.CACertFile)
 }
 
 func resolveServerURL(cmd *cobra.Command) string {

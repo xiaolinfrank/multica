@@ -231,6 +231,9 @@ func fetchWorkspaces(ctx context.Context, cmd *cobra.Command) ([]workspaceSummar
 	}
 
 	client := cli.NewAPIClient(serverURL, "", token)
+	if err := client.SetCACertFile(resolveCACertFile(cmd)); err != nil {
+		return nil, err
+	}
 	var workspaces []workspaceSummary
 	if err := client.GetJSON(ctx, "/api/workspaces", &workspaces); err != nil {
 		return nil, fmt.Errorf("list workspaces: %w", err)

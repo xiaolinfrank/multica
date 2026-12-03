@@ -130,6 +130,9 @@ func (d *Daemon) runTaskWakeupConnection(ctx context.Context, runtimeIDs []strin
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 10 * time.Second,
 		Proxy:            http.ProxyFromEnvironment,
+		// nil keeps the platform roots; LoadConfig validated the file when one
+		// is configured. gorilla clones the config, so sharing is safe.
+		TLSClientConfig: d.tlsClientConfig,
 	}
 	conn, _, err := dialer.DialContext(ctx, wsURL, headers)
 	if err != nil {

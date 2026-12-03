@@ -1326,7 +1326,13 @@ func requireDaemonRestartPreflight(cmd *cobra.Command, profile string) error {
 
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
-	if err := cli.NewAPIClient(baseURL, "", cfg.Token).GetJSON(ctx, "/api/me", nil); err != nil {
+	client := cli.NewAPIClient(baseURL, "", cfg.Token)
+	if caCertFile := resolveHumanCACertFile(cmd); caCertFile != "" {
+		if err := client.SetCACertFile(caCertFile); err != nil {
+			return fmt.Errorf("refusing to restart: invalid CA certificate file (%w); the running daemon was left untouched", err)
+		}
+	}
+	if err := client.GetJSON(ctx, "/api/me", nil); err != nil {
 		var httpErr *cli.HTTPError
 		if errors.As(err, &httpErr) {
 			if httpErr.StatusCode == http.StatusUnauthorized {
@@ -2150,6 +2156,9 @@ func newParentStatusFetcher(cmd *cobra.Command, profile string) daemon.ParentSta
 
 	client := daemon.NewClient(baseURL)
 	client.SetToken(cfg.Token)
+	if err := client.SetCACertFile(resolveHumanCACertFile(cmd)); err != nil {
+		return nil
+	}
 	return func(ctx context.Context, workspaceID string, issueIDs []string) (map[string]string, error) {
 		results, err := client.GetIssueGCChecks(ctx, workspaceID, issueIDs)
 		if err != nil {

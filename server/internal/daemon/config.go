@@ -18,6 +18,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/cli"
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/pkg/agent"
+	"github.com/multica-ai/multica/server/pkg/httptransport"
 )
 
 const (
@@ -110,6 +111,7 @@ type Config struct {
 	CLICommit                      string                // full build revision embedded in the running CLI; empty/unknown if unavailable
 	LaunchedBy                     string                // "desktop" when spawned by the Electron app, empty for standalone
 	Profile                        string                // profile name (empty = default)
+	CACertFile                     string                // extra PEM CA bundle trusted in addition to the platform roots (empty = none)
 	Agents                         map[string]AgentEntry // keyed by provider: claude, codebuddy, codex, copilot, opencode, codearts, deveco, openclaw, hermes, pi, cursor, kimi, reasonix, dsh, kiro, antigravity, qoder, qoderclicn, traecli, grok, qwen, qwenpaw, droid, amp, mcode, muse, devin, dim, zeroclaw, museapp (plus built-in runtime identities from agent.BuiltinRuntimes, e.g. omp)
 	WorkspacesRoot                 string                // base path for execution envs (default: ~/multica_workspaces)
 	HealthPort                     int                   // local HTTP port for health checks (default: 19514)
@@ -171,8 +173,11 @@ type Config struct {
 // Overrides allows CLI flags to override environment variables and defaults.
 // Zero values are ignored and the env/default value is used instead.
 type Overrides struct {
-	ServerURL           string
-	WorkspacesRoot      string
+	ServerURL      string
+	WorkspacesRoot string
+	// CACertFile is an additional PEM CA bundle for the daemon's HTTPS and
+	// WebSocket connections. Empty leaves the platform roots untouched.
+	CACertFile          string
 	PollInterval        time.Duration
 	WSClaimPollInterval time.Duration
 	HeartbeatInterval   time.Duration
@@ -243,10 +248,12 @@ func LoadConfig(overrides Overrides) (Config, error) {
 	// purely from env-var configuration. We log a warning and proceed with
 	// no overrides.
 	var profileCommandOverrides map[string]string
-	if cliCfg, err := cli.LoadCLIConfigForProfile(overrides.Profile); err != nil {
+	var cliCfg cli.CLIConfig
+	if loaded, err := cli.LoadCLIConfigForProfile(overrides.Profile); err != nil {
 		slog.Warn("could not load CLI config for backend overrides; proceeding without",
 			"profile", overrides.Profile, "err", err)
 	} else {
+		cliCfg = loaded
 		if oc := openclawOverrideFrom(cliCfg); oc != nil {
 			applyOpenclawOverride(oc)
 		}
@@ -541,6 +548,22 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		runtimeName = overrides.RuntimeName
 	}
 
+	// Additional CA bundle: override > MULTICA_CA_CERT_FILE > profile
+	// ca_cert_file. The file is validated here so a bad path fails daemon
+	// startup with a clear message instead of breaking the first request.
+	caCertFile := strings.TrimSpace(overrides.CACertFile)
+	if caCertFile == "" {
+		caCertFile = strings.TrimSpace(os.Getenv(httptransport.CACertFileEnv))
+	}
+	if caCertFile == "" {
+		caCertFile = strings.TrimSpace(cliCfg.CACertFile)
+	}
+	if caCertFile != "" {
+		if _, err := httptransport.TLSClientConfigForCAFile(caCertFile); err != nil {
+			return Config{}, fmt.Errorf("invalid CA certificate file: %w", err)
+		}
+	}
+
 	// Workspaces root: override > env > default (~/multica_workspaces or ~/multica_workspaces_<profile>)
 	workspacesRoot, err := ResolveWorkspacesRoot(profile, overrides.WorkspacesRoot)
 	if err != nil {
@@ -644,6 +667,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 
 	return Config{
 		ServerBaseURL:                   serverBaseURL,
+		CACertFile:                      caCertFile,
 		DaemonID:                        daemonID,
 		LegacyDaemonIDs:                 legacyDaemonIDs,
 		DeviceName:                      deviceName,

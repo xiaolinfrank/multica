@@ -256,6 +256,7 @@ API key와 base URL이 모두 비어 있으면 이 레이어가 꺼지고 업스
 | 변수 | 기본값 | 설명 |
 |---|---|---|
 | `MULTICA_SERVER_URL` | `ws://localhost:8080/ws` | Multica API / WebSocket 주소. `http(s)`도 허용 |
+| `MULTICA_CA_CERT_FILE` | 비어 있음(시스템 신뢰 저장소 사용) | 자체 호스팅 서버에 대한 CLI 및 데몬의 TLS 연결에서 시스템 신뢰 저장소 위에 추가로 사용하는 PEM CA 인증서 번들 경로(`config.json`의 `ca_cert_file`을 재정의하며, 데몬이 관리하는 에이전트 작업에도 전달됩니다) |
 | `MULTICA_DAEMON_DEVICE_NAME` | host 이름 | 런타임 목록의 기기 이름 |
 | `MULTICA_AGENT_RUNTIME_NAME` | `Local Agent` | 런타임 표시 이름 |
 | `MULTICA_DAEMON_POLL_INTERVAL` | `30s` | wakeup 이벤트가 없을 때 실행 polling 간격 |
@@ -400,6 +401,7 @@ multica config show
 |---|---|---|
 | `server_url` | `ws://localhost:8080/ws` | Multica API / WebSocket 주소 |
 | `app_url` | 비어 있음 | 브라우저 로그인에 사용할 Web 주소 |
+| `ca_cert_file` | 비어 있음 | 자체 호스팅 HTTPS 서버용으로 추가하는 PEM CA 인증서 번들 경로(`MULTICA_CA_CERT_FILE`이 우선 적용됩니다) |
 | `workspace_id` | 비어 있음 | 기본 워크스페이스 |
 | `device_name` | host 이름 | 런타임 목록의 기기 이름 |
 | `runtime_name` | `Local Agent` | 런타임 표시 이름 |
