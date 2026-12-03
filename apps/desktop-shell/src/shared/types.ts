@@ -25,6 +25,28 @@ export type OpenLocalPathResult =
       error?: string;
     };
 
+/**
+ * A native OS banner requested by the trusted web UI. `slug` is empty when the
+ * source workspace could not be resolved, in which case a click only focuses
+ * the app instead of navigating.
+ */
+export interface NativeNotificationPayload {
+  slug: string;
+  itemId: string;
+  issueKey?: string;
+  chatSessionId?: string;
+  title: string;
+  body: string;
+}
+
+/** What the main process forwards to a listening renderer on notification click. */
+export interface InboxOpenPayload {
+  slug: string;
+  itemId: string;
+  issueKey?: string;
+  chatSessionId?: string;
+}
+
 export interface ShellInfo {
   name: "bayclaw-desktop-shell";
   version: string;

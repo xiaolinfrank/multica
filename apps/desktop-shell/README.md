@@ -26,6 +26,9 @@ apps/desktop-shell/
   src/main/window-security.ts  Navigation, origin, certificate, and URL guards
   src/main/permissions.ts      Scoped session permission allowlist
   src/main/window-state.ts     Window bounds persistence across launches
+  src/main/window-foreground.ts Native foreground signal for the web UI
+  src/main/notifications.ts    Banner validation, dedupe, and click routing
+  src/main/tray.ts             System tray icon, tooltip, and menu template
   src/main/downloads.ts        Attachment download URL guard + save naming
   src/main/context-menu.ts     Native right-click menu for unhandled clicks
   src/main/menu.ts             Application menu template
@@ -39,16 +42,62 @@ apps/desktop-shell/
 
 - The main window loads `serverUrl` with `contextIsolation: true`,
   `nodeIntegration: false`, `sandbox: true`, and `webSecurity: true`.
-- The remote page receives exactly four IPC calls — `shell:open-local-path`,
-  `shell:open-external`, `shell:download-url`, and `shell:get-info` — and the
-  main process re-checks the caller's origin against `serverUrl` on every one.
-  The local settings window gets two more (`shell:setup-get`,
-  `shell:setup-save`) that every other window is refused.
+- The remote page receives exactly these IPC calls — `shell:open-local-path`,
+  `shell:open-external`, `shell:download-url`, `shell:get-info`,
+  `shell:show-notification`, `shell:set-unread-badge`,
+  `shell:get-window-foreground`, and `shell:inbox-open-ready` — and the main
+  process re-checks the caller's origin against `serverUrl` on every one. The
+  local settings window gets two more (`shell:setup-get`, `shell:setup-save`)
+  that every other window is refused.
 - The window remembers its size, position, and maximized/full-screen state in
   `window-state.json` and restores them on the attached displays at launch.
+- Closing the main window hides it to the system tray instead of quitting, so
+  the realtime connection keeps delivering new inbox items and chat replies.
 - The settings page is a local `file://` document with a strict CSP. Only that
   window gets the settings preload; a served page can never rewrite the server
   URL or turn on certificate trust.
+
+## Native notifications, badges, and background keepalive
+
+The web UI calls `window.desktopAPI.showNotification(payload)` for a new inbox
+item or chat reply; the main process validates the payload, applies app-wide
+dedupe, and raises an Electron `Notification`.
+
+- **Foreground policy.** Banners appear in the background *and* in the
+  foreground, except when a foreground content window already shows the exact
+  destination: `/{slug}/inbox` for inbox items (unless `?view=archived` or
+  `?view=snoozed`) or `/{slug}/chat` for a chat reply (with no `?session=` or
+  the matching one). Any other page, workspace, or filter still shows the
+  banner. The same `itemId` is deduplicated across all windows, including
+  suppressed ones.
+- **Click routing.** A click restores, shows, and focuses the main window
+  (macOS also steals app focus). When the page is on the configured origin and a
+  newer web UI has announced `shell:inbox-open-ready`, the click sends
+  `shell:inbox-open` for instant in-app navigation; an older deployment gets a
+  same-origin `loadURL` to the inbox item or chat session instead. An unresolved
+  `slug` only focuses the app.
+- **Windows.** The shell sets `app.setAppUserModelId("ai.bayclaw.shell")` so
+  Action Center shows BayClaw, and flashes the taskbar entry when the window is
+  not foreground.
+
+`window.desktopAPI.setUnreadBadge(count)` mirrors the unread total onto the
+macOS dock badge (`N` / `99+`) or Linux badge count and the tray tooltip/menu.
+The main window's count is authoritative; child windows only fill in until it
+reports. The badge clears on a server switch, a `/login` navigation, and when
+every reporting window closes.
+
+`getWindowForeground()` / `onWindowForegroundChanged(cb)` expose the real
+native focus state, so the web UI never treats a hidden or backgrounded window
+as reading incoming messages.
+
+**Hide to tray.** Closing the main window (X, red button, `Cmd+W`/`Ctrl+W`)
+saves its geometry, hides it, and keeps `backgroundThrottling` disabled so
+WebSocket reconnects and realtime events keep flowing. On macOS a native
+fullscreen window leaves fullscreen before hiding. Child and settings windows
+close normally. The tray (`assets/tray/`) offers Open BayClaw, Open Inbox,
+Check for Updates, Server Settings, and Quit; Quit, updates, and quitting the
+app all set the quit flag so the window closes for real. A window that failed
+to load is destroyed instead of hidden.
 
 ## Local development
 

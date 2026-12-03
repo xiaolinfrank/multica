@@ -5,14 +5,19 @@ import {
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
+  Notification,
   screen,
   session,
   shell,
+  Tray,
 } from "electron";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
 import type {
+  InboxOpenPayload,
+  NativeNotificationPayload,
   OpenLocalPathResult,
   ShellConfig,
   ShellInfo,
@@ -22,6 +27,21 @@ import {
   extractProtocolUrlFromArgv,
   parseBayclawOpenUrl,
 } from "../shared/url-protocol";
+import {
+  NotificationGate,
+  buildNotificationTargetUrl,
+  extractWorkspaceSlugFromUrl,
+  formatDockBadge,
+  isViewingNotificationDestination,
+  normalizeBadgeCount,
+  parseNativeNotificationPayload,
+} from "./notifications";
+import {
+  formatTrayTooltip,
+  buildTrayMenuTemplate,
+  resolveTrayIconPath,
+} from "./tray";
+import { installWindowForegroundEvents, windowForeground } from "./window-foreground";
 import {
   loadShellConfig,
   saveShellConfig,
@@ -72,6 +92,10 @@ import {
 } from "./agent-seeder";
 
 const APP_NAME = "BayClaw";
+/** Matches electron-builder.yml `appId` so Windows Action Center shows BayClaw. */
+const APP_USER_MODEL_ID = "ai.bayclaw.shell";
+/** Only the newest banners stay referenced so V8 cannot collect a live one. */
+const MAX_ACTIVE_NOTIFICATIONS = 50;
 
 let currentConfig: ShellConfig | null = null;
 let collabSpaceHostCache = "";
@@ -87,6 +111,17 @@ let startupSeedScheduled = false;
 let startupSeedTimer: ReturnType<typeof setTimeout> | null = null;
 let dismissedUpdateVersion = "";
 let startupUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+/** Close hides instead of destroying until a real quit is under way. */
+let isQuitting = false;
+let notificationSessionGeneration = 0;
+let currentUnreadCount = 0;
+let tray: Tray | null = null;
+const notificationGate = new NotificationGate();
+const activeNotifications = new Set<Notification>();
+/** Windows whose web UI is listening for in-app inbox navigation. */
+const inboxOpenReadyWindows = new Set<BrowserWindow>();
+/** Per-window unread counts, counted in the OS badge/tray as one workspace. */
+const unreadBadgeCounts = new Map<BrowserWindow, number>();
 const pendingProtocolPaths: string[] = [];
 
 function configPath(): string {
@@ -104,10 +139,15 @@ function preloadPath(fileName: string): string {
 /**
  * Every window that can reach IPC or the network uses the same locked-down
  * web preferences: no Node, an isolated context, a Chromium sandbox, and no
- * insecure-content tolerance.
+ * insecure-content tolerance. `extra` may add non-security options such as
+ * `backgroundThrottling`, but cannot relax those invariants.
  */
-function secureWebPreferences(preloadFile: string): Electron.WebPreferences {
+function secureWebPreferences(
+  preloadFile: string,
+  extra: Partial<Electron.WebPreferences> = {},
+): Electron.WebPreferences {
   return {
+    ...extra,
     preload: preloadPath(preloadFile),
     contextIsolation: true,
     nodeIntegration: false,
@@ -145,11 +185,330 @@ function ensureCollabSpaceHost(force = false): Promise<string> {
   return collabSpaceHostPromise;
 }
 
+/**
+ * Brings the main window forward from any state: minimized, hidden to the
+ * tray, or simply behind another application. macOS needs the explicit app
+ * focus for the window to land in front of an unrelated app.
+ */
 function focusMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
+  if (process.platform === "darwin") app.focus({ steal: true });
   mainWindow.focus();
+}
+
+/** Shows whichever window represents the app, starting it if none is open. */
+function showPrimaryWindow(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    focusMainWindow();
+    return;
+  }
+  if (setupWindow && !setupWindow.isDestroyed()) {
+    setupWindow.show();
+    setupWindow.focus();
+    return;
+  }
+  void start();
+}
+
+/** True for the server's `/login` page, including deployments under a subpath. */
+function isLoginUrl(currentUrl: string, serverUrl: string): boolean {
+  if (!isTrustedWebOrigin(currentUrl, serverUrl)) return false;
+  try {
+    const url = new URL(currentUrl);
+    const basePath = new URL(serverUrl).pathname.replace(/\/+$/, "");
+    let pathname = url.pathname.replace(/\/+$/, "");
+    if (basePath && (pathname === basePath || pathname.startsWith(`${basePath}/`))) {
+      pathname = pathname.slice(basePath.length);
+    }
+    return pathname.split("/").filter(Boolean)[0] === "login";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The one workspace count the OS badge reflects. The main window is
+ * authoritative when it has reported, so child windows showing the same
+ * workspace cannot double-count it.
+ */
+function currentBadgeCount(): number {
+  if (
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    unreadBadgeCounts.has(mainWindow)
+  ) {
+    return unreadBadgeCounts.get(mainWindow) ?? 0;
+  }
+  let max = 0;
+  for (const count of unreadBadgeCounts.values()) {
+    if (count > max) max = count;
+  }
+  return max;
+}
+
+function applyUnreadBadge(): void {
+  const count = currentBadgeCount();
+  currentUnreadCount = count;
+  if (process.platform === "darwin") {
+    app.dock?.setBadge(formatDockBadge(count));
+  } else if (process.platform === "linux") {
+    // Guarded: not every Linux desktop exposes a badge service.
+    try {
+      app.setBadgeCount(count);
+    } catch {
+      // Badge is decorative; the tray tooltip still carries the count.
+    }
+  }
+  refreshTray();
+}
+
+function clearUnreadBadgeFor(win: BrowserWindow): void {
+  if (unreadBadgeCounts.delete(win)) applyUnreadBadge();
+}
+
+/** Tray assets ship alongside `dist/` in both dev checkouts and `app.asar`. */
+function trayAssetsDir(): string {
+  return path.join(__dirname, "..", "..", "assets");
+}
+
+function openInboxForSlug(slug: string): void {
+  const config = currentConfig;
+  const win = mainWindow;
+  if (!config || !win || win.isDestroyed()) return;
+  const targetUrl = `${config.serverUrl.replace(/\/+$/, "")}/${encodeURIComponent(slug)}/inbox`;
+  if (!isTrustedWebOrigin(targetUrl, config.serverUrl)) return;
+  void win.loadURL(targetUrl).catch(() => undefined);
+}
+
+/**
+ * Opens the inbox of the workspace the main window is currently showing.
+ * Without a workspace in the URL the tray entry only brings the app forward.
+ */
+function openInboxFromTray(): void {
+  const config = currentConfig;
+  const win = mainWindow;
+  if (!config || !win || win.isDestroyed()) {
+    showPrimaryWindow();
+    return;
+  }
+  focusMainWindow();
+  const currentUrl = win.webContents.getURL();
+  const slug = extractWorkspaceSlugFromUrl(currentUrl, config.serverUrl);
+  if (!slug) return;
+  if (
+    isViewingNotificationDestination(
+      currentUrl,
+      { slug, issueKey: "inbox" },
+      config.serverUrl,
+    )
+  ) {
+    return;
+  }
+  openInboxForSlug(slug);
+}
+
+function refreshTray(): void {
+  if (!tray || tray.isDestroyed()) return;
+  tray.setToolTip(formatTrayTooltip(APP_NAME, currentUnreadCount));
+  tray.setContextMenu(
+    Menu.buildFromTemplate(
+      buildTrayMenuTemplate({
+        appName: APP_NAME,
+        unreadCount: currentUnreadCount,
+        configured: currentConfig !== null,
+        actions: {
+          openApp: () => showPrimaryWindow(),
+          openInbox: () => openInboxFromTray(),
+          checkForUpdates: () => {
+            void runUpdateCheck({ manual: true });
+          },
+          openServerSettings: () => {
+            void showSetupWindow();
+          },
+          quit: () => {
+            isQuitting = true;
+            app.quit();
+          },
+        },
+      }),
+    ),
+  );
+}
+
+function createTray(): void {
+  if (tray && !tray.isDestroyed()) return;
+  const iconPath = resolveTrayIconPath(process.platform, trayAssetsDir());
+  const image = nativeImage.createFromPath(iconPath);
+  if (image.isEmpty()) {
+    console.warn(`[desktop-shell] Tray icon is empty: ${iconPath}`);
+  }
+  // The @2x variant is picked up automatically by the `...Template.png` name.
+  if (process.platform === "darwin") image.setTemplateImage(true);
+  tray = new Tray(image);
+  // On macOS, clicking the menu bar icon opens the context menu; attaching a
+  // click handler there would fight the menu by stealing focus.
+  if (process.platform !== "darwin") {
+    tray.on("click", () => showPrimaryWindow());
+    tray.on("double-click", () => showPrimaryWindow());
+  }
+  refreshTray();
+}
+
+function destroyTray(): void {
+  if (!tray) return;
+  if (!tray.isDestroyed()) tray.destroy();
+  tray = null;
+}
+
+/** True when a foreground content window already shows the exact destination. */
+function foregroundWindowViewingDestination(
+  payload: NativeNotificationPayload,
+  serverUrl: string,
+): boolean {
+  return BrowserWindow.getAllWindows().some((win) => {
+    if (win.isDestroyed() || win === setupWindow) return false;
+    if (!windowForeground(win)) return false;
+    return isViewingNotificationDestination(
+      win.webContents.getURL(),
+      payload,
+      serverUrl,
+    );
+  });
+}
+
+/**
+ * Keeps the new banner referenced until the user acts on it. Without this a
+ * banner whose `click` has not fired yet can be garbage-collected.
+ */
+function rememberActiveNotification(notification: Notification): void {
+  activeNotifications.add(notification);
+  while (activeNotifications.size > MAX_ACTIVE_NOTIFICATIONS) {
+    const oldest = activeNotifications.values().next().value;
+    if (!oldest) break;
+    activeNotifications.delete(oldest);
+  }
+}
+
+function handleNotificationClick(
+  payload: NativeNotificationPayload,
+  serverUrl: string,
+): void {
+  focusMainWindow();
+  const win = mainWindow;
+  // An unresolved source workspace must never route to the wrong one.
+  if (!payload.slug || !win || win.isDestroyed()) return;
+
+  if (
+    isTrustedWebOrigin(win.webContents.getURL(), serverUrl) &&
+    inboxOpenReadyWindows.has(win)
+  ) {
+    const navigation: InboxOpenPayload = {
+      slug: payload.slug,
+      itemId: payload.itemId,
+    };
+    if (payload.chatSessionId) navigation.chatSessionId = payload.chatSessionId;
+    else if (payload.issueKey) navigation.issueKey = payload.issueKey;
+    win.webContents.send("shell:inbox-open", navigation);
+    return;
+  }
+
+  // Older web deployments have no in-app listener: fall back to a full load.
+  const targetUrl = buildNotificationTargetUrl(payload, serverUrl);
+  if (targetUrl) void win.loadURL(targetUrl).catch(() => undefined);
+}
+
+function showNativeNotification(
+  payload: NativeNotificationPayload,
+  serverUrl: string,
+): void {
+  const notification = new Notification({
+    title: payload.title,
+    body: payload.body,
+  });
+  const notificationGeneration = notificationSessionGeneration;
+  const release = (): void => {
+    activeNotifications.delete(notification);
+  };
+  notification.on("close", release);
+  notification.on("failed", release);
+  notification.on("click", () => {
+    release();
+    // Ignore banners raised for a server that has since been left.
+    if (notificationGeneration !== notificationSessionGeneration) return;
+    handleNotificationClick(payload, serverUrl);
+  });
+  rememberActiveNotification(notification);
+  notification.show();
+
+  // Windows never brings its taskbar entry forward on its own.
+  if (process.platform === "win32" && !windowForeground(mainWindow)) {
+    mainWindow?.flashFrame(true);
+  }
+}
+
+function configureContentWindow(win: BrowserWindow): void {
+  const contents = win.webContents;
+  installSessionPermissionHandlers(contents.session, () => currentConfig?.serverUrl ?? null);
+  installDownloadHandler(contents.session, () => app.getPath("downloads"));
+  installContextMenu(win, {
+    getServerUrl: () => currentConfig?.serverUrl ?? null,
+    openNewWindow: (url) => {
+      createChildWindow(url);
+    },
+    isInspectEnabled: (webContents) =>
+      !app.isPackaged || webContents.isDevToolsOpened(),
+  });
+  installWindowForegroundEvents(win);
+  attachNavigationGestures(win);
+
+  // A new document has not registered its inbox listener yet.
+  contents.on(
+    "did-start-navigation",
+    (_event, _url, isInPage, isMainFrame) => {
+      if (!isInPage && isMainFrame) inboxOpenReadyWindows.delete(win);
+    },
+  );
+  contents.on("render-process-gone", () => inboxOpenReadyWindows.delete(win));
+  const clearBadgeOnLoginUrl = (url: string): void => {
+    const config = currentConfig;
+    if (!config || win !== mainWindow) return;
+    if (isLoginUrl(url, config.serverUrl)) clearUnreadBadgeFor(win);
+  };
+  contents.on("did-navigate", (_event, url) => clearBadgeOnLoginUrl(url));
+  contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+    if (isMainFrame) clearBadgeOnLoginUrl(url);
+  });
+  win.on("closed", () => {
+    inboxOpenReadyWindows.delete(win);
+    clearUnreadBadgeFor(win);
+  });
+}
+
+/**
+ * Closing the main window keeps the app (and its realtime socket) alive in the
+ * tray. Window state is snapshotted first, and macOS exits native fullscreen
+ * before hiding so no empty Space is left behind.
+ */
+function installHideOnClose(win: BrowserWindow): void {
+  win.on("close", (event) => {
+    if (isQuitting) return;
+    if (windowStateFile) {
+      const state = snapshotWindowState(win);
+      if (state) saveWindowStateSync(windowStateFile, state);
+    }
+    event.preventDefault();
+
+    if (process.platform === "darwin" && win.isFullScreen()) {
+      win.once("leave-full-screen", () => {
+        if (!win.isDestroyed() && !isQuitting) win.hide();
+      });
+      win.setFullScreen(false);
+      return;
+    }
+    win.hide();
+  });
 }
 
 function attachNavigationGuards(win: BrowserWindow): void {
@@ -198,25 +557,6 @@ function attachNavigationGestures(win: BrowserWindow): void {
 }
 
 /**
- * Session permissions, download naming, native right-click menus, and
- * navigation gestures are shared by every window that shows server content.
- */
-function configureContentWindow(win: BrowserWindow): void {
-  const contents = win.webContents;
-  installSessionPermissionHandlers(contents.session, () => currentConfig?.serverUrl ?? null);
-  installDownloadHandler(contents.session, () => app.getPath("downloads"));
-  installContextMenu(win, {
-    getServerUrl: () => currentConfig?.serverUrl ?? null,
-    openNewWindow: (url) => {
-      createChildWindow(url);
-    },
-    isInspectEnabled: (webContents) =>
-      !app.isPackaged || webContents.isDevToolsOpened(),
-  });
-  attachNavigationGestures(win);
-}
-
-/**
  * An actionable failure dialog. Exactly one dialog is shown per failed load:
  * `did-fail-load` and the `loadURL` rejection both funnel here, and the first
  * caller wins while `showingLoadError` is set.
@@ -262,7 +602,11 @@ function showLoadFailure(
         } else if (result.response === 1) {
           void showSetupWindow();
         } else {
-          win.close();
+          // Never park a window that failed to load in the tray.
+          win.destroy();
+          if (process.platform !== "darwin" && BrowserWindow.getAllWindows().length === 0) {
+            app.quit();
+          }
         }
       },
       () => onSettled(),
@@ -322,7 +666,8 @@ function createMainWindow(config: ShellConfig): BrowserWindow {
     show: false,
     title: APP_NAME,
     backgroundColor: "#0b0f14",
-    webPreferences: secureWebPreferences("index.js"),
+    // The main window keeps its realtime socket alive while hidden to the tray.
+    webPreferences: secureWebPreferences("index.js", { backgroundThrottling: false }),
   });
 
   mainWindow = win;
@@ -332,12 +677,16 @@ function createMainWindow(config: ShellConfig): BrowserWindow {
     if (resolved.isFullScreen) win.setFullScreen(true);
     win.show();
   });
+  win.on("focus", () => {
+    if (process.platform === "win32") win.flashFrame(false);
+  });
   win.on("closed", () => {
     if (mainWindow === win) mainWindow = null;
   });
 
   if (windowStateFile) trackWindowState(win, windowStateFile);
 
+  installHideOnClose(win);
   attachNavigationGuards(win);
   configureContentWindow(win);
   scheduleStartupUpdateCheck(win);
@@ -580,6 +929,7 @@ async function performOneClickUpdate(
       });
       setUpdateProgress(mainWindow, -1);
       flushWindowState();
+      isQuitting = true;
       app.quit();
       return;
     }
@@ -591,6 +941,7 @@ async function performOneClickUpdate(
       });
       setUpdateProgress(mainWindow, -1);
       flushWindowState();
+      isQuitting = true;
       app.quit();
       return;
     }
@@ -779,12 +1130,20 @@ function applyConfig(config: ShellConfig): void {
   collabSpaceHostCache = "";
   collabSpaceHostPromise = null;
 
+  // Banners raised for the previous server must not route into the new one.
+  notificationSessionGeneration += 1;
+  notificationGate.reset();
+  inboxOpenReadyWindows.clear();
+  unreadBadgeCounts.clear();
+  applyUnreadBadge();
+
   clearStartupUpdateTimer();
   if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
   setupWindow = null;
   destroyMainWindowPreservingState();
 
   createMainWindow(config);
+  refreshTray();
   void ensureCollabSpaceHost();
   flushPendingProtocolPaths();
 
@@ -834,6 +1193,56 @@ function registerIpcHandlers(): void {
     }
     const started = downloadUrlSafely(sourceWindow.webContents, rawUrl, config.serverUrl);
     if (!started) throw new Error("Invalid download URL");
+  });
+
+  ipcMain.on("shell:show-notification", (event, value: unknown) => {
+    const config = currentConfig;
+    if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
+      return;
+    }
+    const sourceWindow = BrowserWindow.fromWebContents(event.sender);
+    if (!sourceWindow || sourceWindow.isDestroyed() || sourceWindow === setupWindow) {
+      return;
+    }
+    const payload = parseNativeNotificationPayload(value);
+    if (!payload || !Notification.isSupported()) return;
+
+    // Record suppression in the shared gate so another window cannot retry it.
+    const suppressed = foregroundWindowViewingDestination(payload, config.serverUrl);
+    if (!notificationGate.shouldShow(payload.itemId, suppressed)) return;
+    showNativeNotification(payload, config.serverUrl);
+  });
+
+  ipcMain.on("shell:set-unread-badge", (event, rawCount: unknown) => {
+    const config = currentConfig;
+    if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
+      return;
+    }
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed() || win === setupWindow) return;
+    unreadBadgeCounts.set(win, normalizeBadgeCount(rawCount));
+    applyUnreadBadge();
+  });
+
+  ipcMain.handle("shell:get-window-foreground", (event): boolean => {
+    const config = currentConfig;
+    if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
+      return false;
+    }
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win === setupWindow) return false;
+    return windowForeground(win);
+  });
+
+  ipcMain.on("shell:inbox-open-ready", (event, ready: unknown) => {
+    const config = currentConfig;
+    if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
+      return;
+    }
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed() || win === setupWindow) return;
+    if (ready === true) inboxOpenReadyWindows.add(win);
+    else inboxOpenReadyWindows.delete(win);
   });
 
   ipcMain.handle("shell:get-info", (event): ShellInfo => {
@@ -1301,6 +1710,8 @@ function registerProtocolClient(): void {
 }
 
 async function start(): Promise<void> {
+  // Windows matches the installed app identity in Action Center by AUMID.
+  if (process.platform === "win32") app.setAppUserModelId(APP_USER_MODEL_ID);
   registerIpcHandlers();
   // Lock down the default session before any window (including first-run setup) opens.
   installSessionPermissionHandlers(
@@ -1312,6 +1723,7 @@ async function start(): Promise<void> {
     windowStateFile = windowStateFilePath(app.getPath("userData"));
   }
   buildApplicationMenu();
+  createTray();
 
   const loaded = await loadShellConfig({
     userConfigPath: configPath(),
@@ -1330,12 +1742,14 @@ async function start(): Promise<void> {
   if (loaded.config) {
     currentConfig = loaded.config;
     createMainWindow(loaded.config);
+    refreshTray();
     void ensureCollabSpaceHost();
     flushPendingProtocolPaths();
     return;
   }
 
   await showSetupWindow();
+  refreshTray();
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -1353,7 +1767,7 @@ if (!gotSingleInstanceLock) {
   app.on("second-instance", (_event, argv) => {
     const url = extractProtocolUrlFromArgv(argv);
     if (url) handleIncomingProtocolUrl(url);
-    else focusMainWindow();
+    else showPrimaryWindow();
   });
 
   app.on(
@@ -1373,12 +1787,24 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on("before-quit", () => {
+    isQuitting = true;
+    flushWindowState();
     clearStartupUpdateTimer();
     clearStartupSeedTimer();
+    destroyTray();
   });
 
   app.on("activate", () => {
-    if (!mainWindow && !setupWindow) void start();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      focusMainWindow();
+      return;
+    }
+    if (setupWindow && !setupWindow.isDestroyed()) {
+      setupWindow.show();
+      setupWindow.focus();
+      return;
+    }
+    void start();
   });
 
   void app.whenReady().then(start);

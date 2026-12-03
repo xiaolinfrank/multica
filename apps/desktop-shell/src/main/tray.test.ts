@@ -1,0 +1,137 @@
+// @vitest-environment node
+import { describe, expect, it, vi } from "vitest";
+import type { MenuItemConstructorOptions } from "electron";
+import {
+  buildTrayMenuTemplate,
+  formatInboxMenuLabel,
+  formatTrayTooltip,
+  resolveTrayIconPath,
+} from "./tray";
+
+function createActions() {
+  return {
+    openApp: vi.fn(),
+    openInbox: vi.fn(),
+    checkForUpdates: vi.fn(),
+    openServerSettings: vi.fn(),
+    quit: vi.fn(),
+  };
+}
+
+function labelled(
+  template: MenuItemConstructorOptions[],
+  label: string,
+): MenuItemConstructorOptions {
+  const item = template.find((candidate) => candidate.label === label);
+  if (!item) throw new Error(`missing item: ${label}`);
+  return item;
+}
+
+function invoke(item: MenuItemConstructorOptions): void {
+  if (!item.click) throw new Error(`item ${item.label} has no click handler`);
+  (item.click as unknown as () => void)();
+}
+
+describe("resolveTrayIconPath", () => {
+  it("uses the macOS template image", () => {
+    expect(resolveTrayIconPath("darwin", "/app/assets")).toBe(
+      "/app/assets/tray/tray-iconTemplate.png",
+    );
+  });
+
+  it("uses the color image on Windows and Linux", () => {
+    for (const platform of ["win32", "linux"] as const) {
+      expect(resolveTrayIconPath(platform, "/app/assets")).toBe(
+        "/app/assets/tray/tray-icon.png",
+      );
+    }
+  });
+});
+
+describe("formatTrayTooltip", () => {
+  it("omits the count at zero", () => {
+    expect(formatTrayTooltip("BayClaw", 0)).toBe("BayClaw");
+    expect(formatTrayTooltip("BayClaw", -3)).toBe("BayClaw");
+    expect(formatTrayTooltip("BayClaw", Number.NaN)).toBe("BayClaw");
+  });
+
+  it("shows the count and the 99+ cap", () => {
+    expect(formatTrayTooltip("BayClaw", 1)).toBe("BayClaw (1 unread)");
+    expect(formatTrayTooltip("BayClaw", 3.9)).toBe("BayClaw (3 unread)");
+    expect(formatTrayTooltip("BayClaw", 99)).toBe("BayClaw (99 unread)");
+    expect(formatTrayTooltip("BayClaw", 100)).toBe("BayClaw (99+ unread)");
+  });
+});
+
+describe("formatInboxMenuLabel", () => {
+  it("appends the count and the 99+ cap", () => {
+    expect(formatInboxMenuLabel(0)).toBe("Open Inbox");
+    expect(formatInboxMenuLabel(4)).toBe("Open Inbox (4)");
+    expect(formatInboxMenuLabel(150)).toBe("Open Inbox (99+)");
+  });
+});
+
+describe("buildTrayMenuTemplate", () => {
+  it("lists open, inbox, update, settings, and quit in order", () => {
+    const template = buildTrayMenuTemplate({
+      appName: "BayClaw",
+      unreadCount: 0,
+      configured: true,
+      actions: createActions(),
+    });
+
+    expect(
+      template.map((item) => (item.type === "separator" ? "---" : item.label)),
+    ).toEqual([
+      "Open BayClaw",
+      "Open Inbox",
+      "---",
+      "Check for Updates…",
+      "Server Settings…",
+      "---",
+      "Quit BayClaw",
+    ]);
+  });
+
+  it("disables the inbox entry until a server is configured", () => {
+    const template = buildTrayMenuTemplate({
+      appName: "BayClaw",
+      unreadCount: 0,
+      configured: false,
+      actions: createActions(),
+    });
+    expect(labelled(template, "Open Inbox").enabled).toBe(false);
+  });
+
+  it("reflects the unread count in the inbox label", () => {
+    const template = buildTrayMenuTemplate({
+      appName: "BayClaw",
+      unreadCount: 12,
+      configured: true,
+      actions: createActions(),
+    });
+    expect(labelled(template, "Open Inbox (12)").enabled).toBe(true);
+  });
+
+  it("invokes every injected action", () => {
+    const actions = createActions();
+    const template = buildTrayMenuTemplate({
+      appName: "BayClaw",
+      unreadCount: 2,
+      configured: true,
+      actions,
+    });
+
+    invoke(labelled(template, "Open BayClaw"));
+    invoke(labelled(template, "Open Inbox (2)"));
+    invoke(labelled(template, "Check for Updates…"));
+    invoke(labelled(template, "Server Settings…"));
+    invoke(labelled(template, "Quit BayClaw"));
+
+    expect(actions.openApp).toHaveBeenCalledTimes(1);
+    expect(actions.openInbox).toHaveBeenCalledTimes(1);
+    expect(actions.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(actions.openServerSettings).toHaveBeenCalledTimes(1);
+    expect(actions.quit).toHaveBeenCalledTimes(1);
+  });
+});

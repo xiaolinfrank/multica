@@ -1,5 +1,24 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { OpenLocalPathResult, ShellInfo } from "../shared/types";
+import type {
+  InboxOpenPayload,
+  NativeNotificationPayload,
+  OpenLocalPathResult,
+  ShellInfo,
+} from "../shared/types";
+
+const FOREGROUND_CHANGED_CHANNEL = "shell:window-foreground-changed";
+const INBOX_OPEN_CHANNEL = "shell:inbox-open";
+
+/**
+ * The web UI is told the inbox listener is live only while at least one
+ * subscriber exists. A preload can be re-evaluated on reload, so the main
+ * process clears this per cross-document navigation as well.
+ */
+let inboxOpenSubscribers = 0;
+
+function setInboxOpenReady(ready: boolean): void {
+  ipcRenderer.send("shell:inbox-open-ready", ready);
+}
 
 /**
  * The only bridge the remote web UI gets. Everything is a narrow invoke into a
@@ -17,6 +36,64 @@ const desktopAPI = {
   /** Starts a native download for an attachment URL the server minted. */
   downloadURL: (url: string): Promise<void> =>
     ipcRenderer.invoke("shell:download-url", url),
+  /**
+   * Raises a native OS banner for a new inbox item or chat reply. The main
+   * process owns focus gating, app-wide dedupe, and click routing.
+   */
+  showNotification: (payload: NativeNotificationPayload): void => {
+    ipcRenderer.send("shell:show-notification", payload);
+  },
+  /** Mirrors the unread total onto the dock/taskbar badge and tray. */
+  setUnreadBadge: (count: number): void => {
+    ipcRenderer.send("shell:set-unread-badge", count);
+  },
+  /** Whether this window is actually in front of the user right now. */
+  getWindowForeground: (): Promise<boolean> =>
+    ipcRenderer.invoke("shell:get-window-foreground"),
+  onWindowForegroundChanged: (callback: (foreground: boolean) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, foreground: unknown): void => {
+      if (typeof foreground === "boolean") callback(foreground);
+    };
+    ipcRenderer.on(FOREGROUND_CHANGED_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(FOREGROUND_CHANGED_CHANNEL, handler);
+    };
+  },
+  /**
+   * Subscribes to inbox/chat navigation from a clicked OS notification. The
+   * first subscriber announces readiness so the main process can prefer in-app
+   * navigation over a full page load.
+   */
+  onInboxOpen: (callback: (payload: InboxOpenPayload) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: unknown): void => {
+      if (!payload || typeof payload !== "object") return;
+      const candidate = payload as Record<string, unknown>;
+      if (typeof candidate.slug !== "string") return;
+      if (typeof candidate.itemId !== "string") return;
+      const result: InboxOpenPayload = {
+        slug: candidate.slug,
+        itemId: candidate.itemId,
+      };
+      if (typeof candidate.issueKey === "string") result.issueKey = candidate.issueKey;
+      if (typeof candidate.chatSessionId === "string") {
+        result.chatSessionId = candidate.chatSessionId;
+      }
+      callback(result);
+    };
+
+    inboxOpenSubscribers += 1;
+    if (inboxOpenSubscribers === 1) setInboxOpenReady(true);
+    ipcRenderer.on(INBOX_OPEN_CHANNEL, handler);
+
+    let subscribed = true;
+    return () => {
+      if (!subscribed) return;
+      subscribed = false;
+      ipcRenderer.removeListener(INBOX_OPEN_CHANNEL, handler);
+      inboxOpenSubscribers -= 1;
+      if (inboxOpenSubscribers === 0) setInboxOpenReady(false);
+    };
+  },
 };
 
 contextBridge.exposeInMainWorld("desktopAPI", desktopAPI);
