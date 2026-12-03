@@ -7,6 +7,7 @@ import {
   Menu,
   nativeImage,
   Notification,
+  powerMonitor,
   screen,
   session,
   shell,
@@ -80,6 +81,10 @@ import {
   type AvailableUpdate,
 } from "./updater";
 import {
+  UpdateCheckScheduler,
+  resolveUpdateCheckIntervalMs,
+} from "./update-scheduler";
+import {
   computeLegacyPromptKey,
   ensureCliOnPath,
   formatLegacyMigrationPrompt,
@@ -106,11 +111,26 @@ let windowStateFile = "";
 let ipcRegistered = false;
 let checkInProgress = false;
 let updateInProgress = false;
+let updatePromptOpen = false;
 let seedInProgress = false;
 let startupSeedScheduled = false;
 let startupSeedTimer: ReturnType<typeof setTimeout> | null = null;
 let dismissedUpdateVersion = "";
-let startupUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+let notifiedUpdateVersion = "";
+let availableUpdateVersion: string | null = null;
+let pendingUpdatePrompt: { config: ShellConfig; update: AvailableUpdate } | null = null;
+let powerMonitorRegistered = false;
+const updateScheduler = new UpdateCheckScheduler({
+  onCheck: () => {
+    void runUpdateCheck({ manual: false });
+  },
+  intervalMs: resolveUpdateCheckIntervalMs(
+    process.env.BAYCLAW_UPDATE_CHECK_INTERVAL_MS,
+  ),
+});
+const onSystemResume = (): void => {
+  updateScheduler.onSystemResume();
+};
 /** Close hides instead of destroying until a real quit is under way. */
 let isQuitting = false;
 let notificationSessionGeneration = 0;
@@ -318,6 +338,7 @@ function refreshTray(): void {
         appName: APP_NAME,
         unreadCount: currentUnreadCount,
         configured: currentConfig !== null,
+        availableUpdateVersion,
         actions: {
           openApp: () => showPrimaryWindow(),
           openInbox: () => openInboxFromTray(),
@@ -680,6 +701,12 @@ function createMainWindow(config: ShellConfig): BrowserWindow {
   win.on("focus", () => {
     if (process.platform === "win32") win.flashFrame(false);
   });
+  win.on("show", () => {
+    void flushPendingUpdatePrompt();
+  });
+  win.on("restore", () => {
+    void flushPendingUpdatePrompt();
+  });
   win.on("closed", () => {
     if (mainWindow === win) mainWindow = null;
   });
@@ -837,7 +864,12 @@ function flushWindowState(): void {
 function showMessageBox(
   options: Electron.MessageBoxOptions,
 ): Promise<Electron.MessageBoxReturnValue> {
-  if (mainWindow && !mainWindow.isDestroyed()) {
+  if (
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.isVisible() &&
+    !mainWindow.isMinimized()
+  ) {
     return dialog.showMessageBox(mainWindow, options);
   }
   return dialog.showMessageBox(options);
@@ -969,6 +1001,102 @@ async function performOneClickUpdate(
   }
 }
 
+async function promptForAvailableUpdate(
+  config: ShellConfig,
+  update: AvailableUpdate,
+): Promise<void> {
+  if (updatePromptOpen || updateInProgress) return;
+  updatePromptOpen = true;
+  pendingUpdatePrompt = null;
+
+  try {
+    const detailParts = [
+      update.notes,
+      `Current version: v${update.currentVersion}`,
+    ].filter(Boolean);
+
+    if (canPerformInPlaceUpdate()) {
+      const choice = await showMessageBox({
+        type: "info",
+        title: `${APP_NAME} update available`,
+        message: `${APP_NAME} v${update.version} is available.`,
+        detail: detailParts.join("\n\n"),
+        buttons: ["Update & Restart", "Later"],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (choice.response !== 0) {
+        dismissedUpdateVersion = update.version;
+        return;
+      }
+      await performOneClickUpdate(config, update);
+      return;
+    }
+
+    const unavailable = await showMessageBox({
+      type: "info",
+      title: `${APP_NAME} update available`,
+      message: `${APP_NAME} v${update.version} is available, but it cannot install itself here.`,
+      detail: [inPlaceUnavailableExplanation(), ...detailParts].join("\n\n"),
+      buttons: ["Download in Browser", "Later"],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (unavailable.response !== 0) {
+      dismissedUpdateVersion = update.version;
+      return;
+    }
+    await openExternalSafely(update.target.fallbackUrl ?? update.target.url);
+  } finally {
+    updatePromptOpen = false;
+  }
+}
+
+async function flushPendingUpdatePrompt(): Promise<void> {
+  const pending = pendingUpdatePrompt;
+  if (!pending || updatePromptOpen || updateInProgress || checkInProgress) return;
+  if (!currentConfig || currentConfig.serverUrl !== pending.config.serverUrl) {
+    pendingUpdatePrompt = null;
+    return;
+  }
+  if (dismissedUpdateVersion === pending.update.version) {
+    pendingUpdatePrompt = null;
+    return;
+  }
+  await promptForAvailableUpdate(pending.config, pending.update);
+}
+
+function notifyBackgroundUpdateAvailable(
+  config: ShellConfig,
+  update: AvailableUpdate,
+): void {
+  if (notifiedUpdateVersion === update.version || !Notification.isSupported()) return;
+  notifiedUpdateVersion = update.version;
+  const notificationGeneration = notificationSessionGeneration;
+  const notification = new Notification({
+    title: `${APP_NAME} v${update.version} is available`,
+    body: canPerformInPlaceUpdate()
+      ? "Click to review and update."
+      : "Click to download the update.",
+  });
+  const release = (): void => {
+    activeNotifications.delete(notification);
+  };
+  notification.on("close", release);
+  notification.on("failed", release);
+  notification.on("click", () => {
+    release();
+    if (notificationGeneration !== notificationSessionGeneration) return;
+    pendingUpdatePrompt = { config, update };
+    focusMainWindow();
+    void flushPendingUpdatePrompt();
+  });
+  rememberActiveNotification(notification);
+  notification.show();
+}
+
 async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
   if (updateInProgress) {
     if (options.manual) {
@@ -998,6 +1126,7 @@ async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
       return;
     }
 
+    updateScheduler.markChecked();
     const result = await checkForUpdates({
       serverUrl: config.serverUrl,
       allowSelfSignedCert: config.allowSelfSignedCert,
@@ -1006,6 +1135,11 @@ async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
 
     switch (result.status) {
       case "not-configured":
+        if (availableUpdateVersion !== null || pendingUpdatePrompt !== null) {
+          availableUpdateVersion = null;
+          pendingUpdatePrompt = null;
+          refreshTray();
+        }
         if (options.manual) {
           await showMessageBox({
             type: "info",
@@ -1029,6 +1163,11 @@ async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
         return;
 
       case "up-to-date":
+        if (availableUpdateVersion !== null || pendingUpdatePrompt !== null) {
+          availableUpdateVersion = null;
+          pendingUpdatePrompt = null;
+          refreshTray();
+        }
         if (options.manual) {
           await showMessageBox({
             type: "info",
@@ -1052,45 +1191,26 @@ async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
 
       case "update-available": {
         const update = result.update;
+        if (availableUpdateVersion !== update.version) {
+          availableUpdateVersion = update.version;
+          refreshTray();
+        }
         if (!options.manual && dismissedUpdateVersion === update.version) return;
 
-        const detailParts = [
-          update.notes,
-          `Current version: v${update.currentVersion}`,
-        ].filter(Boolean);
-
-        if (canPerformInPlaceUpdate()) {
-          const choice = await showMessageBox({
-            type: "info",
-            title: `${APP_NAME} update available`,
-            message: `${APP_NAME} v${update.version} is available.`,
-            detail: detailParts.join("\n\n"),
-            buttons: ["Update & Restart", "Later"],
-            defaultId: 0,
-            cancelId: 1,
-            noLink: true,
-          });
-          if (choice.response !== 0) {
-            dismissedUpdateVersion = update.version;
-            return;
-          }
-          await performOneClickUpdate(config, update);
+        // Avoid popping a modal dialog while the window is hidden in the tray;
+        // announce once via an OS banner and prompt when the user brings it back.
+        const mainVisible =
+          !!mainWindow &&
+          !mainWindow.isDestroyed() &&
+          mainWindow.isVisible() &&
+          !mainWindow.isMinimized();
+        if (!options.manual && !mainVisible) {
+          pendingUpdatePrompt = { config, update };
+          notifyBackgroundUpdateAvailable(config, update);
           return;
         }
 
-        const unavailable = await showMessageBox({
-          type: "info",
-          title: `${APP_NAME} update available`,
-          message: `${APP_NAME} v${update.version} is available, but it cannot install itself here.`,
-          detail: [inPlaceUnavailableExplanation(), ...detailParts].join("\n\n"),
-          buttons: ["Download in Browser", "Later"],
-          defaultId: 0,
-          cancelId: 1,
-          noLink: true,
-        });
-        if (unavailable.response === 0) {
-          await openExternalSafely(update.target.fallbackUrl ?? update.target.url);
-        }
+        await promptForAvailableUpdate(config, update);
         return;
       }
 
@@ -1103,26 +1223,19 @@ async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
 }
 
 /**
- * A packaged build checks silently once shortly after launch. Development and
- * unconfigured checkouts stay quiet unless explicitly opted in.
+ * A packaged build checks silently shortly after launch and repeats every few
+ * hours (plus on system wake) so tray-resident sessions still discover updates.
+ * Development checkouts stay quiet unless explicitly opted in.
  */
 function scheduleStartupUpdateCheck(win: BrowserWindow): void {
   if (!app.isPackaged && process.env.BAYCLAW_CHECK_UPDATES_ON_START !== "1") return;
   win.webContents.once("did-finish-load", () => {
-    if (startupUpdateTimer) {
-      clearTimeout(startupUpdateTimer);
-    }
-    startupUpdateTimer = setTimeout(() => {
-      startupUpdateTimer = null;
-      void runUpdateCheck({ manual: false });
-    }, 8000);
+    updateScheduler.start();
   });
 }
 
-function clearStartupUpdateTimer(): void {
-  if (!startupUpdateTimer) return;
-  clearTimeout(startupUpdateTimer);
-  startupUpdateTimer = null;
+function stopUpdateScheduler(): void {
+  updateScheduler.stop();
 }
 
 function applyConfig(config: ShellConfig): void {
@@ -1130,14 +1243,18 @@ function applyConfig(config: ShellConfig): void {
   collabSpaceHostCache = "";
   collabSpaceHostPromise = null;
 
-  // Banners raised for the previous server must not route into the new one.
+  // Banners and pending updates from the previous server must not carry over.
   notificationSessionGeneration += 1;
   notificationGate.reset();
   inboxOpenReadyWindows.clear();
   unreadBadgeCounts.clear();
+  availableUpdateVersion = null;
+  pendingUpdatePrompt = null;
+  dismissedUpdateVersion = "";
+  notifiedUpdateVersion = "";
   applyUnreadBadge();
 
-  clearStartupUpdateTimer();
+  stopUpdateScheduler();
   if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
   setupWindow = null;
   destroyMainWindowPreservingState();
@@ -1724,6 +1841,10 @@ async function start(): Promise<void> {
   }
   buildApplicationMenu();
   createTray();
+  if (!powerMonitorRegistered) {
+    powerMonitorRegistered = true;
+    powerMonitor.on("resume", onSystemResume);
+  }
 
   const loaded = await loadShellConfig({
     userConfigPath: configPath(),
@@ -1789,7 +1910,11 @@ if (!gotSingleInstanceLock) {
   app.on("before-quit", () => {
     isQuitting = true;
     flushWindowState();
-    clearStartupUpdateTimer();
+    stopUpdateScheduler();
+    if (powerMonitorRegistered) {
+      powerMonitorRegistered = false;
+      powerMonitor.removeListener("resume", onSystemResume);
+    }
     clearStartupSeedTimer();
     destroyTray();
   });

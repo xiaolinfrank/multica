@@ -33,6 +33,7 @@ apps/desktop-shell/
   src/main/context-menu.ts     Native right-click menu for unhandled clicks
   src/main/menu.ts             Application menu template
   src/main/updater.ts          Self-hosted update check, download, and apply
+  src/main/update-scheduler.ts Startup, 4h periodic, and wake-from-sleep update scheduler
   src/main/nas-path.ts         macOS mount/stat and Windows UNC handling
   src/main/setup-page.ts       Self-contained first-run settings screen
   src/main/index.ts            Lifecycle, protocol registration, IPC, menus
@@ -353,10 +354,17 @@ Behavior:
 - **No downgrades.** The advertised version must be strictly newer than the
   running `app.getVersion()`.
 
-A packaged build checks silently a few seconds after launch. Set
-`BAYCLAW_CHECK_UPDATES_ON_START=1` to run the same check from a development
-build. `Check for Updates…` in the app menu runs it on demand and reports the
-result.
+A packaged build checks silently 8 seconds after launch and then every 4 hours
+(including a debounced catch-up after system sleep/resume so tray-resident
+sessions pick up new releases without restarting). When an update is discovered
+while the main window is hidden in the tray, the shell updates the tray menu
+label, raises a single OS notification banner, and defers the update dialog
+until the window is shown again. Clicking `Later` suppresses automatic prompts
+for that version until a newer one ships. Set `BAYCLAW_CHECK_UPDATES_ON_START=1`
+to enable automatic checks in a development build (and optionally
+`BAYCLAW_UPDATE_CHECK_INTERVAL_MS` to tune the periodic cadence, minimum
+`60000` ms). `Check for Updates…` in the app or tray menu always checks on
+demand and reports the result.
 
 ## `bayclaw-open://` protocol
 

@@ -55,13 +55,22 @@ export interface BuildTrayMenuOptions {
   unreadCount: number;
   /** The inbox entry is meaningless before a server is configured. */
   configured: boolean;
+  /** Latest update version discovered silently in the background, if any. */
+  availableUpdateVersion?: string | null;
   actions: TrayMenuActions;
+}
+
+export function formatUpdateMenuLabel(
+  availableUpdateVersion: string | null | undefined,
+): string {
+  const version = availableUpdateVersion?.trim();
+  return version ? `Update Available (v${version})…` : "Check for Updates…";
 }
 
 export function buildTrayMenuTemplate(
   options: BuildTrayMenuOptions,
 ): MenuItemConstructorOptions[] {
-  const { appName, unreadCount, configured, actions } = options;
+  const { appName, unreadCount, configured, availableUpdateVersion, actions } = options;
   return [
     { label: `Open ${appName}`, click: () => actions.openApp() },
     {
@@ -70,7 +79,10 @@ export function buildTrayMenuTemplate(
       click: () => actions.openInbox(),
     },
     { type: "separator" },
-    { label: "Check for Updates…", click: () => actions.checkForUpdates() },
+    {
+      label: formatUpdateMenuLabel(availableUpdateVersion),
+      click: () => actions.checkForUpdates(),
+    },
     { label: "Server Settings…", click: () => actions.openServerSettings() },
     { type: "separator" },
     { label: `Quit ${appName}`, click: () => actions.quit() },

@@ -5,6 +5,7 @@ import {
   buildTrayMenuTemplate,
   formatInboxMenuLabel,
   formatTrayTooltip,
+  formatUpdateMenuLabel,
   resolveTrayIconPath,
 } from "./tray";
 
@@ -111,6 +112,23 @@ describe("buildTrayMenuTemplate", () => {
       actions: createActions(),
     });
     expect(labelled(template, "Open Inbox (12)").enabled).toBe(true);
+  });
+
+  it("reflects a discovered update version in the update menu label", () => {
+    expect(formatUpdateMenuLabel(null)).toBe("Check for Updates…");
+    expect(formatUpdateMenuLabel("  ")).toBe("Check for Updates…");
+    expect(formatUpdateMenuLabel("0.3.4")).toBe("Update Available (v0.3.4)…");
+
+    const actions = createActions();
+    const template = buildTrayMenuTemplate({
+      appName: "BayClaw",
+      unreadCount: 0,
+      configured: true,
+      availableUpdateVersion: "0.3.4",
+      actions,
+    });
+    invoke(labelled(template, "Update Available (v0.3.4)…"));
+    expect(actions.checkForUpdates).toHaveBeenCalledTimes(1);
   });
 
   it("invokes every injected action", () => {
