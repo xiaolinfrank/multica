@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuthStore } from "@multica/core/auth";
 import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { isIssueUuid } from "@multica/core/issues/canonical-id";
 import { issueDetailOptions } from "@multica/core/issues/queries";
+import { useInboxSelectionStore } from "@multica/core/inbox/selection-store";
 import { projectSidebarSource, sidebarProjects } from "@multica/core/issues/sidebar-list";
 import { useSidebarProjectPrefs } from "@multica/core/issues/sidebar-project-prefs";
 import { useSidebarKeptStore } from "@multica/core/issues/stores/sidebar-kept-store";
@@ -16,9 +17,12 @@ import { todoSummaryOptions } from "@multica/core/todos";
 import type { Project } from "@multica/core/types";
 import { Gauge, Image as Images, ListChecks, Network } from "@multica/ui/icons";
 import { useNavigation } from "../../navigation";
+import { AutoArchivePromptDialog } from "../../inbox/components/auto-archive-prompt-dialog";
+import { inboxTabFromParam } from "../../inbox/components/inbox-view";
 import { IssueContextMenuProvider } from "../../issues/actions";
 import { useT } from "../../i18n";
 import { PanelBody, PanelCount, PanelHeader, PanelLink, PanelList, PanelSection, isPathWithin } from "../panel-nav";
+import { InboxSection, useInboxSectionRows } from "./inbox-section";
 import { PinnedSection, usePanelPins } from "./pinned-section";
 import { useKeptActiveItem } from "./sidebar-tree";
 import { ProjectsSection, useIssueInTree } from "./work-tree";
@@ -49,7 +53,7 @@ function routeSegment(pathname: string, base: string): string | null {
  */
 export function KeptRowsRelease() {
   const p = useWorkspacePaths();
-  const { pathname } = useNavigation();
+  const { pathname, searchParams } = useNavigation();
   const wsId = useCurrentWorkspace()?.id ?? "";
   const issueSegment = routeSegment(pathname, p.issues());
   const { data: issue } = useQuery({
@@ -59,10 +63,24 @@ export function KeptRowsRelease() {
   // `undefined` while an identifier route waits for the page to load its issue.
   const issueId = issueSegment ? (issue?.id ?? (isIssueUuid(issueSegment) ? issueSegment : undefined)) : null;
   const projectId = routeSegment(pathname, p.projects());
+  const onInbox = pathname === p.inbox();
+  const pageKey = onInbox ? searchParams.get("issue") : null;
+  const inboxKey = onInbox && inboxTabFromParam(searchParams.get("view")) === "inbox" ? pageKey : null;
+  const wasOnInbox = useRef(false);
   useLayoutEffect(() => {
+    if (wsId && !onInbox) useInboxSelectionStore.getState().clearSectionTabSync(wsId);
     if (issueId === undefined) return;
     useSidebarKeptStore.getState().release([issueId, projectId].filter((id) => id !== null));
-  }, [issueId, projectId]);
+    if (wsId) {
+      const store = useInboxSelectionStore.getState();
+      store.releaseRows(wsId, [issueId, inboxKey].filter((id) => id !== null));
+      const lastCleared = store.lastClearedByWorkspace[wsId];
+      if (lastCleared && !onInbox && (wasOnInbox.current || issueId !== lastCleared.key)) {
+        store.clearLastCleared(wsId);
+      }
+    }
+    wasOnInbox.current = onInbox;
+  }, [wsId, issueId, projectId, inboxKey, onInbox, pageKey]);
   return null;
 }
 
@@ -70,10 +88,15 @@ export function WorkPanel() {
   const { t } = useT("layout");
   const viewActions = useIssueViewActions();
   const p = useWorkspacePaths();
-  const { pathname } = useNavigation();
+  const { pathname, searchParams } = useNavigation();
   const wsId = useCurrentWorkspace()?.id;
   const userId = useAuthStore((s) => s.user?.id);
   const guest = useIsGuest(wsId);
+  const inboxOpenKey =
+    pathname === p.inbox() && inboxTabFromParam(searchParams.get("view")) === "inbox"
+      ? searchParams.get("issue")
+      : null;
+  const inboxRows = useInboxSectionRows(wsId, inboxOpenKey);
 
   const { data: projects = EMPTY_PROJECTS } = useQuery({
     ...projectListOptions(wsId ?? ""),
@@ -201,6 +224,14 @@ export function WorkPanel() {
               ) : null}
             </PanelList>
           </PanelSection>
+          {wsId && (
+            <InboxSection
+              wsId={wsId}
+              rows={inboxRows}
+              pathname={pathname}
+            />
+          )}
+          {wsId && <AutoArchivePromptDialog wsId={wsId} active={!!inboxOpenKey} />}
           {wsId && (
             <ViewsSection
               wsId={wsId}

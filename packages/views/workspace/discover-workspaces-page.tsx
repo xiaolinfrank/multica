@@ -39,7 +39,11 @@ import {
   useCancelJoinRequest,
   useCreateJoinRequest,
 } from "@multica/core/workspace/mutations";
-import type { DiscoverableWorkspace, Workspace } from "@multica/core/types";
+import type {
+  DiscoverableWorkspace,
+  MyWorkspaceJoinRequest,
+  Workspace,
+} from "@multica/core/types";
 import { AppLink, useNavigation } from "../navigation";
 import { paths } from "@multica/core/paths";
 import { useLogout } from "../auth";
@@ -49,7 +53,9 @@ import { WorkspaceAvatar } from "./workspace-avatar";
 import { useInvitationActions } from "../invitations/use-invitation-actions";
 
 const SEARCH_DEBOUNCE_MS = 300;
+const APPROVAL_POLL_MS = 5000;
 const EMPTY_WORKSPACES: Workspace[] = [];
+const EMPTY_REQUESTS: MyWorkspaceJoinRequest[] = [];
 
 export interface DiscoverWorkspacesPageProps {
   /** Enter a workspace the caller already belongs to. */
@@ -96,10 +102,35 @@ export function DiscoverWorkspacesPage({
     return () => clearTimeout(timer);
   }, [search]);
 
-  const workspaceQuery = useQuery(workspaceListOptions());
+  // Poll lightly only while a zero-workspace user is actively waiting on a
+  // pending join request: pre-workspace routes have no workspace WebSocket
+  // room, so polling detects approval without requiring a manual refresh.
+  const myRequestsQuery = useQuery({
+    ...myJoinRequestsOptions(),
+    refetchInterval: (q) =>
+      (q.state.data ?? []).some((r) => r.status === "pending")
+        ? APPROVAL_POLL_MS
+        : false,
+  });
+  const myRequests = myRequestsQuery.data ?? EMPTY_REQUESTS;
+  const hasPendingRequest = myRequests.some((r) => r.status === "pending");
+  const hasApprovedRequest = myRequests.some((r) => r.status === "approved");
+
+  const workspaceQuery = useQuery({
+    ...workspaceListOptions(),
+    refetchInterval: (q) =>
+      (hasPendingRequest || hasApprovedRequest) && (q.state.data ?? []).length === 0
+        ? APPROVAL_POLL_MS
+        : false,
+  });
   const workspaces = workspaceQuery.data ?? EMPTY_WORKSPACES;
+  const { refetch: refetchWorkspaces } = workspaceQuery;
+  useEffect(() => {
+    if (hasApprovedRequest && workspaceQuery.isFetched && workspaces.length === 0) {
+      void refetchWorkspaces();
+    }
+  }, [hasApprovedRequest, workspaceQuery.isFetched, workspaces.length, refetchWorkspaces]);
   const { data: invitations = [] } = useQuery(myInvitationListOptions());
-  const { data: myRequests = [] } = useQuery(myJoinRequestsOptions());
   const discover = useQuery(discoverWorkspacesOptions({ q: query }));
   const createRequest = useCreateJoinRequest();
   const cancelRequest = useCancelJoinRequest();
@@ -107,10 +138,9 @@ export function DiscoverWorkspacesPage({
   const { push } = useNavigation();
 
   // A caller who arrives with no workspace and gains one through an approved
-  // request enters it automatically. The workspace list and request list are
-  // both invalidated by the realtime approval event. Wait for the list to
-  // settle first, so a member opening discovery is not sent to an old
-  // approved request while their own list is still loading.
+  // request enters it automatically. Refresh `/api/me` before navigating so
+  // `onboarded_at` (set by the server on approval) is fresh before the
+  // workspace layout guard checks it.
   const startedEmpty = useRef<boolean | null>(null);
   const enteredRequest = useRef<string | null>(null);
   useEffect(() => {
@@ -130,7 +160,11 @@ export function DiscoverWorkspacesPage({
           workspace: request.workspace_name,
         }),
       );
-      onSelectWorkspace(request.workspace_slug);
+      void useAuthStore
+        .getState()
+        .refreshMe()
+        .catch(() => undefined)
+        .finally(() => onSelectWorkspace(request.workspace_slug));
       return;
     }
   }, [
