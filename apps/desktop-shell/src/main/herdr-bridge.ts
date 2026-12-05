@@ -1,0 +1,1041 @@
+import { execFile as nodeExecFile } from "node:child_process";
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type {
+  HerdrAgentStatus,
+  HerdrTerminalSummary,
+} from "../shared/types";
+
+export const DEFAULT_RPC_TIMEOUT_MS = 10_000;
+export const DEFAULT_RECONNECT_BASE_MS = 250;
+export const DEFAULT_RECONNECT_MAX_MS = 8_000;
+export const DEFAULT_MAX_RECONNECT_ATTEMPTS = 5;
+
+const VALID_STATUSES: readonly HerdrAgentStatus[] = [
+  "working",
+  "blocked",
+  "done",
+  "idle",
+  "exited",
+  "unknown",
+];
+
+const STATUS_ALIASES: Record<string, HerdrAgentStatus> = {
+  running: "working",
+  busy: "working",
+  active: "working",
+  working: "working",
+  waiting: "blocked",
+  pending: "blocked",
+  blocked: "blocked",
+  approval: "blocked",
+  error: "blocked",
+  complete: "done",
+  completed: "done",
+  finished: "done",
+  done: "done",
+  idle: "idle",
+  ready: "idle",
+  exited: "exited",
+  stopped: "exited",
+  dead: "exited",
+  unknown: "unknown",
+};
+
+export function normalizeHerdrAgentStatus(value: unknown): HerdrAgentStatus {
+  if (typeof value !== "string") return "unknown";
+  const normalized = value.trim().toLowerCase();
+  if ((VALID_STATUSES as readonly string[]).includes(normalized)) {
+    return normalized as HerdrAgentStatus;
+  }
+  return STATUS_ALIASES[normalized] ?? "unknown";
+}
+
+/* -------------------------------------------------------------------------- */
+/* Binary resolution                                                          */
+/* -------------------------------------------------------------------------- */
+
+export interface HerdrBinaryOptions {
+  resourcesPath?: string | null;
+  homeDir?: string;
+  localAppDataDir?: string;
+  platform?: NodeJS.Platform;
+  env?: Record<string, string | undefined>;
+  isFile?: (path: string) => boolean;
+}
+
+function defaultIsFile(target: string): boolean {
+  try {
+    return statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function firstExistingFile(
+  candidates: string[],
+  isFile: (path: string) => boolean,
+): string | null {
+  for (const candidate of candidates) {
+    if (candidate && isFile(candidate)) return candidate;
+  }
+  return null;
+}
+
+function pathCandidates(
+  command: string,
+  options: HerdrBinaryOptions,
+): string[] {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const rawPath = platform === "win32" ? (env.Path ?? env.PATH ?? "") : (env.PATH ?? "");
+  const dirs = rawPath.split(platform === "win32" ? ";" : ":").filter(Boolean);
+  const names = platform === "win32" ? [`${command}.exe`, command] : [command];
+  return dirs.flatMap((dir) => names.map((name) => join(dir, name)));
+}
+
+/** Finds `hc` in resources, the BayClaw seeded bin directory, or PATH. */
+export function resolveHcBinary(options: HerdrBinaryOptions = {}): string | null {
+  const platform = options.platform ?? process.platform;
+  const home = options.homeDir ?? homedir();
+  const localAppData =
+    options.localAppDataDir ?? join(home, "AppData", "Local");
+  const isFile = options.isFile ?? defaultIsFile;
+  const exe = platform === "win32" ? "hc.exe" : "hc";
+
+  const candidates: string[] = [];
+  if (options.resourcesPath) {
+    candidates.push(join(options.resourcesPath, "cli", exe));
+    if (platform === "win32") {
+      candidates.push(join(options.resourcesPath, "cli", "hc"));
+    }
+  }
+  if (platform === "win32") {
+    candidates.push(join(localAppData, "BayClaw", "bin", "hc.exe"));
+    candidates.push(join(home, ".local", "bin", "hc.exe"));
+  } else {
+    candidates.push(join(home, ".local", "bin", "hc"));
+  }
+  candidates.push(...pathCandidates("hc", options));
+  return firstExistingFile(candidates, isFile);
+}
+
+/** Finds the optional Herdr desktop app used by the "open in Herdr" action. */
+export function resolveHerdrAppBinary(
+  options: HerdrBinaryOptions = {},
+): string | null {
+  const platform = options.platform ?? process.platform;
+  const home = options.homeDir ?? homedir();
+  const localAppData =
+    options.localAppDataDir ?? join(home, "AppData", "Local");
+  const isFile = options.isFile ?? defaultIsFile;
+
+  const candidates: string[] =
+    platform === "win32"
+      ? [
+          join(localAppData, "Herdr", "herdr-app.exe"),
+          ...pathCandidates("herdr-app", options),
+        ]
+      : [
+          join(home, ".local", "bin", "herdr-app"),
+          join(home, "Applications", "Herdr.app", "Contents", "MacOS", "Herdr"),
+          "/Applications/Herdr.app/Contents/MacOS/Herdr",
+        ];
+  return firstExistingFile(candidates, isFile);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Terminal mapping                                                           */
+/* -------------------------------------------------------------------------- */
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function firstString(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+
+function labelValue(
+  labels: Record<string, unknown> | null,
+  key: string,
+): string | null {
+  const value = labels?.[key];
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/** Maps one raw `hc` terminal record into the shell's summary shape. */
+export function mapHerdrTerminal(
+  raw: unknown,
+  now: () => Date = () => new Date(),
+): HerdrTerminalSummary {
+  const record = asRecord(raw);
+  const labels = asRecord(record?.labels);
+  const address = firstString(record?.address, record?.id, record?.terminalId);
+  const name = firstString(record?.name, record?.title, address);
+
+  // Real `hc 0.1.23` reports status as null, a string, or an object
+  // `{ state: "idle" | "working" | "done" | "blocked" | "error", ... }`.
+  const labelStatus =
+    labelValue(labels, "bayclaw.status") ??
+    labelValue(labels, "helixhelm.status");
+  const rawStatus = record?.status;
+  const objectStatus =
+    rawStatus && typeof rawStatus === "object" && !Array.isArray(rawStatus)
+      ? (rawStatus as Record<string, unknown>).state
+      : undefined;
+  const lifecycle = typeof record?.state === "string" ? record.state : undefined;
+
+  let status = normalizeHerdrAgentStatus(
+    labelStatus ??
+      objectStatus ??
+      rawStatus ??
+      record?.agentStatus ??
+      record?.osc7501,
+  );
+  if (status === "unknown") {
+    // A finished process that never labelled itself is exited, not unknown.
+    if (lifecycle === "finished") status = "exited";
+  }
+
+  const argv = Array.isArray(record?.argv)
+    ? record.argv.filter((value): value is string => typeof value === "string")
+    : [];
+  const command = firstString(record?.command, record?.cmd, argv.join(" "));
+  const cwd = firstString(record?.cwd, record?.workdir, record?.workingDirectory);
+  const managedByBayclaw =
+    labelValue(labels, "bayclaw.managed") === "true" ||
+    record?.managedByBayclaw === true;
+  const agentId =
+    labelValue(labels, "bayclaw.agent") ??
+    (typeof record?.agentId === "string" ? record.agentId : null);
+  const parent =
+    labelValue(labels, "bayclaw.parent") ??
+    (typeof record?.parent === "string" ? record.parent : null);
+
+  let alive: boolean;
+  if (record?.alive === false || record?.exited === true) alive = false;
+  else if (lifecycle === "finished") alive = false;
+  else if (lifecycle === "live") alive = true;
+  else alive = status !== "exited";
+
+  const updatedAt =
+    epochIso(record?.status_ms) ??
+    epochIso(record?.finished_ms) ??
+    epochIso(record?.created_ms) ??
+    firstString(record?.updatedAt, record?.updated_at) ??
+    now().toISOString();
+
+  return {
+    address,
+    name,
+    status,
+    cwd,
+    command,
+    managedByBayclaw,
+    ...(agentId ? { agentId } : {}),
+    ...(parent ? { parent } : {}),
+    alive,
+    updatedAt,
+  };
+}
+
+function epochIso(value: unknown): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return null;
+  }
+  return new Date(value).toISOString();
+}
+
+/* -------------------------------------------------------------------------- */
+/* JSON-RPC 2.0 client over newline-delimited stdio                           */
+/* -------------------------------------------------------------------------- */
+
+export interface HerdrRpcTransport {
+  write(data: string): void;
+  onData(listener: (chunk: string) => void): void;
+  onClose(listener: (error?: Error) => void): void;
+  close(): void;
+}
+
+export interface HerdrConnectProcess {
+  stdin: { write(data: string): unknown; end?(): void };
+  stdout: {
+    setEncoding?(encoding: string): unknown;
+    on(event: "data", listener: (chunk: string | Buffer) => void): unknown;
+  };
+  on(event: string, listener: (...args: any[]) => void): unknown;
+  kill?(signal?: NodeJS.Signals | number): boolean;
+}
+
+/** Adapts a spawned `hc connect` child process to the transport contract. */
+export function createStdioTransport(
+  child: HerdrConnectProcess,
+): HerdrRpcTransport {
+  let dataListener: ((chunk: string) => void) | null = null;
+  let closeListener: ((error?: Error) => void) | null = null;
+  let closed = false;
+
+  child.stdout.setEncoding?.("utf8");
+  child.stdout.on("data", (chunk) => {
+    if (dataListener) dataListener(String(chunk));
+  });
+  child.on("close", () => {
+    if (closed) return;
+    closed = true;
+    closeListener?.();
+  });
+  child.on("error", (error: Error) => {
+    if (closed) return;
+    closed = true;
+    closeListener?.(error);
+  });
+
+  return {
+    write(data) {
+      child.stdin.write(data);
+    },
+    onData(listener) {
+      dataListener = listener;
+    },
+    onClose(listener) {
+      closeListener = listener;
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      try {
+        child.stdin.end?.();
+      } catch {
+        // The pipe may already be gone.
+      }
+      try {
+        child.kill?.("SIGTERM");
+      } catch {
+        // Already exited.
+      }
+    },
+  };
+}
+
+export class HerdrRpcError extends Error {
+  readonly code: number | string | null;
+  readonly data: unknown;
+
+  constructor(message: string, code: number | string | null = null, data?: unknown) {
+    super(message);
+    this.name = "HerdrRpcError";
+    this.code = code;
+    this.data = data;
+  }
+}
+
+export class HerdrRpcDisconnectedError extends Error {
+  constructor(message = "The herdr-core connection closed") {
+    super(message);
+    this.name = "HerdrRpcDisconnectedError";
+  }
+}
+
+export interface HerdrRpcNotification {
+  jsonrpc: "2.0";
+  method: string;
+  params?: unknown;
+}
+
+export interface HerdrRpcClientOptions {
+  transport: HerdrRpcTransport;
+  requestTimeoutMs?: number;
+  onNotification?: (notification: HerdrRpcNotification) => void;
+  onDisconnect?: (error?: Error) => void;
+}
+
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout> | null;
+  method: string;
+}
+
+/**
+ * Minimal OpenRPC/JSON-RPC 2.0 client. Requests are framed one JSON document
+ * per line; notifications are forwarded to the caller.
+ */
+export class HerdrRpcClient {
+  private readonly transport: HerdrRpcTransport;
+  private readonly requestTimeoutMs: number;
+  private readonly onNotification?: (notification: HerdrRpcNotification) => void;
+  private readonly onDisconnect?: (error?: Error) => void;
+  private readonly pending = new Map<number, PendingRequest>();
+  private nextId = 1;
+  private buffer = "";
+  private connected = false;
+  private closed = false;
+
+  constructor(options: HerdrRpcClientOptions) {
+    this.transport = options.transport;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
+    this.onNotification = options.onNotification;
+    this.onDisconnect = options.onDisconnect;
+  }
+
+  connect(): void {
+    if (this.connected || this.closed) return;
+    this.connected = true;
+    this.transport.onData((chunk) => this.handleData(chunk));
+    this.transport.onClose((error) => this.handleClose(error));
+  }
+
+  request<T = unknown>(method: string, params?: unknown): Promise<T> {
+    if (this.closed || !this.connected) {
+      return Promise.reject(new HerdrRpcDisconnectedError());
+    }
+    const id = this.nextId;
+    this.nextId += 1;
+
+    return new Promise<T>((resolvePromise, rejectPromise) => {
+      const timer =
+        this.requestTimeoutMs > 0
+          ? setTimeout(() => {
+              this.pending.delete(id);
+              rejectPromise(
+                new HerdrRpcError(`Request timed out: ${method}`),
+              );
+            }, this.requestTimeoutMs)
+          : null;
+
+      this.pending.set(id, {
+        resolve: (value) => resolvePromise(value as T),
+        reject: rejectPromise,
+        timer,
+        method,
+      });
+
+      try {
+        this.transport.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) })}\n`,
+        );
+      } catch (error) {
+        this.pending.delete(id);
+        if (timer) clearTimeout(timer);
+        rejectPromise(
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    });
+  }
+
+  notify(method: string, params?: unknown): void {
+    if (this.closed || !this.connected) return;
+    this.transport.write(
+      `${JSON.stringify({ jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }) })}\n`,
+    );
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.connected = false;
+    this.rejectPending(new HerdrRpcDisconnectedError());
+    this.transport.close();
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+
+  private handleData(chunk: string): void {
+    this.buffer += chunk;
+    let newlineIndex = this.buffer.indexOf("\n");
+    while (newlineIndex !== -1) {
+      const line = this.buffer.slice(0, newlineIndex).trim();
+      this.buffer = this.buffer.slice(newlineIndex + 1);
+      if (line) this.handleMessage(line);
+      newlineIndex = this.buffer.indexOf("\n");
+    }
+  }
+
+  private handleMessage(line: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (Array.isArray(parsed)) {
+      for (const message of parsed) this.handleMessageObject(message);
+      return;
+    }
+    this.handleMessageObject(parsed);
+  }
+
+  private handleMessageObject(value: unknown): void {
+    const message = asRecord(value);
+    if (!message) return;
+
+    if (typeof message.id === "number" && this.pending.has(message.id)) {
+      const pending = this.pending.get(message.id) as PendingRequest;
+      this.pending.delete(message.id);
+      if (pending.timer) clearTimeout(pending.timer);
+      const error = asRecord(message.error);
+      if (error) {
+        const code =
+          typeof error.code === "number" || typeof error.code === "string"
+            ? error.code
+            : null;
+        const text =
+          typeof error.message === "string" ? error.message : "JSON-RPC error";
+        pending.reject(new HerdrRpcError(text, code, error.data));
+      } else {
+        pending.resolve(message.result);
+      }
+      return;
+    }
+
+    if (typeof message.method === "string") {
+      this.onNotification?.({
+        jsonrpc: "2.0",
+        method: message.method,
+        params: message.params,
+      });
+    }
+  }
+
+  private handleClose(error?: Error): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.connected = false;
+    this.rejectPending(new HerdrRpcDisconnectedError());
+    this.onDisconnect?.(error);
+  }
+
+  private rejectPending(error: Error): void {
+    for (const [id, pending] of this.pending) {
+      this.pending.delete(id);
+      if (pending.timer) clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Bridge                                                                     */
+/* -------------------------------------------------------------------------- */
+
+export interface HerdrCommandResult {
+  stdout: string;
+  stderr?: string;
+  code?: number | null;
+}
+
+export type HerdrRunCommand = (
+  file: string,
+  args: string[],
+  options?: { env?: NodeJS.ProcessEnv },
+) => Promise<HerdrCommandResult>;
+
+export type HerdrSpawnConnect = (
+  command: string,
+  args: string[],
+  options: { env?: NodeJS.ProcessEnv; stdio: "pipe"; windowsHide?: boolean },
+) => HerdrConnectProcess;
+
+const defaultRunCommand: HerdrRunCommand = (file, args) =>
+  new Promise((resolvePromise, rejectPromise) => {
+    nodeExecFile(file, args, { windowsHide: true }, (error, stdout, stderr) => {
+      if (error) {
+        rejectPromise(error);
+        return;
+      }
+      resolvePromise({ stdout: String(stdout), stderr: String(stderr) });
+    });
+  });
+
+const defaultSpawnConnect: HerdrSpawnConnect = (command, args, options) => {
+  // Lazy require keeps the module importable in a plain Node test process.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { spawn } = require("node:child_process") as typeof import("node:child_process");
+  return spawn(command, args, options) as unknown as HerdrConnectProcess;
+};
+
+export interface HerdrTerminalRunParams {
+  name: string;
+  cwd: string;
+  argv: string[];
+  labels?: Record<string, string>;
+  bg?: boolean;
+}
+
+export interface HerdrBridgeOptions extends HerdrBinaryOptions {
+  runCommand?: HerdrRunCommand;
+  spawnConnect?: HerdrSpawnConnect;
+  requestTimeoutMs?: number;
+  reconnectBaseDelayMs?: number;
+  reconnectMaxDelayMs?: number;
+  maxReconnectAttempts?: number;
+  autoReconnect?: boolean;
+  now?: () => Date;
+  scheduleReconnect?: (callback: () => void, delayMs: number) => unknown;
+  /** Delay before a debounced `terminal.list` after a `missed` notification. */
+  missedRefreshDelayMs?: number;
+  onTerminalsChanged?: (terminals: HerdrTerminalSummary[]) => void;
+  onTerminalEvent?: (notification: HerdrRpcNotification) => void;
+}
+
+/** Bounded exponential backoff for reconnect attempts. */
+export function computeReconnectDelay(
+  attempt: number,
+  baseMs = DEFAULT_RECONNECT_BASE_MS,
+  maxMs = DEFAULT_RECONNECT_MAX_MS,
+): number {
+  const safeAttempt = Math.max(0, Math.floor(attempt));
+  const delay = baseMs * 2 ** safeAttempt;
+  return Math.min(maxMs, Math.max(0, delay));
+}
+
+/**
+ * Owns `hc server`, the `hc connect` child process, and the terminal cache the
+ * monitor view renders. Missing `hc` is a quiet `available: false`, never a
+ * startup failure.
+ */
+export class HerdrBridge {
+  private readonly options: HerdrBridgeOptions;
+  private readonly runCommand: HerdrRunCommand;
+  private readonly spawnConnect: HerdrSpawnConnect;
+  private client: HerdrRpcClient | null = null;
+  private eventClient: HerdrRpcClient | null = null;
+  private connectProcess: HerdrConnectProcess | null = null;
+  private eventConnectProcess: HerdrConnectProcess | null = null;
+  private terminals: HerdrTerminalSummary[] = [];
+  private available = false;
+  private starting: Promise<void> | null = null;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private missedRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private manualStop = false;
+  private suppressDisconnect = false;
+
+  constructor(options: HerdrBridgeOptions = {}) {
+    this.options = options;
+    this.runCommand = options.runCommand ?? defaultRunCommand;
+    this.spawnConnect = options.spawnConnect ?? defaultSpawnConnect;
+  }
+
+  isAvailable(): boolean {
+    return this.available;
+  }
+
+  getTerminals(): HerdrTerminalSummary[] {
+    return this.terminals.map((terminal) => ({ ...terminal }));
+  }
+
+  getHcBinary(): string | null {
+    return resolveHcBinary(this.options);
+  }
+
+  getHerdrAppBinary(): string | null {
+    return resolveHerdrAppBinary(this.options);
+  }
+
+  /** Connects to `hc`, starting the local server first when needed. */
+  async start(): Promise<void> {
+    if (this.starting) return this.starting;
+    this.manualStop = false;
+    this.starting = this.doStart().finally(() => {
+      this.starting = null;
+    });
+    return this.starting;
+  }
+
+  private async doStart(): Promise<void> {
+    const hcBinary = this.getHcBinary();
+    if (!hcBinary) {
+      this.available = false;
+      return;
+    }
+    await this.ensureServer(hcBinary);
+    try {
+      await this.connect(hcBinary);
+    } catch {
+      this.available = false;
+    }
+  }
+
+  private async ensureServer(hcBinary: string): Promise<void> {
+    let statusText = "";
+    try {
+      const status = await this.runCommand(hcBinary, ["server", "status"]);
+      statusText = status.stdout;
+    } catch {
+      statusText = "";
+    }
+    const looksRunning = /running|active|listening|ok\b|up\b/i.test(statusText);
+    const looksStopped = /stopped|not running|inactive|down|offline/i.test(statusText);
+    if (!looksRunning || looksStopped || !statusText.trim()) {
+      try {
+        await this.runCommand(hcBinary, ["server", "start"]);
+      } catch {
+        // A failed start surfaces when the connect attempt also fails.
+      }
+    }
+  }
+
+  private spawnTransport(hcBinary: string): {
+    process: HerdrConnectProcess;
+    transport: HerdrRpcTransport;
+    client: HerdrRpcClient;
+  } {
+    const child = this.spawnConnect(hcBinary, ["connect"], {
+      stdio: "pipe",
+      windowsHide: true,
+      ...(this.options.env ? { env: this.options.env as NodeJS.ProcessEnv } : {}),
+    });
+    const transport = createStdioTransport(child);
+    const client = new HerdrRpcClient({
+      transport,
+      requestTimeoutMs: this.options.requestTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS,
+      onNotification: (notification) => this.handleNotification(notification),
+      onDisconnect: (error) => this.handleDisconnect(error),
+    });
+    client.connect();
+    return { process: child, transport, client };
+  }
+
+  /**
+   * Opens two independent `hc connect` transports. `hc` turns a connection
+   * notification-only after `events.subscribe`, so terminal RPCs must stay on
+   * a clean stream while a dedicated event stream receives the initial
+   * `{ seq, terminals }` result plus every later notification.
+   */
+  private async connect(hcBinary: string): Promise<void> {
+    this.closeTransports();
+
+    const rpc = this.spawnTransport(hcBinary);
+    this.connectProcess = rpc.process;
+    this.client = rpc.client;
+
+    const events = this.spawnTransport(hcBinary);
+    this.eventConnectProcess = events.process;
+    this.eventClient = events.client;
+
+    await rpc.client.request("hello", { generation: 1 }).catch(() => undefined);
+    await events.client.request("hello", { generation: 1 }).catch(() => undefined);
+
+    const subscription = await events.client
+      .request("events.subscribe", {})
+      .catch(() => undefined);
+    const initial = subscription === undefined ? [] : extractTerminalList(subscription);
+    const now = this.options.now ?? (() => new Date());
+    const initialTerminals = initial.map((raw) => mapHerdrTerminal(raw, now));
+    if (initialTerminals.length > 0) {
+      this.terminals = initialTerminals;
+      this.emitTerminals();
+    }
+
+    this.available = true;
+    this.reconnectAttempts = 0;
+    await this.refresh();
+    // The subscribe snapshot is authoritative when the immediate list read
+    // races it and comes back empty.
+    if (this.terminals.length === 0 && initialTerminals.length > 0) {
+      this.terminals = initialTerminals;
+      this.emitTerminals();
+    }
+  }
+
+  private closeTransports(): void {
+    this.suppressDisconnect = true;
+    try {
+      this.client?.close();
+      this.eventClient?.close();
+      this.client = null;
+      this.eventClient = null;
+      if (this.connectProcess?.kill) {
+        try {
+          this.connectProcess.kill("SIGTERM");
+        } catch {
+          // Already exited.
+        }
+      }
+      if (this.eventConnectProcess?.kill) {
+        try {
+          this.eventConnectProcess.kill("SIGTERM");
+        } catch {
+          // Already exited.
+        }
+      }
+      this.connectProcess = null;
+      this.eventConnectProcess = null;
+    } finally {
+      this.suppressDisconnect = false;
+    }
+  }
+
+  private handleDisconnect(error?: Error): void {
+    if (this.suppressDisconnect) return;
+    this.available = false;
+    if (this.manualStop) return;
+    if (this.options.autoReconnect === false) return;
+    const maxAttempts =
+      this.options.maxReconnectAttempts ?? DEFAULT_MAX_RECONNECT_ATTEMPTS;
+    if (this.reconnectAttempts >= maxAttempts) return;
+
+    const delay = computeReconnectDelay(
+      this.reconnectAttempts,
+      this.options.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_MS,
+      this.options.reconnectMaxDelayMs ?? DEFAULT_RECONNECT_MAX_MS,
+    );
+    this.reconnectAttempts += 1;
+    const schedule =
+      this.options.scheduleReconnect ??
+      ((callback: () => void, ms: number) => setTimeout(callback, ms));
+    this.clearReconnectTimer();
+    this.reconnectTimer = schedule(() => {
+      this.reconnectTimer = null;
+      if (this.manualStop) return;
+      void this.start()
+        .then(() => {
+          if (!this.available) this.handleDisconnect(error);
+        })
+        .catch(() => {
+          this.handleDisconnect(error);
+        });
+    }, delay) as ReturnType<typeof setTimeout>;
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  /** Detaches from `hc` without stopping the shared server. */
+  async stop(): Promise<void> {
+    this.manualStop = true;
+    this.clearReconnectTimer();
+    this.clearMissedRefreshTimer();
+    this.available = false;
+    this.closeTransports();
+    this.terminals = [];
+    this.emitTerminals();
+  }
+
+  private async refresh(): Promise<void> {
+    try {
+      await this.listTerminals();
+    } catch {
+      // Keep the previous cache; the reconnect loop will retry.
+    }
+  }
+
+  private emitTerminals(): void {
+    this.options.onTerminalsChanged?.(
+      this.terminals.map((terminal) => ({ ...terminal })),
+    );
+  }
+
+  private clearMissedRefreshTimer(): void {
+    if (this.missedRefreshTimer) {
+      clearTimeout(this.missedRefreshTimer);
+      this.missedRefreshTimer = null;
+    }
+  }
+
+  /**
+   * A `missed` (or unrecognised) terminal notification means this client may
+   * have dropped events, so the safe recovery is a debounced fresh list.
+   */
+  private scheduleMissedRefresh(): void {
+    if (this.missedRefreshTimer) return;
+    const delay = this.options.missedRefreshDelayMs ?? 50;
+    const refresh = (): void => {
+      this.missedRefreshTimer = null;
+      void this.listTerminals().catch(() => undefined);
+    };
+    if (delay <= 0) {
+      refresh();
+      return;
+    }
+    this.missedRefreshTimer = setTimeout(refresh, delay);
+  }
+
+  private handleNotification(notification: HerdrRpcNotification): void {
+    this.options.onTerminalEvent?.(notification);
+    const params = asRecord(notification.params);
+    // `hc` wraps event-specific data in `params.params`; a terminal update also
+    // arrives either as `params.terminal` (object or address string) or as
+    // direct terminal fields.
+    const inner = asRecord(params?.params);
+    const method = String(inner?.method ?? params?.method ?? notification.method);
+    const rawTerminal = params?.terminal ?? inner?.terminal;
+    const nestedTerminal = asRecord(rawTerminal);
+
+    const directRecord = nestedTerminal ?? inner ?? params;
+    if (!directRecord) {
+      if (/terminal|missed/i.test(method)) this.scheduleMissedRefresh();
+      return;
+    }
+
+    const address = firstString(
+      directRecord.address,
+      directRecord.id,
+      directRecord.terminalId,
+      typeof rawTerminal === "string" ? rawTerminal : undefined,
+      typeof inner?.terminal === "string" ? inner.terminal : undefined,
+      typeof params?.address === "string" ? params.address : undefined,
+    );
+    if (!address) {
+      if (/terminal|missed/i.test(method)) this.scheduleMissedRefresh();
+      return;
+    }
+
+    const record: Record<string, unknown> = { ...directRecord, address };
+    if (record.status === undefined && params?.status !== undefined) {
+      record.status = params.status;
+    }
+    const mapped = mapHerdrTerminal(
+      record,
+      this.options.now ?? (() => new Date()),
+    );
+
+    const index = this.terminals.findIndex((terminal) => terminal.address === address);
+    if (index === -1) {
+      this.terminals = [...this.terminals, mapped];
+    } else {
+      const current = this.terminals[index] as HerdrTerminalSummary;
+      this.terminals = this.terminals.map((terminal, terminalIndex) =>
+        terminalIndex === index
+          ? {
+              ...current,
+              name: mapped.name || current.name,
+              status: mapped.status === "unknown" ? current.status : mapped.status,
+              alive: mapped.alive,
+              updatedAt: mapped.updatedAt,
+              ...(mapped.cwd ? { cwd: mapped.cwd } : {}),
+              ...(mapped.command ? { command: mapped.command } : {}),
+            }
+          : terminal,
+      );
+    }
+    this.emitTerminals();
+  }
+
+  async listTerminals(): Promise<HerdrTerminalSummary[]> {
+    if (!this.client) return this.getTerminals();
+    const result = await this.client.request("terminal.list");
+    const list = extractTerminalList(result);
+    const now = this.options.now ?? (() => new Date());
+    this.terminals = list.map((raw) => mapHerdrTerminal(raw, now));
+    this.emitTerminals();
+    return this.getTerminals();
+  }
+
+  async readTerminal(address: string): Promise<string> {
+    if (!this.client) return "";
+    const result = await this.client.request("terminal.read", { terminal: address });
+    return extractTerminalText(result);
+  }
+
+  /** Runs an Agent with an explicit argv array; no shell string is built. */
+  async runTerminal(
+    params: HerdrTerminalRunParams,
+  ): Promise<{ address: string }> {
+    if (!this.client) {
+      throw new HerdrRpcDisconnectedError();
+    }
+    if (
+      !Array.isArray(params.argv) ||
+      params.argv.length === 0 ||
+      params.argv.some((value) => typeof value !== "string")
+    ) {
+      throw new Error("terminal.run requires a non-empty explicit argv array");
+    }
+    if (typeof params.cwd !== "string" || !params.cwd) {
+      throw new Error("terminal.run requires an explicit cwd");
+    }
+    if (typeof params.name !== "string" || !params.name) {
+      throw new Error("terminal.run requires an explicit name");
+    }
+
+    const result = await this.client.request("terminal.run", {
+      name: params.name,
+      cwd: params.cwd,
+      argv: params.argv,
+      ...(params.labels ? { labels: params.labels } : {}),
+      wait: params.bg === false,
+    });
+    const record = asRecord(result);
+    const address = firstString(record?.address, record?.id, record?.terminalId);
+    return { address };
+  }
+
+  async interruptTerminal(address: string): Promise<void> {
+    if (!this.client) return;
+    await this.client.request("terminal.interrupt", { terminal: address });
+  }
+
+  async killTerminal(address: string): Promise<void> {
+    if (!this.client) return;
+    await this.client.request("terminal.kill", { terminal: address });
+  }
+
+  /** Mounts a background terminal in the optional Herdr desktop app. */
+  async openInHerdrApp(
+    address: string,
+  ): Promise<{ ok: boolean; error?: string }> {
+    const appBinary = this.getHerdrAppBinary();
+    if (!appBinary) {
+      return { ok: false, error: "Herdr app is not installed." };
+    }
+    try {
+      await this.runCommand(appBinary, [
+        "do",
+        "terminal.keep",
+        "--terminal",
+        address,
+        "--place",
+        "tab",
+      ]);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Result extraction helpers                                                  */
+/* -------------------------------------------------------------------------- */
+
+function extractTerminalList(result: unknown): unknown[] {
+  if (Array.isArray(result)) return result;
+  const record = asRecord(result);
+  for (const key of ["terminals", "items", "sessions", "list"]) {
+    const value = record?.[key];
+    if (Array.isArray(value)) return value;
+  }
+  return [];
+}
+
+function extractTerminalText(result: unknown): string {
+  if (typeof result === "string") return result;
+  const record = asRecord(result);
+  for (const key of ["text", "screen", "content", "output", "data"]) {
+    const value = record?.[key];
+    if (typeof value === "string") return value;
+  }
+  if (Array.isArray(result)) {
+    return result.filter((value): value is string => typeof value === "string").join("");
+  }
+  return result === undefined || result === null ? "" : JSON.stringify(result);
+}

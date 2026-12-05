@@ -5,8 +5,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ShellConfig } from "../shared/types";
 import {
+  coerceHerdrConfig,
   coerceShellConfig,
+  coerceStarConfig,
   isValidCollabHost,
+  isValidRuntimeManifestPath,
   loadShellConfig,
   saveShellConfig,
   validateShellConfigPayload,
@@ -362,3 +365,230 @@ describe("validateShellConfigPayload", () => {
     });
   });
 });
+
+describe("ShellConfig v2 — star and herdr", () => {
+  it("loads a v1 payload unchanged with star and herdr undefined", () => {
+    const config = coerceShellConfig({
+      serverUrl: "https://bayclaw.example.com",
+      allowSelfSignedCert: false,
+    });
+    expect(config).toEqual({
+      serverUrl: "https://bayclaw.example.com",
+      allowSelfSignedCert: false,
+    });
+    expect(config?.star).toBeUndefined();
+    expect(config?.herdr).toBeUndefined();
+    expect(config?.schemaVersion).toBeUndefined();
+  });
+
+  it("coerces star defaults from an enabled payload", () => {
+    expect(coerceStarConfig({ enabled: true })).toEqual({
+      enabled: true,
+      mode: "local",
+      defaultLanding: "star",
+    });
+    expect(coerceStarConfig({ enabled: false })).toEqual({
+      enabled: false,
+      mode: "local",
+      defaultLanding: "bayclaw",
+    });
+  });
+
+  it("keeps valid star fields and drops unsafe ones", () => {
+    const star = coerceStarConfig({
+      enabled: true,
+      mode: "remote",
+      defaultLanding: "last",
+      instanceDir: "  /tmp/star  ",
+      remoteUrl: "https://star.example.com/",
+      runtimeManifestPath: "/downloads/star-runtime/latest.json",
+    });
+    expect(star).toEqual({
+      enabled: true,
+      mode: "remote",
+      defaultLanding: "last",
+      instanceDir: "/tmp/star",
+      remoteUrl: "https://star.example.com",
+      runtimeManifestPath: "/downloads/star-runtime/latest.json",
+    });
+
+    expect(
+      coerceStarConfig({
+        enabled: true,
+        mode: "bogus",
+        defaultLanding: "bogus",
+        instanceDir: "bad\u0000path",
+        remoteUrl: "http://remote.example.com",
+        runtimeManifestPath: "/a/../b",
+      }),
+    ).toEqual({ enabled: true, mode: "local", defaultLanding: "star" });
+  });
+
+  it("validates runtime manifest paths", () => {
+    expect(isValidRuntimeManifestPath("/downloads/star-runtime/latest.json")).toBe(true);
+    expect(isValidRuntimeManifestPath("downloads/latest.json")).toBe(false);
+    expect(isValidRuntimeManifestPath("/a/../b")).toBe(false);
+    expect(isValidRuntimeManifestPath("/a\u0001b")).toBe(false);
+  });
+
+  it("defaults herdr flags to enabled", () => {
+    expect(coerceHerdrConfig({})).toEqual({
+      enabled: true,
+      autoDiscoverAgents: true,
+    });
+    expect(coerceHerdrConfig({ enabled: false, autoDiscoverAgents: false })).toEqual({
+      enabled: false,
+      autoDiscoverAgents: false,
+    });
+  });
+
+  it("rejects an invalid remote URL in a validated payload", () => {
+    const result = validateShellConfigPayload({
+      serverUrl: "https://bayclaw.example.com",
+      star: { enabled: true, mode: "remote", remoteUrl: "http://remote.example.com" },
+    });
+    expect(result.ok).toBe(false);
+
+    const missing = validateShellConfigPayload({
+      serverUrl: "https://bayclaw.example.com",
+      star: { enabled: true, mode: "remote" },
+    });
+    expect(missing.ok).toBe(false);
+
+    const valid = validateShellConfigPayload({
+      serverUrl: "https://bayclaw.example.com",
+      star: {
+        enabled: true,
+        mode: "remote",
+        remoteUrl: "https://star.example.com/",
+      },
+      herdr: { enabled: true, autoDiscoverAgents: false },
+    });
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.config.star).toEqual({
+        enabled: true,
+        mode: "remote",
+        defaultLanding: "star",
+        remoteUrl: "https://star.example.com",
+      });
+      expect(valid.config.herdr).toEqual({
+        enabled: true,
+        autoDiscoverAgents: false,
+      });
+      expect(valid.config.schemaVersion).toBe(2);
+    }
+  });
+
+  it("rejects malformed star and herdr payload shapes", () => {
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        star: "yes",
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        star: { enabled: "yes" },
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        herdr: { autoDiscoverAgents: "yes" },
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        star: { runtimeManifestPath: "not/rooted" },
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("persists star and herdr with schemaVersion 2", async () => {
+    const saved = await saveShellConfig(userConfigPath(), {
+      serverUrl: "https://bayclaw.example.com",
+      allowSelfSignedCert: false,
+      star: { enabled: true, mode: "attached", defaultLanding: "star" },
+      herdr: { enabled: true, autoDiscoverAgents: true },
+    });
+    expect(saved.schemaVersion).toBe(2);
+    expect(saved.star).toEqual({
+      enabled: true,
+      mode: "attached",
+      defaultLanding: "star",
+    });
+
+    const loaded = await loadShellConfig({
+      userConfigPath: userConfigPath(),
+      env: {},
+      argv: [],
+    });
+    expect(loaded.config).toEqual(saved);
+    expect(JSON.parse(await readFile(userConfigPath(), "utf8"))).toEqual(saved);
+  });
+
+  it("omits schemaVersion when neither star nor herdr is present", async () => {
+    const saved = await saveShellConfig(userConfigPath(), baseConfigForV1());
+    expect(saved.schemaVersion).toBeUndefined();
+    expect(saved.star).toBeUndefined();
+    expect(saved.herdr).toBeUndefined();
+  });
+
+  it("rejects saving remote star without a valid remote URL", async () => {
+    await expect(
+      saveShellConfig(userConfigPath(), {
+        serverUrl: "https://bayclaw.example.com",
+        allowSelfSignedCert: false,
+        star: { enabled: true, mode: "remote", defaultLanding: "star" },
+      }),
+    ).rejects.toThrow(/Invalid Star remote URL/);
+  });
+
+  it("attaches star config from CLI environment overrides", async () => {
+    const loaded = await loadShellConfig({
+      userConfigPath: userConfigPath(),
+      env: {
+        BAYCLAW_SHELL_URL: "https://bayclaw.example.com",
+        BAYCLAW_STAR_ENABLED: "true",
+        BAYCLAW_STAR_MODE: "remote",
+        BAYCLAW_STAR_INSTANCE_DIR: "/tmp/star",
+        BAYCLAW_STAR_REMOTE_URL: "https://star.example.com/",
+      },
+      argv: [],
+    });
+    expect(loaded.source).toBe("cli");
+    expect(loaded.config?.star).toEqual({
+      enabled: true,
+      mode: "remote",
+      defaultLanding: "star",
+      instanceDir: "/tmp/star",
+      remoteUrl: "https://star.example.com",
+    });
+  });
+
+  it("attaches an attached-mode star config by default for CLI", async () => {
+    const loaded = await loadShellConfig({
+      userConfigPath: userConfigPath(),
+      env: {
+        BAYCLAW_SHELL_URL: "https://bayclaw.example.com",
+        BAYCLAW_STAR_ENABLED: "1",
+      },
+      argv: [],
+    });
+    expect(loaded.config?.star).toEqual({
+      enabled: true,
+      mode: "attached",
+      defaultLanding: "star",
+    });
+  });
+});
+
+function baseConfigForV1(): ShellConfig {
+  return {
+    serverUrl: "https://bayclaw.example.com",
+    allowSelfSignedCert: false,
+  };
+}

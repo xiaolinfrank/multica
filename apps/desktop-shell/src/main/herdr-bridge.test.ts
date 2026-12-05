@@ -1,0 +1,716 @@
+// @vitest-environment node
+import { describe, expect, it, vi } from "vitest";
+import {
+  DEFAULT_MAX_RECONNECT_ATTEMPTS,
+  HerdrBridge,
+  HerdrRpcClient,
+  HerdrRpcDisconnectedError,
+  HerdrRpcError,
+  computeReconnectDelay,
+  createStdioTransport,
+  mapHerdrTerminal,
+  normalizeHerdrAgentStatus,
+  resolveHcBinary,
+  resolveHerdrAppBinary,
+  type HerdrConnectProcess,
+  type HerdrRpcNotification,
+  type HerdrRpcTransport,
+} from "./herdr-bridge";
+
+class MemoryTransport implements HerdrRpcTransport {
+  readonly writes: string[] = [];
+  closed = false;
+  private dataListener: ((chunk: string) => void) | null = null;
+  private closeListener: ((error?: Error) => void) | null = null;
+
+  write(data: string): void {
+    this.writes.push(data);
+  }
+  onData(listener: (chunk: string) => void): void {
+    this.dataListener = listener;
+  }
+  onClose(listener: (error?: Error) => void): void {
+    this.closeListener = listener;
+  }
+  close(): void {
+    this.closed = true;
+  }
+  emitRaw(chunk: string): void {
+    this.dataListener?.(chunk);
+  }
+  emit(message: unknown): void {
+    this.emitRaw(`${JSON.stringify(message)}\n`);
+  }
+  drop(error?: Error): void {
+    this.closeListener?.(error);
+  }
+}
+
+interface FakeConnect extends HerdrConnectProcess {
+  writes: string[];
+  emitData(chunk: string): void;
+  emitClose(): void;
+  emitError(error: Error): void;
+  killed: boolean;
+}
+
+function fakeConnect(
+  onWrite: (message: Record<string, unknown>, child: FakeConnect) => void,
+): FakeConnect {
+  const dataListeners: Array<(chunk: string | Buffer) => void> = [];
+  const closeListeners: Array<(...args: any[]) => void> = [];
+  const errorListeners: Array<(error: Error) => void> = [];
+  const child: FakeConnect = {
+    writes: [],
+    killed: false,
+    stdin: {
+      write(data: string) {
+        child.writes.push(data);
+        try {
+          const message = JSON.parse(data) as Record<string, unknown>;
+          onWrite(message, child);
+        } catch {
+          // Ignore malformed test output.
+        }
+        return true;
+      },
+      end() {
+        return undefined;
+      },
+    },
+    stdout: {
+      setEncoding() {
+        return undefined;
+      },
+      on(_event, listener) {
+        dataListeners.push(listener);
+        return undefined;
+      },
+    },
+    on(event, listener) {
+      if (event === "close") closeListeners.push(listener);
+      if (event === "error") errorListeners.push(listener);
+      return undefined;
+    },
+    kill() {
+      child.killed = true;
+      return true;
+    },
+    emitData(chunk: string) {
+      for (const listener of dataListeners) listener(chunk);
+    },
+    emitClose() {
+      for (const listener of closeListeners) listener();
+    },
+    emitError(error: Error) {
+      for (const listener of errorListeners) listener(error);
+    },
+  };
+  return child;
+}
+
+function autoRespondingChild(
+  terminals: unknown[] = [],
+  subscribeTerminals: unknown[] = terminals,
+): FakeConnect {
+  return fakeConnect((message, child) => {
+    if (typeof message.id !== "number") return;
+    let result: unknown = null;
+    if (message.method === "terminal.list") result = { terminals };
+    else if (message.method === "terminal.read") result = { text: "screen text" };
+    else if (message.method === "terminal.run") result = { address: "t-new" };
+    else if (message.method === "hello") result = { ok: true };
+    else if (message.method === "events.subscribe") {
+      result = { seq: 1, terminals: subscribeTerminals };
+    }
+    child.emitData(
+      `${JSON.stringify({ jsonrpc: "2.0", id: message.id, result })}\n`,
+    );
+  });
+}
+
+function twinChildren(
+  terminals: unknown[] = [],
+  subscribeTerminals: unknown[] = terminals,
+): {
+  children: FakeConnect[];
+  spawnConnect: () => FakeConnect;
+} {
+  const children: FakeConnect[] = [];
+  return {
+    children,
+    spawnConnect: vi.fn(() => {
+      const child = autoRespondingChild(terminals, subscribeTerminals);
+      children.push(child);
+      return child;
+    }),
+  };
+}
+
+function writeMessages(child: FakeConnect): Array<Record<string, unknown>> {
+  return child.writes.map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+describe("resolveHcBinary", () => {
+  it("prefers bundled resources, then the seeded bin, then PATH", () => {
+    const isFile = (target: string): boolean =>
+      [
+        "/app/Resources/cli/hc",
+        "/Users/example/.local/bin/hc",
+        "/usr/local/bin/hc",
+      ].includes(target);
+
+    expect(
+      resolveHcBinary({ resourcesPath: "/app/Resources", homeDir: "/Users/example", isFile }),
+    ).toBe("/app/Resources/cli/hc");
+    expect(
+      resolveHcBinary({ resourcesPath: "/missing", homeDir: "/Users/example", isFile }),
+    ).toBe("/Users/example/.local/bin/hc");
+    expect(
+      resolveHcBinary({
+        resourcesPath: "/missing",
+        homeDir: "/Users/nobody",
+        isFile,
+        env: { PATH: "/usr/local/bin:/usr/bin" },
+      }),
+    ).toBe("/usr/local/bin/hc");
+  });
+
+  it("refuses non-files and returns null when missing", () => {
+    expect(
+      resolveHcBinary({ homeDir: "/Users/example", isFile: () => false, env: {} }),
+    ).toBeNull();
+  });
+
+  it("uses the Windows seeded path and .exe suffix", () => {
+    const isFile = (target: string): boolean =>
+      target === "C:/AppData/BayClaw/bin/hc.exe";
+    expect(
+      resolveHcBinary({
+        platform: "win32",
+        homeDir: "C:/Users/example",
+        localAppDataDir: "C:/AppData",
+        isFile,
+        env: {},
+      }),
+    ).toBe("C:/AppData/BayClaw/bin/hc.exe");
+  });
+});
+
+describe("resolveHerdrAppBinary", () => {
+  it("checks macOS app locations", () => {
+    const isFile = (target: string): boolean =>
+      target === "/Applications/Herdr.app/Contents/MacOS/Herdr";
+    expect(resolveHerdrAppBinary({ platform: "darwin", homeDir: "/Users/example", isFile })).toBe(
+      "/Applications/Herdr.app/Contents/MacOS/Herdr",
+    );
+  });
+
+  it("checks the Windows local app data path", () => {
+    const isFile = (target: string): boolean => target === "C:/AppData/Herdr/herdr-app.exe";
+    expect(
+      resolveHerdrAppBinary({
+        platform: "win32",
+        homeDir: "C:/Users/example",
+        localAppDataDir: "C:/AppData",
+        isFile,
+        env: {},
+      }),
+    ).toBe("C:/AppData/Herdr/herdr-app.exe");
+  });
+});
+
+describe("mapHerdrTerminal", () => {
+  it("maps labels, status, and managed flags", () => {
+    const summary = mapHerdrTerminal(
+      {
+        address: "t1",
+        name: "Fix tests",
+        status: "working",
+        cwd: "/work",
+        command: "opencode run",
+        labels: {
+          "bayclaw.managed": "true",
+          "bayclaw.agent": "opencode",
+          "bayclaw.parent": "run-1",
+        },
+        alive: true,
+        updatedAt: "2026-12-05T00:00:00.000Z",
+      },
+      () => new Date("2026-12-05T01:00:00.000Z"),
+    );
+    expect(summary).toEqual({
+      address: "t1",
+      name: "Fix tests",
+      status: "working",
+      cwd: "/work",
+      command: "opencode run",
+      managedByBayclaw: true,
+      agentId: "opencode",
+      parent: "run-1",
+      alive: true,
+      updatedAt: "2026-12-05T00:00:00.000Z",
+    });
+  });
+
+  it("normalizes aliases and tolerates unknown records", () => {
+    expect(normalizeHerdrAgentStatus("running")).toBe("working");
+    expect(normalizeHerdrAgentStatus("waiting")).toBe("blocked");
+    expect(normalizeHerdrAgentStatus("complete")).toBe("done");
+    expect(normalizeHerdrAgentStatus("weird")).toBe("unknown");
+    expect(normalizeHerdrAgentStatus(undefined)).toBe("unknown");
+    expect(mapHerdrTerminal(null)).toMatchObject({
+      address: "",
+      status: "unknown",
+      alive: true,
+    });
+  });
+
+  it("treats an exited terminal as not alive", () => {
+    expect(mapHerdrTerminal({ address: "t2", status: "exited" }).alive).toBe(false);
+  });
+
+  it("maps the real hc 0.1.23 object status and lifecycle state", () => {
+    const summary = mapHerdrTerminal(
+      {
+        address: "t7",
+        name: "opencode",
+        state: "live",
+        status: { state: "working", app: "opencode" },
+        status_ms: Date.parse("2026-12-05T02:03:04.000Z"),
+      },
+      () => new Date("2026-12-05T09:00:00.000Z"),
+    );
+    expect(summary).toMatchObject({
+      address: "t7",
+      status: "working",
+      alive: true,
+      updatedAt: "2026-12-05T02:03:04.000Z",
+    });
+
+    const finished = mapHerdrTerminal({
+      address: "t8",
+      state: "finished",
+      status: null,
+      finished_ms: Date.parse("2026-12-05T02:05:00.000Z"),
+    });
+    expect(finished).toMatchObject({
+      status: "exited",
+      alive: false,
+      updatedAt: "2026-12-05T02:05:00.000Z",
+    });
+
+    expect(mapHerdrTerminal({ address: "t9", status: { state: "error" } }).status)
+      .toBe("blocked");
+    expect(
+      mapHerdrTerminal({ address: "t10", state: "finished", status: "done" }).status,
+    ).toBe("done");
+  });
+});
+
+describe("HerdrRpcClient", () => {
+  it("sends newline-delimited JSON-RPC requests and resolves responses", async () => {
+    const transport = new MemoryTransport();
+    const client = new HerdrRpcClient({ transport });
+    client.connect();
+
+    const pending = client.request<{ ok: boolean }>("terminal.list");
+    const sent = JSON.parse(transport.writes[0] as string) as Record<string, unknown>;
+    expect(sent).toMatchObject({
+      jsonrpc: "2.0",
+      method: "terminal.list",
+    });
+    transport.emit({ jsonrpc: "2.0", id: sent.id, result: { ok: true } });
+    await expect(pending).resolves.toEqual({ ok: true });
+    client.close();
+  });
+
+  it("rejects with the server error object", async () => {
+    const transport = new MemoryTransport();
+    const client = new HerdrRpcClient({ transport });
+    client.connect();
+    const pending = client.request("terminal.kill", { address: "x" });
+    const sent = JSON.parse(transport.writes[0] as string) as Record<string, unknown>;
+    transport.emit({
+      jsonrpc: "2.0",
+      id: sent.id,
+      error: { code: -32000, message: "no such terminal" },
+    });
+    await expect(pending).rejects.toBeInstanceOf(HerdrRpcError);
+    client.close();
+  });
+
+  it("forwards notifications and rejects pending calls on disconnect", async () => {
+    const transport = new MemoryTransport();
+    const notifications: HerdrRpcNotification[] = [];
+    const client = new HerdrRpcClient({
+      transport,
+      onNotification: (notification) => notifications.push(notification),
+    });
+    client.connect();
+
+    transport.emit({
+      jsonrpc: "2.0",
+      method: "terminal.status",
+      params: { address: "t1", status: "blocked" },
+    });
+    expect(notifications).toHaveLength(1);
+
+    const pending = client.request("terminal.read", { address: "t1" });
+    transport.drop();
+    await expect(pending).rejects.toBeInstanceOf(HerdrRpcDisconnectedError);
+    await expect(client.request("terminal.list")).rejects.toBeInstanceOf(
+      HerdrRpcDisconnectedError,
+    );
+  });
+
+  it("parses batched messages and partial line boundaries", async () => {
+    const transport = new MemoryTransport();
+    const client = new HerdrRpcClient({ transport });
+    client.connect();
+    const pending = client.request("terminal.list");
+    const sent = JSON.parse(transport.writes[0] as string) as Record<string, unknown>;
+    const payload = JSON.stringify([
+      { jsonrpc: "2.0", method: "other.event", params: { x: 1 } },
+      { jsonrpc: "2.0", id: sent.id, result: { terminals: [] } },
+    ]);
+    transport.emitRaw(payload.slice(0, 10));
+    transport.emitRaw(`${payload.slice(10)}\n`);
+    await expect(pending).resolves.toEqual({ terminals: [] });
+    client.close();
+  });
+});
+
+describe("createStdioTransport", () => {
+  it("adapts child stdio and closes on the child event", () => {
+    const child = fakeConnect(() => undefined);
+    const transport = createStdioTransport(child);
+    const chunks: string[] = [];
+    let closed = false;
+    transport.onData((chunk) => chunks.push(chunk));
+    transport.onClose(() => {
+      closed = true;
+    });
+    transport.write("hello\n");
+    expect(child.writes).toEqual(["hello\n"]);
+    child.emitData("response\n");
+    expect(chunks).toEqual(["response\n"]);
+    child.emitClose();
+    expect(closed).toBe(true);
+
+    const liveChild = fakeConnect(() => undefined);
+    const liveTransport = createStdioTransport(liveChild);
+    liveTransport.close();
+    expect(liveChild.killed).toBe(true);
+  });
+});
+
+describe("computeReconnectDelay", () => {
+  it("grows exponentially and caps", () => {
+    expect(computeReconnectDelay(0)).toBe(250);
+    expect(computeReconnectDelay(1)).toBe(500);
+    expect(computeReconnectDelay(2)).toBe(1000);
+    expect(computeReconnectDelay(10)).toBe(8000);
+    expect(computeReconnectDelay(-1)).toBe(250);
+  });
+});
+
+describe("HerdrBridge", () => {
+  const baseOptions = {
+    homeDir: "/Users/example",
+    platform: "darwin" as const,
+    isFile: (target: string): boolean => target === "/Users/example/.local/bin/hc",
+    env: { PATH: "" },
+    runCommand: vi.fn(async () => ({ stdout: "running" })),
+  };
+
+  it("reports unavailable when hc is missing without throwing", async () => {
+    const bridge = new HerdrBridge({
+      homeDir: "/Users/example",
+      platform: "darwin",
+      isFile: () => false,
+      env: {},
+    });
+    await expect(bridge.start()).resolves.toBeUndefined();
+    expect(bridge.isAvailable()).toBe(false);
+    expect(bridge.getTerminals()).toEqual([]);
+  });
+
+  it("handshakes over separate RPC and event streams and caches terminals", async () => {
+    const { children, spawnConnect } = twinChildren([
+      {
+        address: "t1",
+        name: "Build",
+        status: "working",
+        cwd: "/work",
+        labels: { "bayclaw.managed": "true" },
+      },
+    ]);
+    const changed: unknown[] = [];
+    const bridge = new HerdrBridge({
+      ...baseOptions,
+      spawnConnect,
+      onTerminalsChanged: (terminals) => changed.push(terminals),
+    });
+
+    await bridge.start();
+    expect(bridge.isAvailable()).toBe(true);
+    expect(children).toHaveLength(2);
+    expect(spawnConnect).toHaveBeenCalledTimes(2);
+
+    const [rpcChild, eventChild] = children as [FakeConnect, FakeConnect];
+    const rpcMessages = writeMessages(rpcChild);
+    const eventMessages = writeMessages(eventChild);
+    expect(rpcMessages.map((message) => message.method)).toEqual([
+      "hello",
+      "terminal.list",
+    ]);
+    expect(eventMessages.map((message) => message.method)).toEqual([
+      "hello",
+      "events.subscribe",
+    ]);
+    expect(rpcMessages[0]?.params).toEqual({ generation: 1 });
+    expect(eventMessages[0]?.params).toEqual({ generation: 1 });
+    expect(eventMessages[1]?.params).toEqual({});
+
+    const terminals = bridge.getTerminals();
+    expect(terminals).toHaveLength(1);
+    expect(terminals[0]).toMatchObject({
+      address: "t1",
+      status: "working",
+      managedByBayclaw: true,
+    });
+    expect(changed.length).toBeGreaterThanOrEqual(1);
+    await bridge.stop();
+  });
+
+  it("captures the initial terminal list from events.subscribe", async () => {
+    const { spawnConnect } = twinChildren([], [
+      { address: "t9", name: "Warm", state: "live", status: { state: "working" } },
+    ]);
+    const bridge = new HerdrBridge({ ...baseOptions, spawnConnect });
+    await bridge.start();
+    expect(bridge.getTerminals()).toMatchObject([
+      { address: "t9", status: "working", alive: true },
+    ]);
+    await bridge.stop();
+  });
+
+  it("reads, runs, interrupts, and kills terminals with real hc params", async () => {
+    const { children, spawnConnect } = twinChildren();
+    const bridge = new HerdrBridge({ ...baseOptions, spawnConnect });
+    await bridge.start();
+    const rpcChild = children[0] as FakeConnect;
+
+    await expect(bridge.readTerminal("t1")).resolves.toBe("screen text");
+    await expect(
+      bridge.runTerminal({
+        name: "run-1",
+        cwd: "/work",
+        argv: ["/usr/local/bin/opencode", "run", "--auto", "prompt"],
+        labels: { "bayclaw.managed": "true" },
+        bg: true,
+      }),
+    ).resolves.toEqual({ address: "t-new" });
+
+    const messages = writeMessages(rpcChild);
+    const runMessage = messages.find((message) => message.method === "terminal.run");
+    expect(runMessage?.params).toMatchObject({
+      name: "run-1",
+      cwd: "/work",
+      argv: ["/usr/local/bin/opencode", "run", "--auto", "prompt"],
+      wait: false,
+    });
+    expect(runMessage?.params).not.toHaveProperty("bg");
+
+    const readMessage = messages.find((message) => message.method === "terminal.read");
+    expect(readMessage?.params).toEqual({ terminal: "t1" });
+
+    await expect(bridge.interruptTerminal("t1")).resolves.toBeUndefined();
+    await expect(bridge.killTerminal("t1")).resolves.toBeUndefined();
+    const finalMessages = writeMessages(rpcChild);
+    expect(
+      finalMessages.find((message) => message.method === "terminal.interrupt")?.params,
+    ).toEqual({ terminal: "t1" });
+    expect(
+      finalMessages.find((message) => message.method === "terminal.kill")?.params,
+    ).toEqual({ terminal: "t1" });
+    await bridge.stop();
+  });
+
+  it("waits for a foreground run", async () => {
+    const { children, spawnConnect } = twinChildren();
+    const bridge = new HerdrBridge({ ...baseOptions, spawnConnect });
+    await bridge.start();
+    await bridge.runTerminal({ name: "run-1", cwd: "/work", argv: ["opencode"], bg: false });
+    const runMessage = writeMessages(children[0] as FakeConnect).find(
+      (message) => message.method === "terminal.run",
+    );
+    expect(runMessage?.params).toMatchObject({ wait: true });
+    await bridge.stop();
+  });
+
+  it("refuses a shell-string terminal run", async () => {
+    const { spawnConnect } = twinChildren();
+    const bridge = new HerdrBridge({ ...baseOptions, spawnConnect });
+    await bridge.start();
+    await expect(
+      bridge.runTerminal({
+        name: "bad",
+        cwd: "/work",
+        argv: "opencode run" as unknown as string[],
+      }),
+    ).rejects.toThrow(/explicit argv/);
+    await bridge.stop();
+  });
+
+  it("updates the terminal cache from real hc event notifications", async () => {
+    const { children, spawnConnect } = twinChildren([
+      { address: "t1", name: "Build", status: "working", cwd: "/work" },
+    ]);
+    const bridge = new HerdrBridge({ ...baseOptions, spawnConnect });
+    await bridge.start();
+    const eventChild = children[1] as FakeConnect;
+
+    eventChild.emitData(
+      `${JSON.stringify({ jsonrpc: "2.0", method: "terminal.updated", params: { terminal: "t1", status: "blocked" } })}\n`,
+    );
+    expect(bridge.getTerminals()[0]?.status).toBe("blocked");
+
+    eventChild.emitData(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        method: "terminal.updated",
+        params: { terminal: { address: "t7", state: "live", status: { state: "working" } } },
+      })}\n`,
+    );
+    expect(bridge.getTerminals().find((terminal) => terminal.address === "t7")?.status)
+      .toBe("working");
+
+    eventChild.emitData(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        method: "events.event",
+        params: { method: "terminal.status", params: { address: "t1", status: "done" } },
+      })}\n`,
+    );
+    expect(bridge.getTerminals()[0]?.status).toBe("done");
+    await bridge.stop();
+  });
+
+  it("refreshes the list after a missed notification", async () => {
+    const { children, spawnConnect } = twinChildren();
+    const bridge = new HerdrBridge({
+      ...baseOptions,
+      spawnConnect,
+      missedRefreshDelayMs: 0,
+    });
+    await bridge.start();
+    const rpcChild = children[0] as FakeConnect;
+    const before = writeMessages(rpcChild).filter(
+      (message) => message.method === "terminal.list",
+    ).length;
+
+    (children[1] as FakeConnect).emitData(
+      `${JSON.stringify({ jsonrpc: "2.0", method: "events.missed", params: {} })}\n`,
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const after = writeMessages(rpcChild).filter(
+      (message) => message.method === "terminal.list",
+    ).length;
+    expect(after).toBe(before + 1);
+    await bridge.stop();
+  });
+
+  it("reconnects with bounded backoff after the child closes", async () => {
+    const children: FakeConnect[] = [];
+    const spawnConnect = vi.fn(() => {
+      const child = autoRespondingChild();
+      children.push(child);
+      return child;
+    });
+    const scheduled: Array<() => void> = [];
+    const bridge = new HerdrBridge({
+      ...baseOptions,
+      spawnConnect,
+      scheduleReconnect: (callback) => {
+        scheduled.push(callback);
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+    });
+
+    await bridge.start();
+    expect(spawnConnect).toHaveBeenCalledTimes(2);
+
+    children[0]?.emitClose();
+    expect(scheduled).toHaveLength(1);
+    scheduled[0]?.();
+    await bridge.start();
+    expect(spawnConnect).toHaveBeenCalledTimes(4);
+    await bridge.stop();
+  });
+
+  it("does not reconnect after an explicit stop", async () => {
+    const children: FakeConnect[] = [];
+    const spawnConnect = vi.fn(() => {
+      const child = autoRespondingChild();
+      children.push(child);
+      return child;
+    });
+    const scheduled: Array<() => void> = [];
+    const bridge = new HerdrBridge({
+      ...baseOptions,
+      spawnConnect,
+      scheduleReconnect: (callback) => {
+        scheduled.push(callback);
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+    });
+    await bridge.start();
+    await bridge.stop();
+    children[0]?.emitClose();
+    expect(scheduled).toHaveLength(0);
+  });
+
+  it("opens a terminal in Herdr.app when installed", async () => {
+    const runCommand = vi.fn(async () => ({ stdout: "" }));
+    const bridge = new HerdrBridge({
+      homeDir: "/Users/example",
+      platform: "darwin",
+      isFile: (target: string): boolean =>
+        target === "/Applications/Herdr.app/Contents/MacOS/Herdr",
+      runCommand,
+      env: {},
+    });
+    await expect(bridge.openInHerdrApp("t1")).resolves.toEqual({ ok: true });
+    expect(runCommand).toHaveBeenCalledWith("/Applications/Herdr.app/Contents/MacOS/Herdr", [
+      "do",
+      "terminal.keep",
+      "--terminal",
+      "t1",
+      "--place",
+      "tab",
+    ]);
+  });
+
+  it("reports a helpful error when Herdr.app is missing", async () => {
+    const bridge = new HerdrBridge({
+      homeDir: "/Users/example",
+      platform: "darwin",
+      isFile: () => false,
+      env: {},
+    });
+    await expect(bridge.openInHerdrApp("t1")).resolves.toEqual({
+      ok: false,
+      error: "Herdr app is not installed.",
+    });
+  });
+});
+
+describe("constants", () => {
+  it("caps reconnect attempts at a bounded default", () => {
+    expect(DEFAULT_MAX_RECONNECT_ATTEMPTS).toBe(5);
+  });
+});

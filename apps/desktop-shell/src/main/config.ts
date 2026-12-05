@@ -1,7 +1,13 @@
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isIP } from "node:net";
-import type { ShellConfig } from "../shared/types";
+import type {
+  HerdrConfig,
+  ShellConfig,
+  StarConfig,
+  StarLandingPreference,
+  StarMode,
+} from "../shared/types";
 import { normalizeServerUrl } from "../shared/url-protocol";
 
 /** Filesystem surface used by the loader/saver; injectable for tests. */
@@ -41,6 +47,76 @@ export interface LoadedShellConfig {
 const CONTROL_CHARACTERS = /\p{Cc}/u;
 const MAX_HOST_LENGTH = 255;
 const HOST_LABEL = /^[A-Za-z0-9_-]+$/;
+
+const STAR_MODES: readonly StarMode[] = ["local", "attached", "remote"];
+const STAR_LANDINGS: readonly StarLandingPreference[] = ["star", "bayclaw", "last"];
+
+function isStarMode(value: unknown): value is StarMode {
+  return typeof value === "string" && STAR_MODES.includes(value as StarMode);
+}
+
+function isStarLanding(value: unknown): value is StarLandingPreference {
+  return (
+    typeof value === "string" &&
+    STAR_LANDINGS.includes(value as StarLandingPreference)
+  );
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/** A manifest path is root-relative and cannot escape upward. */
+export function isValidRuntimeManifestPath(value: string): boolean {
+  if (typeof value !== "string" || !value.startsWith("/")) return false;
+  if (CONTROL_CHARACTERS.test(value)) return false;
+  return !value.split("/").includes("..");
+}
+
+/**
+ * Coerces untrusted Star config. Invalid enum values fall back to safe
+ * defaults; an invalid remote URL is dropped so the supervisor reports the
+ * missing URL instead of using a hostile one.
+ */
+export function coerceStarConfig(value: unknown): StarConfig | null {
+  if (!isPlainRecord(value)) return null;
+  const enabled = value.enabled === true;
+  const mode = isStarMode(value.mode) ? value.mode : "local";
+  const defaultLanding = isStarLanding(value.defaultLanding)
+    ? value.defaultLanding
+    : enabled
+      ? "star"
+      : "bayclaw";
+
+  const star: StarConfig = { enabled, mode, defaultLanding };
+
+  if (typeof value.instanceDir === "string") {
+    const instanceDir = value.instanceDir.trim();
+    if (instanceDir && !CONTROL_CHARACTERS.test(instanceDir)) {
+      star.instanceDir = instanceDir;
+    }
+  }
+  if (typeof value.runtimeManifestPath === "string") {
+    const runtimeManifestPath = value.runtimeManifestPath.trim();
+    if (isValidRuntimeManifestPath(runtimeManifestPath)) {
+      star.runtimeManifestPath = runtimeManifestPath;
+    }
+  }
+  if (typeof value.remoteUrl === "string") {
+    const remoteUrl = normalizeServerUrl(value.remoteUrl);
+    if (remoteUrl) star.remoteUrl = remoteUrl;
+  }
+  return star;
+}
+
+/** Coerces untrusted Herdr config. Both flags default to enabled. */
+export function coerceHerdrConfig(value: unknown): HerdrConfig | null {
+  if (!isPlainRecord(value)) return null;
+  return {
+    enabled: value.enabled === false ? false : true,
+    autoDiscoverAgents: value.autoDiscoverAgents === false ? false : true,
+  };
+}
 
 /**
  * A NAS host is a hostname or an IP literal. Anything else — a slash, a
@@ -109,6 +185,21 @@ export function coerceShellConfig(value: unknown): ShellConfig | null {
   if (rawOverride && isValidCollabHost(rawOverride)) {
     config.collabSpaceHostOverride = rawOverride;
   }
+
+  if (record.star !== undefined && record.star !== null) {
+    const star = coerceStarConfig(record.star);
+    if (star) {
+      config.star = star;
+      config.schemaVersion = 2;
+    }
+  }
+  if (record.herdr !== undefined && record.herdr !== null) {
+    const herdr = coerceHerdrConfig(record.herdr);
+    if (herdr) {
+      config.herdr = herdr;
+      config.schemaVersion = 2;
+    }
+  }
   return config;
 }
 
@@ -156,7 +247,107 @@ export function validateShellConfigPayload(
       error: "Invalid NAS host override: expected a hostname or IP literal.",
     };
   }
+
+  const starResult = validateStarPayload(rawPayload?.star, candidate.star);
+  if (!starResult.ok) return starResult;
+
+  const herdrResult = validateHerdrPayload(rawPayload?.herdr);
+  if (!herdrResult.ok) return herdrResult;
+
   return { ok: true, config: candidate };
+}
+
+type PayloadValidation = { ok: true } | { ok: false; error: string };
+
+function validateStarPayload(
+  rawStar: unknown,
+  star: StarConfig | undefined,
+): PayloadValidation {
+  if (rawStar === undefined || rawStar === null) return { ok: true };
+  if (!isPlainRecord(rawStar)) {
+    return { ok: false, error: "Invalid Star configuration: expected an object." };
+  }
+  if (rawStar.enabled !== undefined && typeof rawStar.enabled !== "boolean") {
+    return { ok: false, error: "Invalid Star configuration: enabled must be a boolean." };
+  }
+  if (
+    rawStar.instanceDir !== undefined &&
+    rawStar.instanceDir !== null &&
+    typeof rawStar.instanceDir !== "string"
+  ) {
+    return { ok: false, error: "Invalid Star configuration: instanceDir must be a string." };
+  }
+  if (
+    rawStar.runtimeManifestPath !== undefined &&
+    rawStar.runtimeManifestPath !== null &&
+    typeof rawStar.runtimeManifestPath !== "string"
+  ) {
+    return {
+      ok: false,
+      error: "Invalid Star configuration: runtimeManifestPath must be a string.",
+    };
+  }
+  if (
+    rawStar.remoteUrl !== undefined &&
+    rawStar.remoteUrl !== null &&
+    typeof rawStar.remoteUrl !== "string"
+  ) {
+    return {
+      ok: false,
+      error: "Invalid Star remote URL: use https:// for a remote host, or http://localhost only.",
+    };
+  }
+
+  const effective = star ?? coerceStarConfig(rawStar);
+  if (!effective) {
+    return { ok: false, error: "Invalid Star configuration: expected an object." };
+  }
+
+  if (
+    typeof rawStar.runtimeManifestPath === "string" &&
+    rawStar.runtimeManifestPath.trim() !== "" &&
+    !effective.runtimeManifestPath
+  ) {
+    return {
+      ok: false,
+      error: "Invalid Star runtime manifest path: use a root-relative path without '..'.",
+    };
+  }
+
+  if (effective.enabled && effective.mode === "remote") {
+    const rawRemote =
+      typeof rawStar.remoteUrl === "string" ? rawStar.remoteUrl.trim() : "";
+    if (!rawRemote || !effective.remoteUrl) {
+      return {
+        ok: false,
+        error:
+          "Invalid Star remote URL: use https:// for a remote host, or http://localhost only.",
+      };
+    }
+  }
+  return { ok: true };
+}
+
+function validateHerdrPayload(rawHerdr: unknown): PayloadValidation {
+  if (rawHerdr === undefined || rawHerdr === null) {
+    return { ok: true };
+  }
+  if (!isPlainRecord(rawHerdr)) {
+    return { ok: false, error: "Invalid Herdr configuration: expected an object." };
+  }
+  if (rawHerdr.enabled !== undefined && typeof rawHerdr.enabled !== "boolean") {
+    return { ok: false, error: "Invalid Herdr configuration: enabled must be a boolean." };
+  }
+  if (
+    rawHerdr.autoDiscoverAgents !== undefined &&
+    typeof rawHerdr.autoDiscoverAgents !== "boolean"
+  ) {
+    return {
+      ok: false,
+      error: "Invalid Herdr configuration: autoDiscoverAgents must be a boolean.",
+    };
+  }
+  return { ok: true };
 }
 
 async function readConfigFile(
@@ -176,6 +367,26 @@ async function readConfigFile(
     return null;
   }
   return coerceShellConfig(parsed);
+}
+
+function readCliStarConfig(
+  env: Record<string, string | undefined>,
+): StarConfig | undefined {
+  if (!isTruthyEnv(env.BAYCLAW_STAR_ENABLED)) return undefined;
+  const rawMode = (env.BAYCLAW_STAR_MODE ?? "").trim();
+  const mode: StarMode = isStarMode(rawMode) ? rawMode : "attached";
+  const star: StarConfig = { enabled: true, mode, defaultLanding: "star" };
+
+  const instanceDir = (env.BAYCLAW_STAR_INSTANCE_DIR ?? "").trim();
+  if (instanceDir && !CONTROL_CHARACTERS.test(instanceDir)) {
+    star.instanceDir = instanceDir;
+  }
+  const remoteUrl = (env.BAYCLAW_STAR_REMOTE_URL ?? "").trim();
+  if (remoteUrl) {
+    const normalized = normalizeServerUrl(remoteUrl);
+    if (normalized) star.remoteUrl = normalized;
+  }
+  return star;
 }
 
 /**
@@ -206,6 +417,8 @@ export async function loadShellConfig(
       if (override && isValidCollabHost(override)) {
         config.collabSpaceHostOverride = override;
       }
+      const star = readCliStarConfig(env);
+      if (star) config.star = star;
       return { config, source: "cli" };
     }
   }
@@ -254,6 +467,26 @@ export async function saveShellConfig(
     allowSelfSignedCert: config.allowSelfSignedCert === true,
   };
   if (override) normalized.collabSpaceHostOverride = override;
+
+  if (config.star !== undefined) {
+    const star = coerceStarConfig(config.star);
+    if (star) {
+      if (star.enabled && star.mode === "remote" && !star.remoteUrl) {
+        throw new Error(
+          "Invalid Star remote URL: use https:// for a remote host, or http://localhost only.",
+        );
+      }
+      normalized.star = star;
+      normalized.schemaVersion = 2;
+    }
+  }
+  if (config.herdr !== undefined) {
+    const herdr = coerceHerdrConfig(config.herdr);
+    if (herdr) {
+      normalized.herdr = herdr;
+      normalized.schemaVersion = 2;
+    }
+  }
 
   await io.mkdir(dirname(userConfigPath), { recursive: true, mode: 0o700 });
 

@@ -1,0 +1,322 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const FILE_NAME = "bayclaw-shell-rail.html";
+
+/**
+ * A self-contained 52px navigation rail. It never loads remote assets and only
+ * talks to the shell's `window.shellChromeAPI` bridge. Dynamic values are
+ * written with `textContent`, never `innerHTML`.
+ */
+export function renderRailPageHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>BayClaw</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --rail-bg: #0f141c;
+        --rail-border: #202a37;
+        --icon: #8b9bb0;
+        --icon-active: #e8eef7;
+        --star: #ff9f6e;
+        --bayclaw: #5aa9ff;
+        --monitor: #57d6a4;
+        --danger: #ffb357;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        height: 100%;
+        background: var(--rail-bg);
+        overflow: hidden;
+      }
+      body {
+        font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        color: var(--icon);
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .rail {
+        width: 52px;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 0;
+        border-right: 1px solid var(--rail-border);
+        background: var(--rail-bg);
+        -webkit-app-region: drag;
+      }
+      .rail-top,
+      .rail-bottom {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+      }
+      .rail-button {
+        position: relative;
+        width: 38px;
+        height: 38px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 0;
+        border-radius: 10px;
+        background: transparent;
+        color: var(--icon);
+        cursor: pointer;
+        -webkit-app-region: no-drag;
+      }
+      .rail-button:hover { background: #17202b; color: var(--icon-active); }
+      .rail-button:focus-visible {
+        outline: 2px solid var(--bayclaw);
+        outline-offset: 1px;
+      }
+      .rail-button[aria-current="true"] {
+        background: #1a2430;
+        color: var(--icon-active);
+      }
+      .rail-button.star[aria-current="true"] { color: var(--star); }
+      .rail-button.bayclaw[aria-current="true"] { color: var(--bayclaw); }
+      .rail-button.monitor[aria-current="true"] { color: var(--monitor); }
+      .rail-button svg {
+        width: 21px;
+        height: 21px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .rail-button.star svg { fill: currentColor; stroke: none; }
+      .dot {
+        position: absolute;
+        top: 6px;
+        right: 7px;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--star);
+      }
+      .dot[data-tone="danger"] { background: var(--danger); }
+      .dot[data-tone="idle"] { background: #334155; }
+      .badge {
+        position: absolute;
+        right: 3px;
+        bottom: 3px;
+        min-width: 14px;
+        height: 14px;
+        padding: 0 4px;
+        border-radius: 7px;
+        background: #2b3a4d;
+        color: #e8eef7;
+        font-size: 9px;
+        line-height: 14px;
+        text-align: center;
+      }
+      .monitor-alert {
+        position: absolute;
+        left: 5px;
+        bottom: 7px;
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--danger);
+      }
+      .sep {
+        width: 22px;
+        height: 1px;
+        background: var(--rail-border);
+        margin: 2px 0;
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <nav class="rail" aria-label="BayClaw views">
+      <div class="rail-top">
+        <button
+          class="rail-button star"
+          type="button"
+          data-view="star"
+          aria-label="星舵 Star"
+          title="星舵 Star"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2.5l2.6 6.4 6.9.6-5.2 4.5 1.6 6.7L12 17.1 6.1 20.7l1.6-6.7-5.2-4.5 6.9-.6z" />
+          </svg>
+          <span class="dot" data-star-dot hidden></span>
+          <span class="badge" data-star-badge hidden></span>
+        </button>
+
+        <button
+          class="rail-button bayclaw"
+          type="button"
+          data-view="bayclaw"
+          aria-label="团队空间 Team Space"
+          title="团队空间 Team Space"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="9" cy="8" r="3" />
+            <path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5" />
+            <circle cx="17" cy="9" r="2.3" />
+            <path d="M15.2 14.2c2.6.2 4.8 2 4.8 4.8" />
+          </svg>
+          <span class="badge" data-bayclaw-badge hidden></span>
+        </button>
+
+        <button
+          class="rail-button monitor"
+          type="button"
+          data-view="monitor"
+          aria-label="本机执行监控 Local Agents"
+          title="本机执行监控 Local Agents"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="13" rx="2" />
+            <path d="M8 21h8M12 17v4" />
+            <path d="M7 12l3-3 2.5 2.5L17 8" />
+          </svg>
+          <span class="badge" data-monitor-badge hidden></span>
+          <span class="monitor-alert" data-monitor-alert hidden></span>
+        </button>
+      </div>
+
+      <div class="rail-bottom">
+        <div class="sep" aria-hidden="true"></div>
+        <button
+          class="rail-button settings"
+          id="settings-button"
+          type="button"
+          aria-label="设置 Settings"
+          title="设置 Settings"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6" />
+          </svg>
+        </button>
+      </div>
+      <p class="sr-only" id="bridge-status" role="status"></p>
+    </nav>
+
+    <script>
+      (function () {
+        var api = window.shellChromeAPI;
+        var status = document.getElementById("bridge-status");
+        var buttons = {
+          star: document.querySelector('[data-view="star"]'),
+          bayclaw: document.querySelector('[data-view="bayclaw"]'),
+          monitor: document.querySelector('[data-view="monitor"]')
+        };
+        var starDot = document.querySelector("[data-star-dot]");
+        var starBadge = document.querySelector("[data-star-badge]");
+        var bayclawBadge = document.querySelector("[data-bayclaw-badge]");
+        var monitorBadge = document.querySelector("[data-monitor-badge]");
+        var monitorAlert = document.querySelector("[data-monitor-alert]");
+
+        function setBadge(element, count) {
+          var value = typeof count === "number" && count > 0 ? count : 0;
+          if (!element) return;
+          if (value > 0) {
+            element.textContent = value > 99 ? "99+" : String(value);
+            element.hidden = false;
+          } else {
+            element.textContent = "";
+            element.hidden = true;
+          }
+        }
+
+        function setActive(viewId) {
+          Object.keys(buttons).forEach(function (key) {
+            var button = buttons[key];
+            if (!button) return;
+            button.setAttribute("aria-current", key === viewId ? "true" : "false");
+          });
+        }
+
+        function applyState(state) {
+          if (!state || typeof state !== "object") return;
+          setActive(state.activeView);
+          setBadge(starBadge, state.starUnread);
+          setBadge(bayclawBadge, state.bayclawUnread);
+          setBadge(monitorBadge, state.activeAgentCount);
+
+          if (starDot) {
+            var starState = state.starState;
+            starDot.hidden = !(starState === "running" || starState === "starting" || starState === "error");
+            starDot.setAttribute("data-tone", starState === "error" ? "danger" : "live");
+          }
+          if (monitorAlert) {
+            monitorAlert.hidden = !(state.blockedAgentCount > 0);
+          }
+          if (buttons.star) {
+            buttons.star.hidden = state.starEnabled === false;
+          }
+        }
+
+        Object.keys(buttons).forEach(function (key) {
+          var button = buttons[key];
+          if (!button) return;
+          button.addEventListener("click", function () {
+            if (api && typeof api.selectView === "function") {
+              api.selectView(key);
+            }
+          });
+        });
+
+        var settings = document.getElementById("settings-button");
+        if (settings) {
+          settings.addEventListener("click", function () {
+            if (api && typeof api.openSettings === "function") {
+              api.openSettings();
+            }
+          });
+        }
+
+        if (!api) {
+          if (status) status.textContent = "Shell bridge unavailable";
+          return;
+        }
+        if (typeof api.onStateChanged === "function") {
+          api.onStateChanged(applyState);
+        }
+        if (typeof api.getState === "function") {
+          Promise.resolve(api.getState()).then(applyState).catch(function (error) {
+            if (status) status.textContent = String(error);
+          });
+        }
+      })();
+    </script>
+  </body>
+</html>
+`;
+}
+
+/** Writes the navigation rail to a private file and returns its absolute path. */
+export async function writeRailPageFile(directory: string): Promise<string> {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const filePath = join(directory, FILE_NAME);
+  await writeFile(filePath, renderRailPageHtml(), { encoding: "utf8", mode: 0o600 });
+  return filePath;
+}

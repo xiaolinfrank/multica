@@ -1,0 +1,861 @@
+// @vitest-environment node
+import { describe, expect, it, vi } from "vitest";
+import type { StarConfig } from "../shared/types";
+import {
+  DEFAULT_GATEWAY_PORT,
+  DEFAULT_WORKBENCH_PORT,
+  StarSupervisor,
+  buildStarChildEnv,
+  buildStarSpawnPlans,
+  decideStarNavigation,
+  detectExistingHelixHelm,
+  forceKillProcessTree,
+  generateHostAuthToken,
+  isTrustedStarOrigin,
+  readStarPorts,
+  requestHostHandshake,
+  resolveManagedStarDir,
+  resolveManagedStarRuntime,
+  waitForStarHealth,
+  writeHostAuthToken,
+  type StarChildProcess,
+  type StarFetch,
+  type StarStatLike,
+  type StarSupervisorFs,
+} from "./star-supervisor";
+
+function stat(kind: "file" | "dir" | "symlink"): StarStatLike {
+  return {
+    isFile: () => kind === "file",
+    isDirectory: () => kind === "dir",
+    isSymbolicLink: () => kind === "symlink",
+  };
+}
+
+function fakeFs(options: {
+  files?: Record<string, string>;
+  paths?: Record<string, "file" | "dir" | "symlink">;
+  writeError?: Error;
+} = {}): StarSupervisorFs & { writes: Array<{ path: string; mode?: number }> } {
+  const paths = options.paths ?? {};
+  const writes: Array<{ path: string; mode?: number }> = [];
+  return {
+    writes,
+    async readFile(path) {
+      if (options.files && path in options.files) return options.files[path] as string;
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    },
+    async writeFile(path, _data, writeOptions) {
+      if (options.writeError) throw options.writeError;
+      writes.push({ path, ...(writeOptions.mode ? { mode: writeOptions.mode } : {}) });
+    },
+    async mkdir() {
+      return undefined;
+    },
+    async rename() {
+      return undefined;
+    },
+    async unlink() {
+      return undefined;
+    },
+    async lstat(path) {
+      const kind = paths[path] ?? (options.files && path in options.files ? "file" : undefined);
+      if (!kind) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return stat(kind);
+    },
+  };
+}
+
+function jsonFetch(status = 200, body: unknown = {}): StarFetch {
+  return vi.fn(async () => ({
+    status,
+    headers: { get: () => null, getSetCookie: () => [] },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  }));
+}
+
+function fakeChild(pid: number, onKill?: (signal?: string) => void): StarChildProcess {
+  return {
+    pid,
+    exitCode: null,
+    kill(signal) {
+      onKill?.(typeof signal === "string" ? signal : undefined);
+      return true;
+    },
+    once() {
+      return undefined;
+    },
+  };
+}
+
+function runtimePaths(dir: string): Record<string, "file"> {
+  return {
+    [`${dir}/current/node`]: "file",
+    [`${dir}/current/openclaw`]: "file",
+    [`${dir}/current/workbench`]: "file",
+  };
+}
+
+describe("isTrustedStarOrigin", () => {
+  const origins = ["http://127.0.0.1:4317", "http://127.0.0.1:19889"];
+
+  it("accepts exact loopback origins with paths", () => {
+    expect(isTrustedStarOrigin("http://127.0.0.1:4317/login", origins)).toBe(true);
+    expect(isTrustedStarOrigin("http://127.0.0.1:19889/api/native/navigation", origins)).toBe(true);
+  });
+
+  it("rejects localhost, foreign hosts, and dangerous schemes", () => {
+    expect(isTrustedStarOrigin("http://localhost:4317/login", origins)).toBe(false);
+    expect(isTrustedStarOrigin("http://127.0.0.1:5000/login", origins)).toBe(false);
+    expect(isTrustedStarOrigin("https://127.0.0.1:4317/login", origins)).toBe(false);
+    expect(isTrustedStarOrigin("file:///etc/passwd", origins)).toBe(false);
+    expect(isTrustedStarOrigin("javascript:alert(1)", origins)).toBe(false);
+    expect(isTrustedStarOrigin("not a url", origins)).toBe(false);
+  });
+
+  it("accepts the exact remote Star origin", () => {
+    expect(isTrustedStarOrigin("https://star.example.com/x", ["https://star.example.com"])).toBe(
+      true,
+    );
+    expect(isTrustedStarOrigin("https://evil.example.com/x", ["https://star.example.com"])).toBe(
+      false,
+    );
+  });
+});
+
+describe("decideStarNavigation", () => {
+  const options = {
+    starOrigins: ["http://127.0.0.1:4317"],
+    bayclawServerUrl: "https://bayclaw.example.com",
+  };
+
+  it("keeps Star loopback pages in the Star view", () => {
+    expect(decideStarNavigation("http://127.0.0.1:4317/chat", options)).toBe("allow");
+  });
+
+  it("switches to BayClaw for the configured server origin", () => {
+    expect(
+      decideStarNavigation("https://bayclaw.example.com/team/cockpit", options),
+    ).toBe("switch-to-bayclaw");
+  });
+
+  it("sends other web URLs to the OS and blocks everything else", () => {
+    expect(decideStarNavigation("https://docs.example.com/x", options)).toBe("external");
+    expect(decideStarNavigation("file:///etc/passwd", options)).toBe("block");
+    expect(decideStarNavigation("javascript:alert(1)", options)).toBe("block");
+  });
+});
+
+describe("host auth token", () => {
+  it("generates 32-byte base64url tokens", () => {
+    const token = generateHostAuthToken(() => Buffer.alloc(32, 0xfb));
+    expect(token).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(token).not.toContain("=");
+    expect(generateHostAuthToken()).toHaveLength(43);
+  });
+
+  it("writes a 0600 file atomically", async () => {
+    const io = fakeFs();
+    const target = await writeHostAuthToken("/tmp/star/private", "secret-token", io);
+    expect(target).toBe("/tmp/star/private/desktop-host-token");
+    expect(io.writes).toHaveLength(1);
+    expect(io.writes[0]?.mode).toBe(0o600);
+  });
+
+  it("refuses a symlinked token destination", async () => {
+    const io = fakeFs({
+      paths: { "/tmp/star/private/desktop-host-token": "symlink" },
+    });
+    await expect(
+      writeHostAuthToken("/tmp/star/private", "secret-token", io),
+    ).rejects.toThrow(/symlink/);
+  });
+
+  it("rejects an empty or control-character token", async () => {
+    await expect(writeHostAuthToken("/tmp/star", "", fakeFs())).rejects.toThrow();
+    await expect(
+      writeHostAuthToken("/tmp/star", "bad\u0000token", fakeFs()),
+    ).rejects.toThrow();
+  });
+});
+
+describe("requestHostHandshake", () => {
+  it("returns the browser URL and cookies on success", async () => {
+    const fetchImpl: StarFetch = vi.fn(async (_url, init) => {
+      expect(init?.headers?.Origin).toBe("http://127.0.0.1:4317");
+      expect(init?.headers?.["X-HelixHelm-Host-Token"]).toBe("token");
+      return {
+        status: 200,
+        headers: {
+          get: () => null,
+          getSetCookie: () => ["helixhelm_local_auth=abc"],
+        },
+        json: async () => ({ browserUrl: "/dashboard" }),
+      };
+    });
+    const result = await requestHostHandshake("http://127.0.0.1:4317", "token", fetchImpl);
+    expect(result).toEqual({
+      ok: true,
+      browserUrl: "http://127.0.0.1:4317/dashboard",
+      setCookies: ["helixhelm_local_auth=abc"],
+    });
+  });
+
+  it("falls back to login for 404/401/403/503", async () => {
+    for (const status of [404, 401, 403, 503]) {
+      const result = await requestHostHandshake(
+        "http://127.0.0.1:4317",
+        "token",
+        jsonFetch(status),
+      );
+      expect(result).toEqual({ ok: false, fallbackToLogin: true });
+    }
+  });
+
+  it("prefers the snake_case browser_url real HelixHelm returns", async () => {
+    const fetchImpl: StarFetch = vi.fn(async () => ({
+      status: 200,
+      headers: { get: () => null, getSetCookie: () => [] },
+      json: async () => ({ browser_url: "/workspace/home" }),
+    }));
+    const result = await requestHostHandshake("http://127.0.0.1:4317", "token", fetchImpl);
+    expect(result).toEqual({
+      ok: true,
+      browserUrl: "http://127.0.0.1:4317/workspace/home",
+      setCookies: [],
+    });
+  });
+
+  it("falls back when the network fails or the origin is invalid", async () => {
+    const failing: StarFetch = vi.fn(async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    expect(
+      await requestHostHandshake("http://127.0.0.1:4317", "token", failing),
+    ).toEqual({ ok: false, fallbackToLogin: true });
+    expect(
+      await requestHostHandshake("file:///tmp", "token", jsonFetch()),
+    ).toEqual({ ok: false, fallbackToLogin: true });
+  });
+});
+
+describe("detectExistingHelixHelm", () => {
+  const dir = "/Users/example/Library/Application Support/HelixHelm";
+
+  it("reads current.json and ports.json and probes health", async () => {
+    const io = fakeFs({
+      files: {
+        [`${dir}/current.json`]: JSON.stringify({
+          instanceId: "inst-1",
+          version: "0.1.9",
+          workbenchPort: 4400,
+        }),
+        [`${dir}/config/ports.json`]: JSON.stringify({ workbench: 4401, gateway: 19999 }),
+      },
+      paths: { [dir]: "dir" },
+    });
+    const fetchImpl = jsonFetch(200);
+    const info = await detectExistingHelixHelm({ instanceDir: dir, fs: io, fetchImpl });
+    expect(info).toMatchObject({
+      found: true,
+      instanceId: "inst-1",
+      version: "0.1.9",
+      workbenchPort: 4401,
+      gatewayPort: 19999,
+      running: true,
+      entryUrl: "http://127.0.0.1:4401",
+    });
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "http://127.0.0.1:4401/api/native/navigation",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("tolerates missing and corrupt files", async () => {
+    const io = fakeFs({
+      files: { [`${dir}/current.json`]: "{not json" },
+      paths: { [dir]: "dir" },
+    });
+    const info = await detectExistingHelixHelm({ instanceDir: dir, fs: io, fetchImpl: jsonFetch() });
+    expect(info).toMatchObject({
+      found: true,
+      instanceId: null,
+      workbenchPort: null,
+      running: false,
+      entryUrl: null,
+    });
+  });
+
+  it("reads the real HelixHelm 0.1.9 layout (current.json + install.json + config/instance.json)", async () => {
+    const io = fakeFs({
+      files: {
+        [`${dir}/current.json`]: JSON.stringify({ version: "0.1.9" }),
+        [`${dir}/install.json`]: JSON.stringify({ instanceId: "inst-real" }),
+        [`${dir}/config/instance.json`]: JSON.stringify({
+          id: "instance-doc",
+          ports: { workbench: 4317, gateway: 19889 },
+          bayclaw: { mode: "attached" },
+        }),
+      },
+      paths: { [dir]: "dir" },
+    });
+    const info = await detectExistingHelixHelm({
+      instanceDir: dir,
+      fs: io,
+      fetchImpl: jsonFetch(200),
+    });
+    expect(info).toMatchObject({
+      found: true,
+      instanceId: "inst-real",
+      version: "0.1.9",
+      workbenchPort: 4317,
+      gatewayPort: 19889,
+      running: true,
+      entryUrl: "http://127.0.0.1:4317",
+    });
+  });
+});
+
+describe("managed runtime helpers", () => {
+  it("resolves the managed runtime entry points", async () => {
+    const dir = "/tmp/star-runtime";
+    const runtime = await resolveManagedStarRuntime(
+      dir,
+      fakeFs({ paths: runtimePaths(dir) }),
+      "darwin",
+    );
+    expect(runtime).toMatchObject({
+      currentDir: `${dir}/current`,
+      nodePath: `${dir}/current/node`,
+      openclawPath: `${dir}/current/openclaw`,
+      workbenchPath: `${dir}/current/workbench`,
+      binDir: `${dir}/current`,
+    });
+  });
+
+  it("returns null when any entry point is missing", async () => {
+    expect(
+      await resolveManagedStarRuntime(
+        "/tmp/star-runtime",
+        fakeFs({ paths: { "/tmp/star-runtime/current/node": "file" } }),
+        "darwin",
+      ),
+    ).toBeNull();
+  });
+
+  it("reads persisted ports and defaults", async () => {
+    const dir = "/tmp/star-runtime";
+    const custom = await readStarPorts(
+      dir,
+      fakeFs({
+        files: {
+          [`${dir}/config/ports.json`]: JSON.stringify({ workbench: 5000, gateway: 5001 }),
+        },
+      }),
+    );
+    expect(custom).toEqual({ workbenchPort: 5000, gatewayPort: 5001 });
+
+    const defaults = await readStarPorts(dir, fakeFs());
+    expect(defaults).toEqual({
+      workbenchPort: DEFAULT_WORKBENCH_PORT,
+      gatewayPort: DEFAULT_GATEWAY_PORT,
+    });
+  });
+
+  it("reads ports from the real config/instance.json", async () => {
+    const dir = "/tmp/star-runtime";
+    const ports = await readStarPorts(
+      dir,
+      fakeFs({
+        files: {
+          [`${dir}/config/instance.json`]: JSON.stringify({
+            ports: { workbench: 4317, gateway: 19889 },
+          }),
+        },
+      }),
+    );
+    expect(ports).toEqual({ workbenchPort: 4317, gatewayPort: 19889 });
+  });
+
+  it("builds an isolated child environment", () => {
+    const env = buildStarChildEnv({
+      runtime: { currentDir: "/tmp/star/current", binDir: "/tmp/star/current/bin" },
+      instanceDir: "/tmp/star",
+      dataDir: "/tmp/star-data",
+      tokenFile: "/tmp/star/private/desktop-host-token",
+      gatewayPort: 5001,
+      workbenchPort: 5000,
+      platform: "darwin",
+      baseEnv: { PATH: "/usr/bin", HOME: "/Users/example" },
+      caCertPath: "/Users/example/.multica/certs/bayclaw-ca.pem",
+    });
+    expect(env.OPENCLAW_PATH_BOOTSTRAPPED).toBe("1");
+    expect(env.NO_PROXY).toBe("127.0.0.1,localhost,::1");
+    expect(env.no_proxy).toBe("127.0.0.1,localhost,::1");
+    expect(env.SSL_CERT_FILE).toBe("/Users/example/.multica/certs/bayclaw-ca.pem");
+    expect(env.NODE_EXTRA_CA_CERTS).toBe("/Users/example/.multica/certs/bayclaw-ca.pem");
+    expect(env.HELIXHELM_HOST_TOKEN_FILE).toBe("/tmp/star/private/desktop-host-token");
+    expect(env.PATH).toBe("/tmp/star/current/bin:/usr/bin");
+    expect(env.HELIXHELM_WORKBENCH_PORT).toBe("5000");
+  });
+
+  it("builds explicit spawn plans without shell strings", () => {
+    const runtime = {
+      instanceDir: "/tmp/star",
+      currentDir: "/tmp/star/current",
+      nodePath: "/tmp/star/current/node",
+      openclawPath: "/tmp/star/current/openclaw",
+      workbenchPath: "/tmp/star/current/workbench",
+      binDir: "/tmp/star/current",
+    };
+    const plans = buildStarSpawnPlans(runtime, { PATH: "/usr/bin" });
+    expect(plans.gateway).toMatchObject({
+      command: "/tmp/star/current/openclaw",
+      args: ["gateway"],
+      cwd: "/tmp/star/current",
+    });
+    expect(plans.workbench).toMatchObject({
+      command: "/tmp/star/current/workbench",
+      args: [],
+    });
+  });
+
+  it("resolves platform default directories", () => {
+    expect(
+      resolveManagedStarDir({ platform: "win32", homeDir: "/Users/example", localAppDataDir: "C:/AppData" }),
+    ).toBe("C:/AppData/BayClaw/star-runtime");
+    expect(resolveManagedStarDir({ platform: "darwin", homeDir: "/Users/example" })).toBe(
+      "/Users/example/Library/Application Support/BayClaw/star-runtime",
+    );
+  });
+});
+
+describe("waitForStarHealth", () => {
+  it("succeeds as soon as a URL answers", async () => {
+    const fetchImpl = jsonFetch(200);
+    const ok = await waitForStarHealth({
+      fetchImpl,
+      urls: ["http://127.0.0.1:4317/login"],
+      timeoutMs: 100,
+      pollIntervalMs: 1,
+      sleep: async () => undefined,
+    });
+    expect(ok).toBe(true);
+  });
+
+  it("returns false after the deadline", async () => {
+    const failing: StarFetch = vi.fn(async () => {
+      throw new Error("nope");
+    });
+    const ok = await waitForStarHealth({
+      fetchImpl: failing,
+      urls: ["http://127.0.0.1:4317/login"],
+      timeoutMs: 0,
+      pollIntervalMs: 1,
+      sleep: async () => undefined,
+    });
+    expect(ok).toBe(false);
+  });
+});
+
+describe("forceKillProcessTree", () => {
+  it("uses taskkill /T /F on Windows", async () => {
+    const execFileImpl = vi.fn((_file: string, _args: string[], callback: (error: Error | null) => void) => {
+      callback(null);
+    });
+    await forceKillProcessTree(1234, { platform: "win32", execFileImpl });
+    expect(execFileImpl).toHaveBeenCalledWith("taskkill", ["/PID", "1234", "/T", "/F"], expect.any(Function));
+  });
+
+  it("swallows ESRCH on POSIX", async () => {
+    await expect(
+      forceKillProcessTree(9_999_999, { platform: "darwin" }),
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe("StarSupervisor", () => {
+  const baseStar = (patch: Partial<StarConfig> = {}): StarConfig => ({
+    enabled: true,
+    mode: "local",
+    defaultLanding: "star",
+    ...patch,
+  });
+
+  const notRunning = {
+    found: false,
+    instanceDir: "/tmp/star",
+    instanceId: null,
+    version: null,
+    workbenchPort: null,
+    gatewayPort: null,
+    running: false,
+    entryUrl: null,
+  };
+
+  it("starts in remote mode without spawning anything", async () => {
+    const spawn = vi.fn();
+    const supervisor = new StarSupervisor({ spawn, platform: "darwin", homeDir: "/Users/example" });
+    const status = await supervisor.start(
+      baseStar({ mode: "remote", remoteUrl: "https://star.example.com/" }),
+      { serverUrl: "https://bayclaw.example.com" },
+    );
+    expect(status).toMatchObject({
+      state: "running",
+      mode: "remote",
+      entryUrl: "https://star.example.com",
+      workbenchPort: null,
+      gatewayPort: null,
+    });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("reports an error for an invalid remote URL", async () => {
+    const supervisor = new StarSupervisor({ platform: "darwin", homeDir: "/Users/example" });
+    const status = await supervisor.start(
+      baseStar({ mode: "remote", remoteUrl: "http://remote.example.com" }),
+      { serverUrl: "https://bayclaw.example.com" },
+    );
+    expect(status.state).toBe("error");
+    expect(status.error).toMatch(/Invalid Star remote URL/);
+  });
+
+  it("attaches to an already running external instance", async () => {
+    const spawn = vi.fn();
+    const detectInstance = vi.fn(async () => ({
+      found: true,
+      instanceDir: "/tmp/star",
+      instanceId: "inst-1",
+      version: "0.1.9",
+      workbenchPort: 4400,
+      gatewayPort: 19999,
+      running: true,
+      entryUrl: "http://127.0.0.1:4400",
+    }));
+    const killTree = vi.fn();
+    const supervisor = new StarSupervisor({
+      spawn,
+      detectInstance,
+      killTree,
+      platform: "darwin",
+      homeDir: "/Users/example",
+    });
+    const status = await supervisor.start(baseStar({ mode: "attached" }), {
+      serverUrl: "https://bayclaw.example.com",
+    });
+    expect(status).toMatchObject({
+      state: "running",
+      mode: "attached",
+      entryUrl: "http://127.0.0.1:4400",
+      workbenchPort: 4400,
+      instanceId: "inst-1",
+      version: "0.1.9",
+    });
+    expect(spawn).not.toHaveBeenCalled();
+
+    const stopped = await supervisor.stop();
+    expect(stopped.state).toBe("stopped");
+    expect(killTree).not.toHaveBeenCalled();
+  });
+
+  it("does not spawn when a local-mode external instance is already running", async () => {
+    const spawn = vi.fn();
+    const detectInstance = vi.fn(async () => ({
+      found: true,
+      instanceDir: "/tmp/star",
+      instanceId: "inst-1",
+      version: "0.1.9",
+      workbenchPort: 4400,
+      gatewayPort: 19999,
+      running: true,
+      entryUrl: "http://127.0.0.1:4400",
+    }));
+    const supervisor = new StarSupervisor({
+      spawn,
+      detectInstance,
+      platform: "darwin",
+      homeDir: "/Users/example",
+    });
+    const status = await supervisor.start(baseStar({ mode: "local" }), {
+      serverUrl: "https://bayclaw.example.com",
+    });
+    expect(status.state).toBe("running");
+    expect(status.mode).toBe("local");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("reports stopped when an attached instance is missing", async () => {
+    const supervisor = new StarSupervisor({
+      detectInstance: vi.fn(async () => notRunning),
+      platform: "darwin",
+      homeDir: "/Users/example",
+    });
+    const status = await supervisor.start(baseStar({ mode: "attached" }), {
+      serverUrl: "https://bayclaw.example.com",
+    });
+    expect(status.state).toBe("stopped");
+    expect(status.error).toMatch(/no running/i);
+  });
+
+  it("reports not_installed when the managed runtime is absent", async () => {
+    const spawn = vi.fn();
+    const supervisor = new StarSupervisor({
+      spawn,
+      detectInstance: vi.fn(async () => notRunning),
+      fs: fakeFs(),
+      platform: "darwin",
+      homeDir: "/Users/example",
+      localAppDataDir: "/tmp/local",
+    });
+    const status = await supervisor.start(baseStar({ instanceDir: "/tmp/star" }), {
+      serverUrl: "https://bayclaw.example.com",
+    });
+    expect(status.state).toBe("not_installed");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("starts managed gateway then workbench and stops them gracefully", async () => {
+    const instanceDir = "/tmp/star";
+    const io = fakeFs({
+      paths: runtimePaths(instanceDir),
+      files: {
+        [`${instanceDir}/config/ports.json`]: JSON.stringify({
+          workbench: 5000,
+          gateway: 5001,
+        }),
+      },
+    });
+    const killOrder: string[] = [];
+    const children: StarChildProcess[] = [];
+    const spawn = vi.fn((command: string, _args: string[], options: { env?: NodeJS.ProcessEnv }) => {
+      killOrder.push(command.endsWith("openclaw") ? "gateway" : "workbench");
+      const child = fakeChild(1000 + children.length, (signal) => {
+        expect(signal).toBe("SIGTERM");
+        child.exitCode = 0;
+      });
+      children.push(child);
+      expect(options.env?.NO_PROXY).toBe("127.0.0.1,localhost,::1");
+      return child;
+    });
+    const fetchImpl: StarFetch = vi.fn(async (url) => {
+      if (url.includes("host-handshake")) {
+        return { status: 404, headers: { get: () => null, getSetCookie: () => [] } };
+      }
+      return { status: 200, headers: { get: () => null, getSetCookie: () => [] } };
+    });
+    const supervisor = new StarSupervisor({
+      spawn,
+      fetchImpl,
+      detectInstance: vi.fn(async () => notRunning),
+      fs: io,
+      platform: "darwin",
+      homeDir: "/Users/example",
+      localAppDataDir: "/tmp/local",
+      sleep: async () => undefined,
+    });
+
+    const status = await supervisor.start(baseStar({ instanceDir }), {
+      serverUrl: "https://bayclaw.example.com",
+    });
+    expect(status).toMatchObject({
+      state: "running",
+      mode: "local",
+      entryUrl: "http://127.0.0.1:5000",
+      workbenchPort: 5000,
+      gatewayPort: 5001,
+    });
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(killOrder).toEqual(["gateway", "workbench"]);
+    expect(io.writes.some((entry) => entry.mode === 0o600)).toBe(true);
+
+    const stopped = await supervisor.stop();
+    expect(stopped.state).toBe("stopped");
+    expect(children.every((child) => child.exitCode === 0)).toBe(true);
+  });
+
+  it("force-kills a stuck process tree after the stop timeout", async () => {
+    const instanceDir = "/tmp/star";
+    const io = fakeFs({
+      paths: runtimePaths(instanceDir),
+    });
+    const children: StarChildProcess[] = [];
+    const spawn = vi.fn(() => {
+      const child = fakeChild(2000 + children.length);
+      children.push(child);
+      return child;
+    });
+    const killTree = vi.fn(async () => undefined);
+    let clock = 0;
+    const supervisor = new StarSupervisor({
+      spawn,
+      fetchImpl: jsonFetch(200),
+      detectInstance: vi.fn(async () => notRunning),
+      fs: io,
+      platform: "win32",
+      homeDir: "C:/Users/example",
+      localAppDataDir: "C:/AppData",
+      killTree,
+      now: () => (clock += 1000),
+      sleep: async () => undefined,
+    });
+
+    await supervisor.start(baseStar({ instanceDir }), {
+      serverUrl: "https://bayclaw.example.com",
+    });
+    const stopped = await supervisor.stop({ timeoutMs: 0 });
+    expect(stopped.state).toBe("stopped");
+    expect(killTree).toHaveBeenCalledTimes(2);
+    expect(killTree).toHaveBeenCalledWith(2001, {
+      platform: "win32",
+      force: true,
+      signal: "SIGKILL",
+    });
+    expect(killTree).toHaveBeenCalledWith(2000, {
+      platform: "win32",
+      force: true,
+      signal: "SIGKILL",
+    });
+  });
+});
+
+describe("managed runtime layout contract v1", () => {
+  const instanceDir = "/tmp/star-runtime";
+  const releaseDir = `${instanceDir}/releases/1.2.3`;
+
+  function pointerFiles(overrides: Record<string, string> = {}): Record<string, string> {
+    return {
+      [`${instanceDir}/current.json`]: JSON.stringify({
+        schemaVersion: 1,
+        version: "1.2.3",
+        runtimeDir: releaseDir,
+        sha256: "a".repeat(64),
+        installedAt: "2026-12-01T00:00:00Z",
+      }),
+      [`${releaseDir}/runtime-manifest.json`]: JSON.stringify({
+        schemaVersion: 1,
+        version: "1.2.3",
+        target: "darwin-arm64",
+        nodeVersion: "22.11.0",
+        openclawVersion: "0.1.9",
+        entry: {
+          node: "node/bin/node",
+          gateway: "bin/openclaw-gateway.mjs",
+          workbench: "bin/workbench.mjs",
+        },
+      }),
+      [`${releaseDir}/node/bin/node`]: "#!/bin/sh\n",
+      [`${releaseDir}/bin/openclaw-gateway.mjs`]: "export {};\n",
+      [`${releaseDir}/bin/workbench.mjs`]: "export {};\n",
+      ...overrides,
+    };
+  }
+
+  it("resolves current.json + runtime-manifest.json without symlinks", async () => {
+    const runtime = await resolveManagedStarRuntime(
+      instanceDir,
+      fakeFs({ files: pointerFiles() }),
+      "darwin",
+    );
+    expect(runtime).toEqual({
+      instanceDir,
+      currentDir: releaseDir,
+      nodePath: `${releaseDir}/node/bin/node`,
+      openclawPath: `${releaseDir}/bin/openclaw-gateway.mjs`,
+      workbenchPath: `${releaseDir}/bin/workbench.mjs`,
+      binDir: `${releaseDir}/node/bin`,
+    });
+  });
+
+  it("rejects manifest entries that escape the release directory", async () => {
+    const runtime = await resolveManagedStarRuntime(
+      instanceDir,
+      fakeFs({
+        files: pointerFiles({
+          [`${releaseDir}/runtime-manifest.json`]: JSON.stringify({
+            schemaVersion: 1,
+            version: "1.2.3",
+            entry: {
+              node: "../../../etc/passwd",
+              gateway: "bin/openclaw-gateway.mjs",
+              workbench: "bin/workbench.mjs",
+            },
+          }),
+        }),
+      }),
+      "darwin",
+    );
+    expect(runtime).toBeNull();
+  });
+
+  it("rejects a pointer whose entry file is missing", async () => {
+    const files = pointerFiles({
+      [`${releaseDir}/bin/workbench.mjs`]: "",
+    });
+    delete files[`${releaseDir}/bin/workbench.mjs`];
+    expect(
+      await resolveManagedStarRuntime(instanceDir, fakeFs({ files }), "darwin"),
+    ).toBeNull();
+  });
+
+  it("falls back to the legacy current/ directory layout", async () => {
+    const runtime = await resolveManagedStarRuntime(
+      instanceDir,
+      fakeFs({ paths: runtimePaths(instanceDir) }),
+      "darwin",
+    );
+    expect(runtime?.currentDir).toBe(`${instanceDir}/current`);
+  });
+});
+
+describe(".mjs launchers", () => {
+  it("runs script entry points with the bundled node binary", () => {
+    const runtime = {
+      instanceDir: "/tmp/star",
+      currentDir: "/tmp/star/releases/1.2.3",
+      nodePath: "/tmp/star/releases/1.2.3/node/bin/node",
+      openclawPath: "/tmp/star/releases/1.2.3/bin/openclaw-gateway.mjs",
+      workbenchPath: "/tmp/star/releases/1.2.3/bin/workbench.js",
+      binDir: "/tmp/star/releases/1.2.3/node/bin",
+    };
+    const plans = buildStarSpawnPlans(runtime, { PATH: "/usr/bin" });
+    expect(plans.gateway).toMatchObject({
+      command: runtime.nodePath,
+      args: [runtime.openclawPath],
+      cwd: runtime.currentDir,
+    });
+    expect(plans.workbench).toMatchObject({
+      command: runtime.nodePath,
+      args: [runtime.workbenchPath],
+    });
+  });
+
+  it("sets the exact HelixHelm native-index environment variables", () => {
+    const env = buildStarChildEnv({
+      runtime: { currentDir: "/tmp/star/releases/1.2.3", binDir: "/tmp/star/releases/1.2.3/node/bin" },
+      instanceDir: "/tmp/star",
+      dataDir: "/tmp/star-data",
+      tokenFile: "/tmp/star/private/desktop-host-token",
+      gatewayPort: 19889,
+      workbenchPort: 4317,
+      platform: "darwin",
+      baseEnv: { PATH: "/usr/bin" },
+    });
+    expect(env.HELIXHELM_ENGINE).toBe("openclaw");
+    expect(env.HELIXHELM_OPENCLAW_TOKEN_FILE).toBe("/tmp/star-data/openclaw/gateway-token");
+    expect(env.HELIXHELM_OPENCLAW_AGENT_ID).toBe("main");
+    expect(env.HELIXHELM_UI_MODE).toBe("control-ui");
+    expect(env.HELIXHELM_ENVIRONMENT).toBe("production");
+    expect(env.HELIXHELM_PORT).toBe("4317");
+    expect(env.HELIXHELM_OPENCLAW_URL).toBe("ws://127.0.0.1:19889");
+    expect(env.HELIXHELM_CONTROL_URL).toBe("http://127.0.0.1:19889/");
+    expect(env.HELIXHELM_LOCAL_ACCOUNT_FILE).toBe(
+      "/tmp/star-data/private/local-account.json",
+    );
+    expect(env.HELIXHELM_LOCAL_DASHBOARD_CONFIG).toBe(
+      "/tmp/star-data/private/local-dashboard.json",
+    );
+    expect(env.HELIXHELM_INSTANCE_HOME).toBe("/tmp/star");
+    expect(env.OPENCLAW_STATE_DIR).toBe("/tmp/star-data/openclaw");
+  });
+});

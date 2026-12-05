@@ -1,0 +1,1175 @@
+import { execFile as nodeExecFile } from "node:child_process";
+import { createHash, verify as nodeVerify } from "node:crypto";
+import fs from "node:fs";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
+import { isSameServerOrigin } from "../shared/url-protocol";
+import type { StarRuntimeInstallProgress } from "../shared/types";
+import { isSafeExternalUrl } from "./window-security";
+import {
+  compareSemver,
+  parseSemver,
+  resolveSameOriginUpdateUrl,
+  sha256Equals,
+  type UpdateHttpFetcher,
+  type UpdateResponseStream,
+  type UpdateStreamOpener,
+} from "./updater";
+
+export type { StarRuntimeInstallProgress };
+
+/**
+ * Installs the shared, managed Star (HelixHelm) runtime into
+ * `runtimeRoot/releases/<version>` and flips a `current.json` pointer to it.
+ *
+ * The module has no runtime `"electron"` import: every network, process, and
+ * filesystem side effect is injectable, so Vitest exercises the real logic
+ * without Electron or a user runtime.
+ */
+
+export const DEFAULT_STAR_RUNTIME_MANIFEST_PATH = "/downloads/star-runtime/latest.json";
+export const MAX_STAR_RUNTIME_MANIFEST_BYTES = 128 * 1024;
+export const MAX_STAR_RUNTIME_ARCHIVE_BYTES = 1_500 * 1024 * 1024;
+export const MAX_STAR_RUNTIME_REDIRECTS = 3;
+export const DEFAULT_STAR_RUNTIME_MANIFEST_TIMEOUT_MS = 8000;
+export const DEFAULT_STAR_RUNTIME_DOWNLOAD_TIMEOUT_MS = 600_000;
+
+const CONTROL_CHARACTERS = /\p{Cc}/u;
+const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
+const MAX_NOTES_LENGTH = 2000;
+
+export type StarRuntimeTargetKey = "darwin-arm64" | "darwin-x64" | "win32-x64";
+
+const SUPPORTED_TARGETS: readonly StarRuntimeTargetKey[] = [
+  "darwin-arm64",
+  "darwin-x64",
+  "win32-x64",
+];
+
+export interface StarRuntimeTarget {
+  url: string;
+  sha256: string;
+  size: number;
+  kind?: "tar.gz" | "zip";
+  signature?: string;
+}
+
+export interface StarRuntimeManifest {
+  schemaVersion?: number;
+  version: string;
+  publishedAt?: string;
+  notes?: string;
+  minShellVersion?: string;
+  nodeVersion?: string;
+  openclawVersion?: string;
+  targets: Partial<Record<StarRuntimeTargetKey, StarRuntimeTarget>>;
+}
+
+export interface StarRuntimeCurrentPointer {
+  schemaVersion: 1;
+  version: string;
+  runtimeDir: string;
+  sha256: string;
+  installedAt: string;
+  previousVersion?: string;
+  previousRuntimeDir?: string;
+  /** Additive: lets a rollback restore the previous release's checksum. */
+  previousSha256?: string;
+}
+
+/** Shape of `<releaseDir>/runtime-manifest.json`. */
+export interface StarRuntimeReleaseManifest {
+  schemaVersion?: number;
+  version: string;
+  target?: string;
+  nodeVersion?: string;
+  openclawVersion?: string;
+  entry: { node: string; gateway: string; workbench: string };
+}
+
+/** Absolute paths resolved from a validated release manifest. */
+export interface StarRuntimeEntryPaths {
+  node: string;
+  gateway: string;
+  workbench: string;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Injectable filesystem and process adapters                                 */
+/* -------------------------------------------------------------------------- */
+
+export interface StarInstallerStat {
+  isFile(): boolean;
+  isDirectory(): boolean;
+  isSymbolicLink(): boolean;
+}
+
+export interface StarInstallerFs {
+  readFile(path: string, encoding: "utf8"): Promise<string>;
+  writeFile(path: string, data: string, options: { mode?: number }): Promise<void>;
+  mkdir(
+    path: string,
+    options: { recursive: boolean; mode?: number },
+  ): Promise<unknown>;
+  rename(oldPath: string, newPath: string): Promise<void>;
+  rm(
+    path: string,
+    options: { recursive?: boolean; force?: boolean },
+  ): Promise<void>;
+  lstat(path: string): Promise<StarInstallerStat>;
+  readdir(path: string): Promise<string[]>;
+  chmod(path: string, mode: number): Promise<void>;
+}
+
+const defaultFs: StarInstallerFs = {
+  readFile: (path, encoding) => readFile(path, encoding),
+  writeFile: (path, data, options) => writeFile(path, data, options),
+  mkdir: (path, options) => mkdir(path, options),
+  rename: (oldPath, newPath) => rename(oldPath, newPath),
+  rm: (path, options) => rm(path, options),
+  lstat: (path) => lstat(path),
+  readdir: (path) => readdir(path),
+  chmod: (path, mode) => chmod(path, mode),
+};
+
+function resolveFs(override?: Partial<StarInstallerFs>): StarInstallerFs {
+  return { ...defaultFs, ...override };
+}
+
+export type StarInstallerExecFile = (
+  file: string,
+  args: string[],
+  callback: (error: Error | null, stdout?: string, stderr?: string) => void,
+) => void;
+
+const defaultExecFile: StarInstallerExecFile = (file, args, callback) => {
+  nodeExecFile(file, args, { maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+    callback(
+      error ?? null,
+      typeof stdout === "string" ? stdout : "",
+      typeof stderr === "string" ? stderr : "",
+    );
+  });
+};
+
+function runExecFile(
+  impl: StarInstallerExecFile,
+  file: string,
+  args: string[],
+): Promise<string> {
+  return new Promise<string>((resolvePromise, rejectPromise) => {
+    impl(file, args, (error, stdout) => {
+      if (error) rejectPromise(error);
+      else resolvePromise(typeof stdout === "string" ? stdout : "");
+    });
+  });
+}
+
+function errorCode(error: unknown): string {
+  return (error as NodeJS.ErrnoException)?.code ?? "";
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function optionalString(
+  record: Record<string, unknown>,
+  key: string,
+): string | undefined {
+  const value = record[key];
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Manifest parsing and update checks                                         */
+/* -------------------------------------------------------------------------- */
+
+/** Maps the running platform/arch onto a manifest target key, or null. */
+export function resolveStarRuntimeTargetKey(
+  platform: NodeJS.Platform,
+  arch: string,
+): StarRuntimeTargetKey | null {
+  if (platform === "darwin" && arch === "arm64") return "darwin-arm64";
+  if (platform === "darwin" && arch === "x64") return "darwin-x64";
+  if (platform === "win32" && arch === "x64") return "win32-x64";
+  return null;
+}
+
+/** Builds the manifest URL, refusing a cross-origin or non-http(s) server. */
+export function buildStarRuntimeManifestUrl(
+  serverUrl: string,
+  manifestPath: string = DEFAULT_STAR_RUNTIME_MANIFEST_PATH,
+): string | null {
+  if (!isSafeExternalUrl(serverUrl)) return null;
+  if (typeof manifestPath !== "string") return null;
+  if (!manifestPath.startsWith("/") || manifestPath.startsWith("//")) return null;
+  if (CONTROL_CHARACTERS.test(manifestPath)) return null;
+
+  let resolved: URL;
+  try {
+    resolved = new URL(manifestPath, serverUrl);
+  } catch {
+    return null;
+  }
+  const value = resolved.toString();
+  if (!isSameServerOrigin(value, serverUrl)) return null;
+  if (!isSafeExternalUrl(value)) return null;
+  return value;
+}
+
+/**
+ * Validates a Star runtime feed. Every target URL must stay on the configured
+ * server; a target that violates the contract is dropped rather than poisoning
+ * the whole feed, and a structurally broken document returns null.
+ */
+export function parseStarRuntimeManifest(
+  raw: unknown,
+  serverUrl: string,
+): StarRuntimeManifest | null {
+  let parsed: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!isPlainObject(parsed)) return null;
+  if (parsed.schemaVersion !== undefined && parsed.schemaVersion !== 1) return null;
+
+  const version = typeof parsed.version === "string" ? parsed.version.trim() : "";
+  if (!version || !parseSemver(version)) return null;
+
+  const targetsRaw = parsed.targets;
+  if (!isPlainObject(targetsRaw)) return null;
+
+  const targets: Partial<Record<StarRuntimeTargetKey, StarRuntimeTarget>> = {};
+  for (const key of SUPPORTED_TARGETS) {
+    const entry = targetsRaw[key];
+    if (!isPlainObject(entry)) continue;
+
+    const url = resolveSameOriginUpdateUrl(entry.url, serverUrl);
+    if (!url) continue;
+
+    const sha256 = typeof entry.sha256 === "string" ? entry.sha256.trim().toLowerCase() : "";
+    if (!SHA256_PATTERN.test(sha256)) continue;
+
+    if (
+      typeof entry.size !== "number" ||
+      !Number.isSafeInteger(entry.size) ||
+      entry.size <= 0 ||
+      entry.size > MAX_STAR_RUNTIME_ARCHIVE_BYTES
+    ) {
+      continue;
+    }
+
+    let kind: "tar.gz" | "zip" | undefined;
+    if (entry.kind !== undefined) {
+      if (entry.kind !== "tar.gz" && entry.kind !== "zip") continue;
+      kind = entry.kind;
+    }
+
+    const target: StarRuntimeTarget = { url, sha256, size: entry.size };
+    if (kind) target.kind = kind;
+    const signature = optionalString(entry, "signature");
+    if (signature) target.signature = signature;
+    targets[key] = target;
+  }
+
+  const manifest: StarRuntimeManifest = { version, targets };
+  const publishedAt = optionalString(parsed, "publishedAt");
+  if (publishedAt) manifest.publishedAt = publishedAt;
+  const notes = optionalString(parsed, "notes");
+  if (notes) manifest.notes = notes.slice(0, MAX_NOTES_LENGTH);
+  const minShellVersion = optionalString(parsed, "minShellVersion");
+  if (minShellVersion && parseSemver(minShellVersion)) {
+    manifest.minShellVersion = minShellVersion;
+  }
+  const nodeVersion = optionalString(parsed, "nodeVersion");
+  if (nodeVersion) manifest.nodeVersion = nodeVersion;
+  const openclawVersion = optionalString(parsed, "openclawVersion");
+  if (openclawVersion) manifest.openclawVersion = openclawVersion;
+  return manifest;
+}
+
+function validPointer(value: unknown): StarRuntimeCurrentPointer | null {
+  if (!isPlainObject(value)) return null;
+  if (value.schemaVersion !== 1) return null;
+  const version = typeof value.version === "string" ? value.version.trim() : "";
+  if (!version || !parseSemver(version)) return null;
+  const runtimeDir = typeof value.runtimeDir === "string" ? value.runtimeDir.trim() : "";
+  if (!runtimeDir) return null;
+  const sha256 = typeof value.sha256 === "string" ? value.sha256.trim().toLowerCase() : "";
+  if (!SHA256_PATTERN.test(sha256)) return null;
+  const installedAt = typeof value.installedAt === "string" ? value.installedAt.trim() : "";
+  if (!installedAt) return null;
+
+  const pointer: StarRuntimeCurrentPointer = {
+    schemaVersion: 1,
+    version,
+    runtimeDir,
+    sha256,
+    installedAt,
+  };
+  const previousVersion = optionalString(value, "previousVersion");
+  if (previousVersion && parseSemver(previousVersion)) {
+    pointer.previousVersion = previousVersion;
+  }
+  const previousRuntimeDir = optionalString(value, "previousRuntimeDir");
+  if (previousRuntimeDir) pointer.previousRuntimeDir = previousRuntimeDir;
+  const previousSha256 = optionalString(value, "previousSha256");
+  if (previousSha256 && SHA256_PATTERN.test(previousSha256)) {
+    pointer.previousSha256 = previousSha256.toLowerCase();
+  }
+  return pointer;
+}
+
+/** Reads `<runtimeRoot>/current.json`, tolerating a missing or corrupt file. */
+export async function readStarRuntimeCurrent(
+  runtimeRoot: string,
+  ioOverride?: Partial<StarInstallerFs>,
+): Promise<StarRuntimeCurrentPointer | null> {
+  const io = resolveFs(ioOverride);
+  let raw: string;
+  try {
+    raw = await io.readFile(join(runtimeRoot, "current.json"), "utf8");
+  } catch {
+    return null;
+  }
+  try {
+    return validPointer(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export type StarRuntimeCheckResult =
+  | {
+      status: "install-available" | "update-available";
+      currentVersion: string | null;
+      version: string;
+      notes: string;
+      targetKey: StarRuntimeTargetKey;
+      target: StarRuntimeTarget;
+    }
+  | { status: "up-to-date"; currentVersion: string; latestVersion: string }
+  | { status: "unsupported-platform"; latestVersion: string; targetKey: string }
+  | {
+      status: "incompatible-shell";
+      latestVersion: string;
+      minShellVersion: string;
+      shellVersion: string;
+    }
+  | { status: "error"; error: string };
+
+export interface CheckStarRuntimeUpdateOptions {
+  serverUrl: string;
+  allowSelfSignedCert: boolean;
+  runtimeRoot: string;
+  shellVersion: string;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  manifestPath?: string;
+  timeoutMs?: number;
+  fetchImpl: UpdateHttpFetcher;
+  fs?: Partial<StarInstallerFs>;
+}
+
+function isRedirectStatus(status: number): boolean {
+  return (
+    status === 301 || status === 302 || status === 303 || status === 307 || status === 308
+  );
+}
+
+function hostOf(serverUrl: string): string {
+  try {
+    return new URL(serverUrl).host;
+  } catch {
+    return "";
+  }
+}
+
+/** Fetches the feed through same-origin redirects and evaluates it. */
+export async function checkStarRuntimeUpdate(
+  options: CheckStarRuntimeUpdateOptions,
+): Promise<StarRuntimeCheckResult> {
+  const manifestUrl = buildStarRuntimeManifestUrl(
+    options.serverUrl,
+    options.manifestPath ?? DEFAULT_STAR_RUNTIME_MANIFEST_PATH,
+  );
+  if (!manifestUrl) {
+    return { status: "error", error: "The Star runtime feed URL is not configured." };
+  }
+
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_STAR_RUNTIME_MANIFEST_TIMEOUT_MS;
+
+  let targetUrl = manifestUrl;
+  try {
+    for (let hop = 0; hop <= MAX_STAR_RUNTIME_REDIRECTS; hop += 1) {
+      const response = await options.fetchImpl(targetUrl, {
+        maxBytes: MAX_STAR_RUNTIME_MANIFEST_BYTES,
+        timeoutMs,
+        allowSelfSignedCert: options.allowSelfSignedCert,
+        expectedHost: hostOf(options.serverUrl),
+      });
+
+      if (isRedirectStatus(response.status)) {
+        const location = response.location ?? null;
+        if (!location) return { status: "error", error: `HTTP ${response.status}` };
+        const next = resolveSameOriginUpdateUrl(location, options.serverUrl);
+        if (!next) {
+          return {
+            status: "error",
+            error: "Star runtime manifest redirected to another origin",
+          };
+        }
+        targetUrl = next;
+        continue;
+      }
+
+      if (response.status === 404) {
+        return {
+          status: "error",
+          error: "This server does not publish a Star runtime feed.",
+        };
+      }
+      if (response.status < 200 || response.status >= 300) {
+        return { status: "error", error: `HTTP ${response.status}` };
+      }
+
+      const manifest = parseStarRuntimeManifest(response.body, options.serverUrl);
+      if (!manifest) {
+        return { status: "error", error: "Invalid Star runtime manifest" };
+      }
+
+      if (manifest.minShellVersion) {
+        const comparison = compareSemver(options.shellVersion, manifest.minShellVersion);
+        if (comparison === null || comparison < 0) {
+          return {
+            status: "incompatible-shell",
+            latestVersion: manifest.version,
+            minShellVersion: manifest.minShellVersion,
+            shellVersion: options.shellVersion,
+          };
+        }
+      }
+
+      const targetKey = resolveStarRuntimeTargetKey(
+        options.platform ?? process.platform,
+        options.arch ?? process.arch,
+      );
+      const target = targetKey ? manifest.targets[targetKey] : undefined;
+      if (!targetKey || !target) {
+        return {
+          status: "unsupported-platform",
+          latestVersion: manifest.version,
+          targetKey: `${options.platform ?? process.platform}-${options.arch ?? process.arch}`,
+        };
+      }
+
+      const current = await readStarRuntimeCurrent(options.runtimeRoot, options.fs);
+      if (!current) {
+        return {
+          status: "install-available",
+          currentVersion: null,
+          version: manifest.version,
+          notes: manifest.notes ?? "",
+          targetKey,
+          target,
+        };
+      }
+
+      const comparison = compareSemver(manifest.version, current.version);
+      if (comparison === null) {
+        return { status: "error", error: "Invalid version comparison" };
+      }
+      if (comparison <= 0) {
+        return {
+          status: "up-to-date",
+          currentVersion: current.version,
+          latestVersion: manifest.version,
+        };
+      }
+
+      return {
+        status: "update-available",
+        currentVersion: current.version,
+        version: manifest.version,
+        notes: manifest.notes ?? "",
+        targetKey,
+        target,
+      };
+    }
+    return { status: "error", error: "Too many redirects" };
+  } catch (error) {
+    return { status: "error", error: errorMessage(error) };
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Signature and streaming download verification                              */
+/* -------------------------------------------------------------------------- */
+
+const ED25519_SIGNATURE_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/**
+ * Verifies a detached Ed25519 signature. Invalid keys, malformed signatures,
+ * and verification failures all return false instead of throwing.
+ */
+export function verifyEd25519Signature(
+  filePathOrBuffer: string | Buffer,
+  signatureBase64: string,
+  publicKeyPem: string,
+): boolean {
+  const signature = typeof signatureBase64 === "string" ? signatureBase64.trim() : "";
+  if (!signature || !ED25519_SIGNATURE_PATTERN.test(signature)) return false;
+  if (typeof publicKeyPem !== "string" || !publicKeyPem.includes("PUBLIC KEY")) {
+    return false;
+  }
+
+  let data: Buffer;
+  try {
+    data =
+      typeof filePathOrBuffer === "string"
+        ? fs.readFileSync(filePathOrBuffer)
+        : filePathOrBuffer;
+  } catch {
+    return false;
+  }
+  const signatureBuffer = Buffer.from(signature, "base64");
+  if (signatureBuffer.length === 0) return false;
+
+  try {
+    return nodeVerify(null, data, publicKeyPem, signatureBuffer);
+  } catch {
+    return false;
+  }
+}
+
+export interface DownloadStarRuntimeProgress {
+  receivedBytes: number;
+  totalBytes: number;
+  percent: number | null;
+}
+
+export interface DownloadStarRuntimeOptions {
+  url: string;
+  serverUrl: string;
+  allowSelfSignedCert: boolean;
+  expectedSha256: string;
+  expectedSize?: number;
+  destinationPath: string;
+  timeoutMs?: number;
+  onProgress?: (info: DownloadStarRuntimeProgress) => void;
+  openStreamImpl: UpdateStreamOpener;
+  signatureBase64?: string;
+  publicKeyPem?: string;
+  readFileImpl?: (path: string) => Buffer;
+}
+
+export interface VerifiedStarRuntimeArchive {
+  filePath: string;
+  bytes: number;
+  sha256: string;
+}
+
+/**
+ * Streams an archive to disk while hashing it, then verifies the advertised
+ * SHA-256, the exact size when given, and an optional Ed25519 signature. Any
+ * failure removes the partial file before throwing.
+ */
+export async function downloadAndVerifyStarRuntime(
+  options: DownloadStarRuntimeOptions,
+): Promise<VerifiedStarRuntimeArchive> {
+  const initialUrl = resolveSameOriginUpdateUrl(options.url, options.serverUrl);
+  if (!initialUrl) {
+    throw new Error("Star runtime download URL is not a same-origin http(s) URL");
+  }
+  if (!SHA256_PATTERN.test(options.expectedSha256)) {
+    throw new Error("Invalid expected SHA-256 checksum");
+  }
+  if ((options.signatureBase64 ?? "") !== "" && !options.publicKeyPem) {
+    throw new Error("A signature requires a public key");
+  }
+
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_STAR_RUNTIME_DOWNLOAD_TIMEOUT_MS;
+
+  let openedStream: UpdateResponseStream | null = null;
+  try {
+    let targetUrl = initialUrl;
+    for (let hop = 0; hop <= MAX_STAR_RUNTIME_REDIRECTS; hop += 1) {
+      const outcome = await options.openStreamImpl(targetUrl, {
+        timeoutMs,
+        allowSelfSignedCert: options.allowSelfSignedCert,
+        expectedHost: hostOf(options.serverUrl),
+      });
+      if ("redirect" in outcome) {
+        const next = resolveSameOriginUpdateUrl(outcome.redirect, options.serverUrl);
+        if (!next) {
+          throw new Error("Star runtime download redirected to another origin");
+        }
+        targetUrl = next;
+        continue;
+      }
+      openedStream = outcome.stream;
+      break;
+    }
+    if (!openedStream) {
+      throw new Error("Too many redirects while downloading the Star runtime");
+    }
+
+    const stream: UpdateResponseStream = openedStream;
+    const headerLength = Number(stream.headers["content-length"]);
+    const totalBytes =
+      options.expectedSize ??
+      (Number.isFinite(headerLength) && headerLength > 0 ? headerLength : 0);
+    const fileStream = fs.createWriteStream(options.destinationPath, { mode: 0o600 });
+    const hash = createHash("sha256");
+    let receivedBytes = 0;
+
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      let settled = false;
+      const settle = (error?: Error): void => {
+        if (settled) return;
+        settled = true;
+        stream.destroy();
+        fileStream.destroy();
+        if (error) rejectPromise(error);
+        else resolvePromise();
+      };
+
+      stream.start({
+        onData: (chunk) => {
+          if (settled) return;
+          receivedBytes += chunk.length;
+          if (receivedBytes > MAX_STAR_RUNTIME_ARCHIVE_BYTES) {
+            settle(new Error("Star runtime archive exceeds the maximum size"));
+            return;
+          }
+          hash.update(chunk);
+          options.onProgress?.({
+            receivedBytes,
+            totalBytes,
+            percent:
+              totalBytes > 0
+                ? Math.min(100, Math.floor((receivedBytes / totalBytes) * 100))
+                : null,
+          });
+          if (!fileStream.write(chunk) && stream.pause && stream.resume) {
+            stream.pause();
+            fileStream.once("drain", () => stream.resume?.());
+          }
+        },
+        onEnd: () => fileStream.end(),
+        onError: (error) => settle(error),
+      });
+      fileStream.on("error", (error) => settle(error));
+      fileStream.on("finish", () => settle());
+    });
+
+    const actualHex = hash.digest("hex");
+    if (options.expectedSize !== undefined && options.expectedSize !== receivedBytes) {
+      throw new Error("Downloaded Star runtime size mismatch");
+    }
+    if (!sha256Equals(actualHex, options.expectedSha256)) {
+      throw new Error("Star runtime SHA-256 checksum mismatch");
+    }
+    if (options.signatureBase64 && options.publicKeyPem) {
+      const readFileImpl = options.readFileImpl ?? ((path: string) => fs.readFileSync(path));
+      const verified = verifyEd25519Signature(
+        readFileImpl(options.destinationPath),
+        options.signatureBase64,
+        options.publicKeyPem,
+      );
+      if (!verified) throw new Error("Star runtime signature verification failed");
+    }
+
+    return {
+      filePath: options.destinationPath,
+      bytes: receivedBytes,
+      sha256: actualHex,
+    };
+  } catch (error) {
+    fs.rmSync(options.destinationPath, { force: true });
+    throw error;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Archive inspection and extraction                                          */
+/* -------------------------------------------------------------------------- */
+
+export type ArchiveEntryInspection =
+  | { ok: true }
+  | { ok: false; error: string };
+
+/** Rejects absolute entry names and any `..` traversal in a tar listing. */
+export function inspectArchiveEntries(listing: string): ArchiveEntryInspection {
+  if (typeof listing !== "string") {
+    return { ok: false, error: "The archive listing is unreadable." };
+  }
+  for (const rawLine of listing.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const entry = line.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!entry) continue;
+    if (entry.startsWith("/") || entry.startsWith("//") || /^[a-zA-Z]:/.test(entry)) {
+      return { ok: false, error: `The archive contains an absolute path: ${entry}` };
+    }
+    if (entry.split("/").includes("..")) {
+      return { ok: false, error: `The archive contains a path traversal entry: ${entry}` };
+    }
+  }
+  return { ok: true };
+}
+
+function isPathInside(root: string, candidate: string): boolean {
+  const normalizedRoot = resolve(root);
+  const normalizedCandidate = resolve(candidate);
+  return (
+    normalizedCandidate === normalizedRoot ||
+    normalizedCandidate.startsWith(`${normalizedRoot}${sep}`)
+  );
+}
+
+/** Rejects `..`, absolute paths, and control characters in a manifest entry. */
+export function isSafeRelativeEntry(raw: string): boolean {
+  if (typeof raw !== "string") return false;
+  const value = raw.trim();
+  if (!value) return false;
+  if (CONTROL_CHARACTERS.test(value)) return false;
+  if (value.startsWith("/") || value.startsWith("\\")) return false;
+  if (/^[a-zA-Z]:/.test(value)) return false;
+  const parts = value.replace(/\\/g, "/").split("/");
+  return parts.every((part) => part !== "..");
+}
+
+/**
+ * Validates `<releaseDir>/runtime-manifest.json` and resolves its declared
+ * entry points. Every entry must stay inside `releaseDir`.
+ */
+export function validateStarRuntimeManifestFile(
+  raw: unknown,
+  releaseDir: string,
+): { manifest: StarRuntimeReleaseManifest; entry: StarRuntimeEntryPaths } | null {
+  if (!isPlainObject(raw)) return null;
+  if (raw.schemaVersion !== undefined && raw.schemaVersion !== 1) return null;
+
+  const version = typeof raw.version === "string" ? raw.version.trim() : "";
+  if (!version || !parseSemver(version)) return null;
+
+  const entryRaw = raw.entry;
+  if (!isPlainObject(entryRaw)) return null;
+  const node = typeof entryRaw.node === "string" ? entryRaw.node.trim() : "";
+  const gateway = typeof entryRaw.gateway === "string" ? entryRaw.gateway.trim() : "";
+  const workbench = typeof entryRaw.workbench === "string" ? entryRaw.workbench.trim() : "";
+  if (!node || !gateway || !workbench) return null;
+  if (
+    !isSafeRelativeEntry(node) ||
+    !isSafeRelativeEntry(gateway) ||
+    !isSafeRelativeEntry(workbench)
+  ) {
+    return null;
+  }
+
+  const resolvedEntry: StarRuntimeEntryPaths = {
+    node: resolve(releaseDir, node),
+    gateway: resolve(releaseDir, gateway),
+    workbench: resolve(releaseDir, workbench),
+  };
+  if (
+    !isPathInside(releaseDir, resolvedEntry.node) ||
+    !isPathInside(releaseDir, resolvedEntry.gateway) ||
+    !isPathInside(releaseDir, resolvedEntry.workbench)
+  ) {
+    return null;
+  }
+
+  const manifest: StarRuntimeReleaseManifest = {
+    version,
+    entry: { node, gateway, workbench },
+  };
+  if (raw.schemaVersion !== undefined) manifest.schemaVersion = 1;
+  const target = optionalString(raw, "target");
+  if (target) manifest.target = target;
+  const nodeVersion = optionalString(raw, "nodeVersion");
+  if (nodeVersion) manifest.nodeVersion = nodeVersion;
+  const openclawVersion = optionalString(raw, "openclawVersion");
+  if (openclawVersion) manifest.openclawVersion = openclawVersion;
+  return { manifest, entry: resolvedEntry };
+}
+
+/** Recursively refuses any symbolic link in the extracted tree. */
+async function assertNoSymlinks(io: StarInstallerFs, root: string): Promise<void> {
+  const entries = await io.readdir(root);
+  for (const name of entries) {
+    const target = join(root, name);
+    const stats = await io.lstat(target);
+    if (stats.isSymbolicLink()) {
+      throw new Error(`The archive extracted a symbolic link: ${name}`);
+    }
+    if (stats.isDirectory()) await assertNoSymlinks(io, target);
+  }
+}
+
+async function readReleaseManifest(
+  io: StarInstallerFs,
+  releaseDir: string,
+): Promise<{ manifest: StarRuntimeReleaseManifest; entry: StarRuntimeEntryPaths }> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await io.readFile(join(releaseDir, "runtime-manifest.json"), "utf8"));
+  } catch {
+    throw new Error("The archive has no readable runtime-manifest.json");
+  }
+  const validated = validateStarRuntimeManifestFile(raw, releaseDir);
+  if (!validated) {
+    throw new Error("runtime-manifest.json declares an invalid entry point");
+  }
+  for (const key of ["node", "gateway", "workbench"] as const) {
+    const target = validated.entry[key];
+    let stats: StarInstallerStat;
+    try {
+      stats = await io.lstat(target);
+    } catch {
+      throw new Error(`runtime-manifest.json entry is missing: ${key}`);
+    }
+    if (!stats.isFile()) {
+      throw new Error(`runtime-manifest.json entry is not a file: ${key}`);
+    }
+  }
+  return validated;
+}
+
+export interface ExtractStarRuntimeArchiveOptions {
+  platform?: NodeJS.Platform;
+  kind?: "tar.gz" | "zip";
+  execFileImpl?: StarInstallerExecFile;
+  fs?: Partial<StarInstallerFs>;
+}
+
+export interface ExtractedStarRuntime {
+  releaseDir: string;
+  manifest: StarRuntimeReleaseManifest;
+  entry: StarRuntimeEntryPaths;
+}
+
+/**
+ * Inspects, extracts, and verifies a Star runtime archive. `tar`/`ditto` are
+ * invoked with argv arrays only; no archive name is ever interpolated into a
+ * shell string. A symbolic link or escaping entry aborts the extraction.
+ */
+export async function extractStarRuntimeArchive(
+  archivePath: string,
+  destDir: string,
+  options: ExtractStarRuntimeArchiveOptions = {},
+): Promise<ExtractedStarRuntime> {
+  const io = resolveFs(options.fs);
+  const platform = options.platform ?? process.platform;
+  const execFileImpl = options.execFileImpl ?? defaultExecFile;
+  const kind = options.kind ?? (archivePath.toLowerCase().endsWith(".zip") ? "zip" : "tar.gz");
+
+  const listing = await runExecFile(
+    execFileImpl,
+    "tar",
+    kind === "tar.gz" ? ["-tzf", archivePath] : ["-tf", archivePath],
+  );
+  const inspection = inspectArchiveEntries(listing);
+  if (!inspection.ok) throw new Error(inspection.error);
+
+  await io.mkdir(destDir, { recursive: true, mode: 0o700 });
+  if (kind === "tar.gz") {
+    await runExecFile(execFileImpl, "tar", ["-xzf", archivePath, "-C", destDir]);
+  } else if (platform === "darwin") {
+    await runExecFile(execFileImpl, "/usr/bin/ditto", ["-x", "-k", archivePath, destDir]);
+  } else {
+    await runExecFile(execFileImpl, "tar", ["-xf", archivePath, "-C", destDir]);
+  }
+
+  await assertNoSymlinks(io, destDir);
+  const { manifest, entry } = await readReleaseManifest(io, destDir);
+  return { releaseDir: destDir, manifest, entry };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Install, rollback, and rollback detection                                  */
+/* -------------------------------------------------------------------------- */
+
+function randomSuffix(): string {
+  return `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+async function writeCurrentPointer(
+  io: StarInstallerFs,
+  runtimeRoot: string,
+  pointer: StarRuntimeCurrentPointer,
+): Promise<void> {
+  const target = join(runtimeRoot, "current.json");
+  const tempPath = `${target}.${randomSuffix()}.tmp`;
+  try {
+    await io.writeFile(tempPath, `${JSON.stringify(pointer, null, 2)}\n`, { mode: 0o600 });
+    try {
+      await io.rename(tempPath, target);
+    } catch {
+      await io.rm(target, { force: true });
+      await io.rename(tempPath, target);
+    }
+  } catch (error) {
+    await io.rm(tempPath, { force: true });
+    throw error;
+  }
+  await io.chmod(target, 0o600).catch(() => undefined);
+}
+
+export interface InstallStarRuntimeOptions {
+  runtimeRoot: string;
+  serverUrl: string;
+  allowSelfSignedCert: boolean;
+  version: string;
+  target: StarRuntimeTarget;
+  onProgress?: (progress: StarRuntimeInstallProgress) => void;
+  openStreamImpl: UpdateStreamOpener;
+  platform?: NodeJS.Platform;
+  now?: () => Date;
+  fs?: Partial<StarInstallerFs>;
+  execFileImpl?: StarInstallerExecFile;
+  signaturePublicKeyPem?: string;
+  timeoutMs?: number;
+}
+
+export type InstallStarRuntimeResult =
+  | { ok: true; pointer: StarRuntimeCurrentPointer }
+  | { ok: false; error: string };
+
+/**
+ * Downloads, verifies, extracts, and switches `<runtimeRoot>/current.json` to
+ * the new release. The previous release stays on disk so `rollbackStarRuntime`
+ * can restore it. Any failure leaves the existing pointer untouched.
+ */
+export async function installStarRuntime(
+  options: InstallStarRuntimeOptions,
+): Promise<InstallStarRuntimeResult> {
+  const io = resolveFs(options.fs);
+  const now = options.now ?? (() => new Date());
+  const platform = options.platform ?? process.platform;
+  const report = (progress: StarRuntimeInstallProgress): void => {
+    options.onProgress?.(progress);
+  };
+
+  if (!parseSemver(options.version)) {
+    return { ok: false, error: "Invalid Star runtime version" };
+  }
+
+  const releasesDir = join(options.runtimeRoot, "releases");
+  const releaseDir = join(releasesDir, options.version);
+  const tmpDir = join(options.runtimeRoot, "tmp");
+  const suffix = randomSuffix();
+  const extension = options.target.kind === "zip" ? "zip" : "tar.gz";
+  const archivePath = join(tmpDir, `star-runtime-${options.version}-${suffix}.${extension}`);
+  const extractDir = join(tmpDir, `star-runtime-${options.version}-${suffix}`);
+
+  try {
+    await io.mkdir(releasesDir, { recursive: true, mode: 0o700 });
+    await io.mkdir(tmpDir, { recursive: true, mode: 0o700 });
+
+    report({
+      stage: "downloading",
+      percent: 0,
+      message: `Downloading Star runtime v${options.version}…`,
+      version: options.version,
+    });
+    await downloadAndVerifyStarRuntime({
+      url: options.target.url,
+      serverUrl: options.serverUrl,
+      allowSelfSignedCert: options.allowSelfSignedCert,
+      expectedSha256: options.target.sha256,
+      expectedSize: options.target.size,
+      destinationPath: archivePath,
+      openStreamImpl: options.openStreamImpl,
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options.signaturePublicKeyPem && options.target.signature
+        ? {
+            signatureBase64: options.target.signature,
+            publicKeyPem: options.signaturePublicKeyPem,
+          }
+        : {}),
+      onProgress: ({ percent }) =>
+        report({
+          stage: "downloading",
+          percent,
+          message: `Downloading Star runtime v${options.version}…`,
+          version: options.version,
+        }),
+    });
+
+    report({
+      stage: "verifying",
+      percent: 100,
+      message: "Verifying the Star runtime checksum…",
+      version: options.version,
+    });
+
+    report({
+      stage: "extracting",
+      percent: null,
+      message: "Extracting the Star runtime…",
+      version: options.version,
+    });
+    const extracted = await extractStarRuntimeArchive(archivePath, extractDir, {
+      platform,
+      ...(options.target.kind ? { kind: options.target.kind } : {}),
+      ...(options.execFileImpl ? { execFileImpl: options.execFileImpl } : {}),
+      fs: io,
+    });
+    if (extracted.manifest.version !== options.version) {
+      throw new Error("The extracted runtime does not match the announced version");
+    }
+
+    report({
+      stage: "switching",
+      percent: null,
+      message: "Switching to the new Star runtime…",
+      version: options.version,
+    });
+
+    const previous = await readStarRuntimeCurrent(options.runtimeRoot, options.fs);
+    const backupDir = `${releaseDir}.bak-${suffix}`;
+    let movedExisting = false;
+    try {
+      await io.lstat(releaseDir);
+      await io.rename(releaseDir, backupDir);
+      movedExisting = true;
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+    }
+    try {
+      await io.rename(extractDir, releaseDir);
+    } catch (error) {
+      if (movedExisting) await io.rename(backupDir, releaseDir).catch(() => undefined);
+      throw error;
+    }
+    if (movedExisting) await io.rm(backupDir, { recursive: true, force: true });
+
+    const pointer: StarRuntimeCurrentPointer = {
+      schemaVersion: 1,
+      version: options.version,
+      runtimeDir: releaseDir,
+      sha256: options.target.sha256,
+      installedAt: now().toISOString(),
+    };
+    if (previous) {
+      pointer.previousVersion = previous.version;
+      pointer.previousRuntimeDir = previous.runtimeDir;
+      pointer.previousSha256 = previous.sha256;
+    }
+    await writeCurrentPointer(io, options.runtimeRoot, pointer);
+
+    report({
+      stage: "ready",
+      percent: 100,
+      message: `Star runtime v${options.version} is ready.`,
+      version: options.version,
+    });
+    return { ok: true, pointer };
+  } catch (error) {
+    report({
+      stage: "error",
+      percent: null,
+      message: errorMessage(error),
+      version: options.version,
+    });
+    return { ok: false, error: errorMessage(error) };
+  } finally {
+    await io.rm(archivePath, { force: true }).catch(() => undefined);
+    await io.rm(extractDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+async function releaseDirIsValid(
+  io: StarInstallerFs,
+  releaseDir: string,
+): Promise<boolean> {
+  try {
+    const stats = await io.lstat(releaseDir);
+    if (!stats.isDirectory()) return false;
+    await readReleaseManifest(io, releaseDir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when a valid previous release is recorded and still on disk. */
+export async function canRollbackStarRuntime(
+  runtimeRoot: string,
+  ioOverride?: Partial<StarInstallerFs>,
+): Promise<boolean> {
+  const io = resolveFs(ioOverride);
+  const current = await readStarRuntimeCurrent(runtimeRoot, ioOverride);
+  if (!current?.previousRuntimeDir) return false;
+  return releaseDirIsValid(io, current.previousRuntimeDir);
+}
+
+/**
+ * Swaps `current.json` back to the recorded previous release. The rolled-back
+ * release becomes the new "previous" entry, so a rollback is reversible.
+ */
+export async function rollbackStarRuntime(
+  runtimeRoot: string,
+  ioOverride?: Partial<StarInstallerFs>,
+  now: () => Date = () => new Date(),
+): Promise<InstallStarRuntimeResult> {
+  const io = resolveFs(ioOverride);
+  const current = await readStarRuntimeCurrent(runtimeRoot, ioOverride);
+  if (!current) return { ok: false, error: "No installed Star runtime was found." };
+  const previousVersion = current.previousVersion;
+  const previousDir = current.previousRuntimeDir;
+  if (!previousVersion || !previousDir) {
+    return { ok: false, error: "There is no previous Star runtime to roll back to." };
+  }
+  if (!(await releaseDirIsValid(io, previousDir))) {
+    return {
+      ok: false,
+      error: "The previous Star runtime is incomplete and cannot be restored.",
+    };
+  }
+
+  const pointer: StarRuntimeCurrentPointer = {
+    schemaVersion: 1,
+    version: previousVersion,
+    runtimeDir: previousDir,
+    sha256: current.previousSha256 ?? current.sha256,
+    installedAt: now().toISOString(),
+    previousVersion: current.version,
+    previousRuntimeDir: current.runtimeDir,
+    previousSha256: current.sha256,
+  };
+  try {
+    await writeCurrentPointer(io, runtimeRoot, pointer);
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+  return { ok: true, pointer };
+}
