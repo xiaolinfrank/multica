@@ -896,6 +896,8 @@ describe("bundle manifest handling and the orchestrator", () => {
     const report: SeedRunReport = {
       available: true,
       appVersion: "0.3.0",
+      previousAppVersion: null,
+      appVersionChanged: false,
       cli: {
         status: "updated",
         targetPath: "/home/u/.local/bin/multica",
@@ -1025,10 +1027,212 @@ describe("bundle manifest handling and the orchestrator", () => {
     expect(second.cli?.sha256).toBe(v2Sha);
   });
 
+  function writeStarResources(appVersion: string): {
+    resourcesDir: string;
+    home: string;
+    skillDir: string;
+    managedSkills: string;
+    attachedSkills: string;
+    writeManifest: (version: string) => void;
+    extraTargets: Array<{
+      id: string;
+      label: string;
+      skillsRootDir: string;
+      alwaysSeed?: boolean;
+      detectPaths?: string[];
+    }>;
+  } {
+    const resourcesDir = makeTempDir();
+    const skillDir = path.join(resourcesDir, "skills", "multica-cli");
+    makeSkillTree(skillDir);
+    const cliSource = writeFile(resourcesDir, "cli/multica", "cli-binary");
+    const writeManifest = (version: string): void => {
+      fs.writeFileSync(
+        path.join(resourcesDir, "bundle-manifest.json"),
+        `${JSON.stringify(
+          {
+            schemaVersion: 1,
+            appVersion: version,
+            cli: {
+              relativePath: "cli/multica",
+              version: `v${version}-test`,
+              commit: "abc1234",
+              sha256: computeFileSha256(cliSource),
+              platform: "darwin",
+              arch: "arm64",
+            },
+            skills: [
+              {
+                name: "multica-cli",
+                relativePath: "skills/multica-cli",
+                sha256: computeDirectorySha256(skillDir),
+                fileCount: 3,
+              },
+            ],
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    };
+    writeManifest(appVersion);
+
+    const home = makeTempDir();
+    const managedRoot = path.join(home, "star-data", "openclaw");
+    const attachedRoot = path.join(home, "HelixHelm", "data", "openclaw");
+    return {
+      resourcesDir,
+      home,
+      skillDir,
+      writeManifest,
+      managedSkills: path.join(managedRoot, "skills"),
+      attachedSkills: path.join(attachedRoot, "skills"),
+      extraTargets: [
+        {
+          id: "bayclaw-star-managed",
+          label: "Star (Managed OpenClaw)",
+          skillsRootDir: path.join(managedRoot, "skills"),
+          alwaysSeed: true,
+          detectPaths: [managedRoot],
+        },
+        {
+          id: "helixhelm-attached",
+          label: "HelixHelm (Attached OpenClaw)",
+          skillsRootDir: path.join(attachedRoot, "skills"),
+          alwaysSeed: false,
+          detectPaths: [attachedRoot],
+        },
+      ],
+    };
+  }
+
+  it("seeds and auto-updates Managed Star and attached HelixHelm extra targets", () => {
+    const {
+      resourcesDir,
+      home,
+      skillDir,
+      writeManifest,
+      managedSkills,
+      attachedSkills,
+      extraTargets,
+    } = writeStarResources("0.3.5");
+    const userDataDir = makeTempDir();
+    // An attached HelixHelm root exists, which opts its target in.
+    fs.mkdirSync(path.dirname(attachedSkills), { recursive: true });
+    const base = {
+      resourcesDir,
+      userDataDir,
+      platform: "darwin" as const,
+      homeDir: home,
+      env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" },
+      applicationsDir: path.join(home, "Applications"),
+      ensurePath: false,
+      extraTargets,
+    };
+    const resultFor = (report: SeedRunReport, id: string) =>
+      report.skills.find((entry) => entry.target.id === id)?.result.status;
+
+    const first = seedBundledCliAndSkills(base);
+    expect(resultFor(first, "bayclaw-star-managed")).toBe("installed");
+    expect(resultFor(first, "helixhelm-attached")).toBe("installed");
+    expect(fs.existsSync(path.join(managedSkills, "multica-cli", "SKILL.md"))).toBe(
+      true,
+    );
+    expect(fs.existsSync(path.join(attachedSkills, "multica-cli", "SKILL.md"))).toBe(
+      true,
+    );
+
+    // Same bundled SHA-256 for both roots is a no-op.
+    const same = seedBundledCliAndSkills(base);
+    expect(resultFor(same, "bayclaw-star-managed")).toBe("up_to_date");
+    expect(resultFor(same, "helixhelm-attached")).toBe("up_to_date");
+
+    // A new app version ships a new skill SHA-256, so both roots update.
+    makeSkillTree(skillDir, "# Skill v2\n");
+    writeManifest("0.3.6");
+    const upgraded = seedBundledCliAndSkills(base);
+    expect(resultFor(upgraded, "bayclaw-star-managed")).toBe("updated");
+    expect(resultFor(upgraded, "helixhelm-attached")).toBe("updated");
+
+    // The user edits one managed copy; that copy is never overwritten again.
+    fs.appendFileSync(
+      path.join(managedSkills, "multica-cli", "SKILL.md"),
+      "\nlocal edit\n",
+    );
+    makeSkillTree(skillDir, "# Skill v3\n");
+    writeManifest("0.3.7");
+    const edited = seedBundledCliAndSkills(base);
+    expect(resultFor(edited, "bayclaw-star-managed")).toBe("skipped_user_modified");
+    expect(resultFor(edited, "helixhelm-attached")).toBe("updated");
+  });
+
+  it("deduplicates a Managed Star extra target that OPENCLAW_STATE_DIR already covers", () => {
+    const home = makeTempDir();
+    const managedRoot = path.join(home, "star-data", "openclaw");
+    const managedSkills = path.join(managedRoot, "skills");
+    fs.mkdirSync(managedRoot, { recursive: true });
+    const targets = detectAgentSkillTargets({
+      homeDir: home,
+      platform: "darwin",
+      env: { OPENCLAW_STATE_DIR: managedRoot },
+      applicationsDir: path.join(home, "Applications"),
+      extraTargets: [
+        {
+          id: "bayclaw-star-managed",
+          label: "Star (Managed OpenClaw)",
+          skillsRootDir: managedSkills,
+          alwaysSeed: true,
+          detectPaths: [managedRoot],
+        },
+      ],
+    });
+
+    expect(targets.filter((target) => target.skillsRootDir === managedSkills)).toHaveLength(
+      1,
+    );
+    const openclaw = targets.find((target) => target.id === "openclaw");
+    expect(openclaw).toBeDefined();
+    expect(openclaw?.aliases).toContain("Star (Managed OpenClaw)");
+    expect(targets.some((target) => target.id === "bayclaw-star-managed")).toBe(false);
+  });
+
+  it("reports previousAppVersion and appVersionChanged across an APP upgrade", () => {
+    const { resourcesDir, home, writeManifest } = writeStarResources("0.3.5");
+    const userDataDir = makeTempDir();
+    const base = {
+      resourcesDir,
+      userDataDir,
+      platform: "darwin" as const,
+      homeDir: home,
+      env: { PATH: "/usr/bin:/bin" },
+      applicationsDir: path.join(home, "Applications"),
+      ensurePath: false,
+    };
+    const readState = () =>
+      JSON.parse(fs.readFileSync(path.join(userDataDir, SEED_STATE_FILENAME), "utf8")) as AgentSeedState;
+
+    const first = seedBundledCliAndSkills(base);
+    expect(first.previousAppVersion).toBeNull();
+    expect(first.appVersionChanged).toBe(false);
+    expect(readState().lastAppVersion).toBe("0.3.5");
+
+    const repeat = seedBundledCliAndSkills(base);
+    expect(repeat.previousAppVersion).toBe("0.3.5");
+    expect(repeat.appVersionChanged).toBe(false);
+
+    writeManifest("0.3.6");
+    const upgraded = seedBundledCliAndSkills(base);
+    expect(upgraded.previousAppVersion).toBe("0.3.5");
+    expect(upgraded.appVersionChanged).toBe(true);
+    expect(readState().lastAppVersion).toBe("0.3.6");
+  });
+
   it("includes CLI, PATH, and skill error details in formatSeedSummary", () => {
     const summary = formatSeedSummary({
       available: true,
       appVersion: "0.3.0",
+      previousAppVersion: null,
+      appVersionChanged: false,
       cli: {
         status: "error",
         targetPath: "/home/u/.local/bin/multica",
@@ -1196,6 +1400,8 @@ describe("legacy migration detection and prompts", () => {
     const base: SeedRunReport = {
       available: true,
       appVersion: "0.3.1",
+      previousAppVersion: null,
+      appVersionChanged: false,
       cli: {
         status: "up_to_date",
         targetPath: "/home/u/.local/bin/multica",

@@ -13,7 +13,10 @@ import {
 } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { isSameServerOrigin } from "../shared/url-protocol";
-import type { StarRuntimeInstallProgress } from "../shared/types";
+import type {
+  StarMode,
+  StarRuntimeInstallProgress,
+} from "../shared/types";
 import { isSafeExternalUrl } from "./window-security";
 import {
   compareSemver,
@@ -389,6 +392,34 @@ export interface CheckStarRuntimeUpdateOptions {
   timeoutMs?: number;
   fetchImpl: UpdateHttpFetcher;
   fs?: Partial<StarInstallerFs>;
+}
+
+export interface ShouldAutoUpdateStarRuntimeOptions {
+  starEnabled: boolean;
+  mode: StarMode;
+  /** When omitted the shell honors automatic updates by default. */
+  autoUpdate?: boolean;
+  currentlyInstalled: boolean;
+  checkStatus: StarRuntimeCheckResult["status"];
+  installInProgress: boolean;
+}
+
+/**
+ * True only for a managed, installed Star runtime that the feed reports as
+ * behind, when automatic updates are not opted out and no install is running.
+ * Attached and remote modes are never touched by the updater.
+ */
+export function shouldAutoUpdateStarRuntime(
+  options: ShouldAutoUpdateStarRuntimeOptions,
+): boolean {
+  return (
+    options.starEnabled &&
+    options.mode === "local" &&
+    options.autoUpdate !== false &&
+    options.currentlyInstalled &&
+    options.checkStatus === "update-available" &&
+    !options.installInProgress
+  );
 }
 
 function isRedirectStatus(status: number): boolean {

@@ -69,6 +69,7 @@ import {
   detectExistingHelixHelm,
   isTrustedStarOrigin,
   requestHostHandshake,
+  resolveExistingHelixHelmDir,
   resolveManagedStarDataDir,
   resolveManagedStarDir,
 } from "./star-supervisor";
@@ -76,7 +77,9 @@ import {
   canRollbackStarRuntime,
   checkStarRuntimeUpdate,
   installStarRuntime,
+  readStarRuntimeCurrent,
   rollbackStarRuntime,
+  shouldAutoUpdateStarRuntime,
   type StarRuntimeInstallProgress,
 } from "./star-runtime-installer";
 import {
@@ -149,6 +152,7 @@ import {
   saveSeedState,
   seedBundledCliAndSkills,
   shouldShowLegacyMigrationPrompt,
+  type ExtraAgentSkillTarget,
   type SeedRunReport,
 } from "./agent-seeder";
 
@@ -205,6 +209,8 @@ let updatePromptOpen = false;
 let seedInProgress = false;
 let startupSeedScheduled = false;
 let startupSeedTimer: ReturnType<typeof setTimeout> | null = null;
+const STAR_RUNTIME_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+let starRuntimeUpdateTimer: ReturnType<typeof setInterval> | null = null;
 let dismissedUpdateVersion = "";
 let notifiedUpdateVersion = "";
 let availableUpdateVersion: string | null = null;
@@ -418,6 +424,51 @@ function starRuntimeRoot(): string {
 
 function starProfileName(): string {
   return resolveStarProfileName(starStatus.instanceId);
+}
+
+/**
+ * Shell-owned skill roots seeded alongside detected Agent installations: the
+ * Managed Star OpenClaw state directory and an attached external HelixHelm.
+ */
+function resolveStarExtraSkillTargets(
+  config: ShellConfig | null,
+): ExtraAgentSkillTarget[] {
+  const star = config?.star;
+  const managedInstanceDir =
+    star?.mode !== "attached" ? star?.instanceDir?.trim() : "";
+  const managedDataDir = resolveManagedStarDataDir({
+    platform: process.platform,
+    homeDir: os.homedir(),
+    ...(managedInstanceDir ? { instanceDir: managedInstanceDir } : {}),
+  });
+  const attachedInstanceDir =
+    (star?.mode === "attached" ? star.instanceDir?.trim() : "") ||
+    resolveExistingHelixHelmDir({
+      platform: process.platform,
+      homeDir: os.homedir(),
+    });
+  const managedOpenClawDir = path.join(managedDataDir, "openclaw");
+  const attachedOpenClawDir = path.join(
+    attachedInstanceDir,
+    "data",
+    "openclaw",
+  );
+  return [
+    {
+      id: "bayclaw-star-managed",
+      label: "Star (Managed OpenClaw)",
+      skillsRootDir: path.join(managedOpenClawDir, "skills"),
+      alwaysSeed: star?.enabled === true && (star.mode ?? "local") === "local",
+      detectPaths: [managedOpenClawDir],
+    },
+    {
+      id: "helixhelm-attached",
+      label: "HelixHelm (Attached OpenClaw)",
+      skillsRootDir: path.join(attachedOpenClawDir, "skills"),
+      alwaysSeed: false,
+      detectPaths: [attachedOpenClawDir],
+    },
+  ];
 }
 
 function starEnabled(): boolean {
@@ -1438,6 +1489,32 @@ async function restartStar(): Promise<void> {
 type StarActionResult = { ok: boolean; error?: string };
 
 /**
+ * Re-seeds the bundled `multica-cli` skill right after the managed Star runtime
+ * changes, so its OpenClaw state directory gets the current skill without a
+ * restart. Failures are logged and never fail the install.
+ */
+function reseedSkillTargetsAfterStarInstall(): void {
+  try {
+    runSeed({ ensurePath: false });
+  } catch (error) {
+    console.warn("[desktop-shell] Re-seeding Star skill targets failed:", error);
+  }
+}
+
+/** Non-blocking banner shown after a silent runtime auto-update. */
+function notifyStarRuntimeAutoUpdated(version: string): void {
+  if (!Notification.isSupported()) return;
+  try {
+    new Notification({
+      title: `${APP_NAME} — 星舵运行时已更新`,
+      body: `星舵运行时与内置技能已自动更新至 v${version}`,
+    }).show();
+  } catch {
+    // The runtime is already updated; a failed banner must not surface.
+  }
+}
+
+/**
  * One-click install/update from either the Star status page or Settings.
  * Checks the feed, then downloads, verifies, extracts, switches `current.json`,
  * and restarts the managed runtime.
@@ -1494,6 +1571,7 @@ async function installStarRuntimeFromStatus(): Promise<StarActionResult> {
         version: check.currentVersion,
       };
       await restartStar();
+      reseedSkillTargetsAfterStarInstall();
       return { ok: true };
     }
 
@@ -1511,6 +1589,7 @@ async function installStarRuntimeFromStatus(): Promise<StarActionResult> {
     if (!result.ok) throw new Error(result.error);
 
     await restartStar();
+    reseedSkillTargetsAfterStarInstall();
     return { ok: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1530,6 +1609,114 @@ async function installStarRuntimeFromStatus(): Promise<StarActionResult> {
   }
 }
 
+/**
+ * Silent post-startup update check for the managed Star runtime. Runs right
+ * after the APP upgrades and on a slow timer. Any failure (offline, no feed,
+ * bad digest) leaves the running runtime untouched and stays quiet.
+ */
+async function autoCheckAndUpdateStarRuntime(
+  reason: "app-upgrade" | "scheduled",
+): Promise<void> {
+  const config = currentConfig;
+  if (!config || config.star?.enabled !== true) return;
+  if ((config.star.mode ?? "local") !== "local") return;
+  if (starInstallInProgress) return;
+
+  const runtimeRoot = starRuntimeRoot();
+  try {
+    if ((await readStarRuntimeCurrent(runtimeRoot)) === null) return;
+
+    const check = await checkStarRuntimeUpdate({
+      serverUrl: config.serverUrl,
+      allowSelfSignedCert: config.allowSelfSignedCert,
+      runtimeRoot,
+      shellVersion: app.getVersion(),
+      fetchImpl: getMainNetTransport().fetchText,
+      ...(config.star.runtimeManifestPath
+        ? { manifestPath: config.star.runtimeManifestPath }
+        : {}),
+    });
+
+    if (
+      !shouldAutoUpdateStarRuntime({
+        starEnabled: true,
+        mode: config.star.mode ?? "local",
+        ...(config.star.autoUpdate !== undefined
+          ? { autoUpdate: config.star.autoUpdate }
+          : {}),
+        currentlyInstalled: true,
+        checkStatus: check.status,
+        installInProgress: starInstallInProgress,
+      }) ||
+      check.status !== "update-available"
+    ) {
+      return;
+    }
+
+    starInstallInProgress = true;
+    starAvailableVersion = check.version;
+    reportStarProgress({
+      stage: "downloading",
+      percent: null,
+      message: `正在自动更新星舵运行时至 v${check.version}…`,
+      version: check.version,
+    });
+
+    try {
+      const result = await installStarRuntime({
+        runtimeRoot,
+        serverUrl: config.serverUrl,
+        allowSelfSignedCert: config.allowSelfSignedCert,
+        version: check.version,
+        target: check.target,
+        openStreamImpl: getMainNetTransport().openUpdateStream,
+        platform: process.platform,
+      });
+      // A failed download/extract leaves the running runtime untouched.
+      if (!result.ok) return;
+
+      starInstallProgress = {
+        stage: "ready",
+        percent: 100,
+        message: `星舵运行时已更新至 v${check.version}。`,
+        version: check.version,
+      };
+      // Restarting runs HelixHelm's built-in skill seeding before OpenClaw
+      // starts, so built-in and bundled skills are refreshed together.
+      await restartStar();
+      reseedSkillTargetsAfterStarInstall();
+      notifyStarRuntimeAutoUpdated(check.version);
+      console.log(
+        `[desktop-shell] Star runtime auto-updated (${reason}) to v${check.version}`,
+      );
+    } finally {
+      starInstallInProgress = false;
+      layoutViews();
+      void broadcastStarStatus();
+    }
+  } catch (error) {
+    console.warn("[desktop-shell] Star runtime auto-update skipped:", error);
+  }
+}
+
+function clearStarRuntimeUpdateTimer(): void {
+  if (!starRuntimeUpdateTimer) return;
+  clearInterval(starRuntimeUpdateTimer);
+  starRuntimeUpdateTimer = null;
+}
+
+/** Starts the slow background auto-update check for packaged/opted-in builds. */
+function scheduleStarRuntimeUpdateTimer(): void {
+  clearStarRuntimeUpdateTimer();
+  if (!app.isPackaged && process.env.BAYCLAW_CHECK_UPDATES_ON_START !== "1") {
+    return;
+  }
+  starRuntimeUpdateTimer = setInterval(() => {
+    void autoCheckAndUpdateStarRuntime("scheduled");
+  }, STAR_RUNTIME_UPDATE_INTERVAL_MS);
+  starRuntimeUpdateTimer.unref();
+}
+
 /** Switches the managed Star to attach to an already installed HelixHelm. */
 async function attachExistingStar(): Promise<StarActionResult> {
   const config = currentConfig;
@@ -1546,6 +1733,9 @@ async function attachExistingStar(): Promise<StarActionResult> {
       ...(config.star.remoteUrl ? { remoteUrl: config.star.remoteUrl } : {}),
       ...(config.star.runtimeManifestPath
         ? { runtimeManifestPath: config.star.runtimeManifestPath }
+        : {}),
+      ...(config.star.autoUpdate !== undefined
+        ? { autoUpdate: config.star.autoUpdate }
         : {}),
     },
   };
@@ -2403,6 +2593,7 @@ async function applyConfig(config: ShellConfig): Promise<void> {
   applyUnreadBadge();
 
   stopUpdateScheduler();
+  clearStarRuntimeUpdateTimer();
   if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
   setupWindow = null;
 
@@ -2431,6 +2622,7 @@ async function applyConfig(config: ShellConfig): Promise<void> {
     clearStartupSeedTimer();
     void runStartupAutoSeed();
   }
+  scheduleStarRuntimeUpdateTimer();
 }
 
 function registerIpcHandlers(): void {
@@ -3248,6 +3440,7 @@ function runSeed(options: {
     ...options,
     serverUrl: currentConfig?.serverUrl ?? null,
     forceReplaceCaCert: options.forceReplaceCli ?? false,
+    extraTargets: resolveStarExtraSkillTargets(currentConfig),
   });
 }
 
@@ -3263,6 +3456,9 @@ async function runStartupAutoSeed(): Promise<void> {
     const report = runSeed({ ensurePath: true });
     if (!report.available) return;
     console.log(`[desktop-shell] ${formatSeedSummary(report).message}`);
+    if (report.appVersionChanged) {
+      void autoCheckAndUpdateStarRuntime("app-upgrade");
+    }
     await promptLegacyMigration(report);
   } catch (error) {
     console.warn("[desktop-shell] Automatic CLI/skill seeding failed:", error);
@@ -3525,6 +3721,7 @@ async function start(): Promise<void> {
     currentConfig = loaded.config;
     createMainWindow(loaded.config);
     refreshTray();
+    scheduleStarRuntimeUpdateTimer();
     void ensureCollabSpaceHost();
     flushPendingProtocolPaths();
     return;
@@ -3579,6 +3776,7 @@ if (!gotSingleInstanceLock) {
       powerMonitor.removeListener("resume", onSystemResume);
     }
     clearStartupSeedTimer();
+    clearStarRuntimeUpdateTimer();
     destroyTray();
   });
 

@@ -60,6 +60,22 @@ export interface AgentSkillTarget {
   aliases?: string[];
 }
 
+/**
+ * An additional skill root seeded by the shell itself (Managed Star and an
+ * attached HelixHelm), rather than discovered from a known Agent installation.
+ */
+export interface ExtraAgentSkillTarget {
+  id: string;
+  label: string;
+  /** e.g. `<managedDataDir>/openclaw/skills` */
+  skillsRootDir: string;
+  /** Seed even when the root does not exist yet (managed Star enabled). */
+  alwaysSeed?: boolean;
+  /** Paths whose existence opts the target in when `alwaysSeed` is false. */
+  detectPaths?: string[];
+}
+
+
 export type CliSeedStatus =
   | "installed"
   | "updated"
@@ -94,6 +110,8 @@ export interface AgentSeedState {
   lastSeededCaCertSha256?: string;
   seededSkills?: Record<string, string>;
   lastLegacyPromptKey?: string;
+  /** App version observed at the end of the previous seed run. */
+  lastAppVersion?: string;
   updatedAt?: string;
 }
 
@@ -175,6 +193,10 @@ export interface SeedCounts {
 export interface SeedRunReport {
   available: boolean;
   appVersion: string;
+  /** App version recorded by the previous seed run, or null on first run. */
+  previousAppVersion: string | null;
+  /** True only when the app version differs from the previous seed run. */
+  appVersionChanged: boolean;
   cli: SeedCliResult | null;
   path: EnsureCliPathResult | null;
   skills: SeedSkillTargetResult[];
@@ -336,6 +358,7 @@ export interface DetectAgentSkillTargetsOptions extends FsLike {
   localAppDataDir?: string;
   skillName?: string;
   dedupe?: boolean;
+  extraTargets?: readonly ExtraAgentSkillTarget[];
 }
 
 /**
@@ -558,6 +581,23 @@ export function detectAgentSkillTargets(
       skillsRootDir,
       targetSkillDir: path.join(skillsRootDir, skillName),
       ...(definition.alwaysSeed ? { alwaysSeed: true } : {}),
+    });
+  }
+
+  for (const extra of options.extraTargets ?? []) {
+    const detectPaths =
+      extra.detectPaths ?? [
+        path.dirname(extra.skillsRootDir),
+        extra.skillsRootDir,
+      ];
+    const detected = extra.alwaysSeed || anyExists(detectPaths);
+    if (!detected) continue;
+    targets.push({
+      id: extra.id,
+      label: extra.label,
+      skillsRootDir: extra.skillsRootDir,
+      targetSkillDir: path.join(extra.skillsRootDir, skillName),
+      ...(extra.alwaysSeed ? { alwaysSeed: true } : {}),
     });
   }
 
@@ -1892,6 +1932,9 @@ export function loadSeedState(userDataDir: string): AgentSeedState {
       ...(typeof state.lastLegacyPromptKey === "string" && state.lastLegacyPromptKey
         ? { lastLegacyPromptKey: state.lastLegacyPromptKey }
         : {}),
+      ...(typeof state.lastAppVersion === "string" && state.lastAppVersion
+        ? { lastAppVersion: state.lastAppVersion }
+        : {}),
     };
   } catch {
     return {};
@@ -1936,6 +1979,8 @@ export interface SeedBundledCliAndSkillsOptions extends FsLike {
   appDataDir?: string;
   localAppDataDir?: string;
   execFileSync?: ExecFileSyncFn;
+  /** Shell-owned skill roots such as Managed Star and an attached HelixHelm. */
+  extraTargets?: readonly ExtraAgentSkillTarget[];
 }
 
 function emptyCounts(): SeedCounts {
@@ -1992,6 +2037,8 @@ export function seedBundledCliAndSkills(
   const unavailable = (error?: string): SeedRunReport => ({
     available: false,
     appVersion: "",
+    previousAppVersion: null,
+    appVersionChanged: false,
     cli: null,
     path: null,
     skills: [],
@@ -2007,6 +2054,12 @@ export function seedBundledCliAndSkills(
   if (!manifest) return unavailable(read.error);
 
   const state = loadSeedState(options.userDataDir);
+  const previousAppVersion =
+    typeof state.lastAppVersion === "string" && state.lastAppVersion
+      ? state.lastAppVersion
+      : null;
+  const appVersionChanged =
+    previousAppVersion !== null && previousAppVersion !== manifest.appVersion;
 
   let cli: SeedCliResult | null = null;
   if (manifest.cli) {
@@ -2120,6 +2173,7 @@ export function seedBundledCliAndSkills(
         : {}),
       ...(options.existsSync ? { existsSync: options.existsSync } : {}),
       ...(options.realpathSync ? { realpathSync: options.realpathSync } : {}),
+      ...(options.extraTargets ? { extraTargets: options.extraTargets } : {}),
     });
 
     for (const target of targets) {
@@ -2184,6 +2238,7 @@ export function seedBundledCliAndSkills(
   }
 
   state.updatedAt = new Date().toISOString();
+  state.lastAppVersion = manifest.appVersion;
   try {
     saveSeedState(options.userDataDir, state, platform);
   } catch {
@@ -2193,6 +2248,8 @@ export function seedBundledCliAndSkills(
   return {
     available: true,
     appVersion: manifest.appVersion,
+    previousAppVersion,
+    appVersionChanged,
     cli,
     path: pathResult,
     skills: skillResults,

@@ -31,8 +31,10 @@ import {
   readStarRuntimeCurrent,
   resolveStarRuntimeTargetKey,
   rollbackStarRuntime,
+  shouldAutoUpdateStarRuntime,
   validateStarRuntimeManifestFile,
   verifyEd25519Signature,
+  type StarRuntimeCheckResult,
 } from "./star-runtime-installer";
 
 const SERVER = "https://bayclaw.example.com";
@@ -649,5 +651,58 @@ describe("installStarRuntime and rollback", () => {
     });
     expect(result.ok).toBe(false);
     expect(await readdir(join(runtimeRoot, "tmp"))).toEqual([]);
+  });
+});
+
+describe("shouldAutoUpdateStarRuntime", () => {
+  function decide(overrides: {
+    starEnabled?: boolean;
+    mode?: "local" | "attached" | "remote";
+    autoUpdate?: boolean;
+    currentlyInstalled?: boolean;
+    checkStatus?: StarRuntimeCheckResult["status"];
+    installInProgress?: boolean;
+  } = {}): boolean {
+    return shouldAutoUpdateStarRuntime({
+      starEnabled: overrides.starEnabled ?? true,
+      mode: overrides.mode ?? "local",
+      ...(overrides.autoUpdate !== undefined
+        ? { autoUpdate: overrides.autoUpdate }
+        : {}),
+      currentlyInstalled: overrides.currentlyInstalled ?? true,
+      checkStatus: overrides.checkStatus ?? "update-available",
+      installInProgress: overrides.installInProgress ?? false,
+    });
+  }
+
+  it("updates by default when every condition holds", () => {
+    expect(decide()).toBe(true);
+    expect(decide({ autoUpdate: true })).toBe(true);
+    expect(decide({ autoUpdate: undefined })).toBe(true);
+  });
+
+  it("honors an explicit autoUpdate opt-out", () => {
+    expect(decide({ autoUpdate: false })).toBe(false);
+  });
+
+  it("requires an enabled managed Star installation", () => {
+    expect(decide({ starEnabled: false })).toBe(false);
+    expect(decide({ mode: "attached" })).toBe(false);
+    expect(decide({ mode: "remote" })).toBe(false);
+    expect(decide({ currentlyInstalled: false })).toBe(false);
+  });
+
+  it("only reacts to an available update, and never mid-install", () => {
+    expect(decide({ checkStatus: "update-available" })).toBe(true);
+    for (const status of [
+      "install-available",
+      "up-to-date",
+      "unsupported-platform",
+      "incompatible-shell",
+      "error",
+    ] as const) {
+      expect(decide({ checkStatus: status })).toBe(false);
+    }
+    expect(decide({ installInProgress: true })).toBe(false);
   });
 });

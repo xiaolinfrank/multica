@@ -106,6 +106,9 @@ export function coerceStarConfig(value: unknown): StarConfig | null {
     const remoteUrl = normalizeServerUrl(value.remoteUrl);
     if (remoteUrl) star.remoteUrl = remoteUrl;
   }
+  if (typeof value.autoUpdate === "boolean") {
+    star.autoUpdate = value.autoUpdate;
+  }
   return star;
 }
 
@@ -269,6 +272,12 @@ function validateStarPayload(
   }
   if (rawStar.enabled !== undefined && typeof rawStar.enabled !== "boolean") {
     return { ok: false, error: "Invalid Star configuration: enabled must be a boolean." };
+  }
+  if (rawStar.autoUpdate !== undefined && typeof rawStar.autoUpdate !== "boolean") {
+    return {
+      ok: false,
+      error: "Invalid Star configuration: autoUpdate must be a boolean.",
+    };
   }
   if (
     rawStar.instanceDir !== undefined &&

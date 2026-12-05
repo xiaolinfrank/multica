@@ -20,6 +20,11 @@ export interface StarConfig {
   remoteUrl?: string;
   /** Optional runtime manifest path under the configured server origin. */
   runtimeManifestPath?: string;
+  /**
+   * Automatically update the managed Star runtime (and re-seed its skills) when
+   * a newer release is published. Defaults to `true` when omitted.
+   */
+  autoUpdate?: boolean;
 }
 
 export interface HerdrConfig {

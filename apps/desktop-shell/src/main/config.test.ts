@@ -507,6 +507,56 @@ describe("ShellConfig v2 — star and herdr", () => {
     ).toBe(false);
   });
 
+  it("parses and persists the optional star.autoUpdate flag", async () => {
+    expect(coerceStarConfig({ enabled: true, autoUpdate: true })?.autoUpdate).toBe(true);
+    expect(coerceStarConfig({ enabled: true, autoUpdate: false })?.autoUpdate).toBe(
+      false,
+    );
+    expect(coerceStarConfig({ enabled: true })?.autoUpdate).toBeUndefined();
+    expect(
+      coerceStarConfig({ enabled: true, autoUpdate: "yes" })?.autoUpdate,
+    ).toBeUndefined();
+
+    const saved = await saveShellConfig(userConfigPath(), {
+      serverUrl: "https://bayclaw.example.com",
+      allowSelfSignedCert: false,
+      star: {
+        enabled: true,
+        mode: "local",
+        defaultLanding: "star",
+        autoUpdate: false,
+      },
+    });
+    expect(saved.star?.autoUpdate).toBe(false);
+    const raw = JSON.parse(await readFile(userConfigPath(), "utf8")) as {
+      star?: { autoUpdate?: boolean };
+    };
+    expect(raw.star?.autoUpdate).toBe(false);
+
+    const loaded = await loadShellConfig({
+      userConfigPath: userConfigPath(),
+      env: {},
+      argv: [],
+    });
+    expect(loaded.config?.star?.autoUpdate).toBe(false);
+
+    const omitted = await saveShellConfig(userConfigPath(), {
+      serverUrl: "https://bayclaw.example.com",
+      allowSelfSignedCert: false,
+      star: { enabled: true, mode: "local", defaultLanding: "star" },
+    });
+    expect(omitted.star?.autoUpdate).toBeUndefined();
+  });
+
+  it("rejects a non-boolean star.autoUpdate", () => {
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        star: { enabled: true, autoUpdate: "yes" },
+      }).ok,
+    ).toBe(false);
+  });
+
   it("persists star and herdr with schemaVersion 2", async () => {
     const saved = await saveShellConfig(userConfigPath(), {
       serverUrl: "https://bayclaw.example.com",
