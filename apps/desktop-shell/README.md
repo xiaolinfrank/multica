@@ -23,6 +23,7 @@ apps/desktop-shell/
   src/shared/url-protocol.ts   URL normalization + bayclaw-open:// parsing
   src/main/config.ts           CLI/env > user config > bundled defaults
   src/main/server-config.ts    Reads collab_space_host from /api/config
+  src/main/electron-net.ts     electron.net transport for main-process HTTP
   src/main/window-security.ts  Navigation, origin, certificate, and URL guards
   src/main/permissions.ts      Scoped session permission allowlist
   src/main/window-state.ts     Window bounds persistence across launches
@@ -354,6 +355,16 @@ Behavior:
 - **No downgrades.** The advertised version must be strictly newer than the
   running `app.getVersion()`.
 
+Every request the main process makes — `/api/config` discovery, the update feed,
+and the artifact download — runs on Electron's `net` stack (Chromium's
+`NetworkService`), not Node's raw sockets. That reaches internal servers in the
+cases where main-process sockets fail: macOS Local Network Privacy, and
+corporate proxy/PAC environments. macOS packages additionally rewrite every
+Mach-O `LC_UUID` deterministically per `appId` + binary + architecture in the
+`afterPack` hook, before code signing, so macOS 15+/26 Local Network Privacy
+sees one stable BayClaw identity instead of colliding with stock Electron
+binaries' UUIDs, and the user's permission choice survives upgrades.
+
 A packaged build checks silently 8 seconds after launch and then every 4 hours
 (including a debounced catch-up after system sleep/resume so tray-resident
 sessions pick up new releases without restarting). When an update is discovered
@@ -421,9 +432,13 @@ Rules:
 - **Navigation guard.** Same-origin navigation stays in the window; other
   `http:`/`https:` URLs go to the default browser; `file:`, `smb:`,
   `javascript:`, `data:`, and `bayclaw-open:` are blocked.
-- **Scoped certificate trust.** The self-signed opt-in applies only when the
-  failing URL's host equals the configured server host, and only for the
-  `/api/config` request. `NODE_TLS_REJECT_UNAUTHORIZED` is never modified.
+- **Scoped certificate trust.** The self-signed opt-in covers only `/api/config`
+  and update manifest/download requests whose URL host and port match the
+  configured server. Those requests run through Electron's `net` stack in
+  isolated memory-only sessions (no `persist:` partition, no disk cache); the
+  opt-in host gets its own session whose certificate verifier approves only that
+  exact hostname, so turning the opt-in off or switching servers can never reuse
+  cached trust. `NODE_TLS_REJECT_UNAUTHORIZED` is never modified.
 - **Single instance.** A second launch forwards its deep link to the running
   window instead of starting a second shell.
 

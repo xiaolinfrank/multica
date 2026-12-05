@@ -6,6 +6,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  net,
   Notification,
   powerMonitor,
   screen,
@@ -55,6 +56,10 @@ import { buildApplicationMenuTemplate } from "./menu";
 import { openNasPathSafely } from "./nas-path";
 import { installSessionPermissionHandlers } from "./permissions";
 import { fetchCollabSpaceHost } from "./server-config";
+import {
+  createElectronNetTransport,
+  type ElectronNetTransport,
+} from "./electron-net";
 import { writeSetupPageFile } from "./setup-page";
 import {
   MIN_WINDOW_HEIGHT,
@@ -157,6 +162,29 @@ function preloadPath(fileName: string): string {
   return path.join(__dirname, "..", "preload", fileName);
 }
 
+let mainNetTransport: ElectronNetTransport | null = null;
+
+/**
+ * Chromium's network stack can reach hosts that the main process's raw
+ * sockets cannot (macOS Local Network Privacy, proxy/PAC environments), so
+ * every background HTTP request goes through `electron.net` instead.
+ */
+function getMainNetTransport(): ElectronNetTransport {
+  if (!mainNetTransport) {
+    mainNetTransport = createElectronNetTransport({ net, session });
+  }
+  return mainNetTransport;
+}
+
+/** The configured server's `host[:port]`, or "" when the URL is unparsable. */
+function serverHostOf(serverUrl: string): string {
+  try {
+    return new URL(serverUrl).host;
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Every window that can reach IPC or the network uses the same locked-down
  * web preferences: no Node, an isolated context, a Chromium sandbox, and no
@@ -197,6 +225,11 @@ function ensureCollabSpaceHost(force = false): Promise<string> {
   if (!collabSpaceHostPromise) {
     collabSpaceHostPromise = fetchCollabSpaceHost(config.serverUrl, {
       allowSelfSignedCert: config.allowSelfSignedCert,
+      fetchImpl: (url) =>
+        getMainNetTransport().fetchServerConfig(url, {
+          allowSelfSignedCert: config.allowSelfSignedCert,
+          expectedHost: serverHostOf(config.serverUrl),
+        }),
     }).then((host) => {
       collabSpaceHostCache = host;
       collabSpaceHostPromise = null;
@@ -936,6 +969,7 @@ async function performOneClickUpdate(
       expectedSha256: update.target.sha256,
       ...(update.target.size !== undefined ? { expectedSize: update.target.size } : {}),
       destinationPath,
+      openStreamImpl: getMainNetTransport().openUpdateStream,
       onProgress: ({ receivedBytes, totalBytes }) => {
         const now = Date.now();
         if (now - lastProgressAt < 200) return;
@@ -1132,6 +1166,7 @@ async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
       serverUrl: config.serverUrl,
       allowSelfSignedCert: config.allowSelfSignedCert,
       currentVersion: app.getVersion(),
+      fetchImpl: getMainNetTransport().fetchText,
     });
 
     switch (result.status) {

@@ -27,6 +27,8 @@ import {
   type ExecFileImpl,
   type SpawnImpl,
   type UpdateHttpFetcher,
+  type UpdateResponseStream,
+  type UpdateStreamOpener,
 } from "./updater";
 
 const serverUrl = "https://bayclaw.example.com";
@@ -468,6 +470,23 @@ async function stopServer(server: http.Server): Promise<void> {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 }
 
+/** An in-memory `UpdateResponseStream` for injecting a fake transport. */
+function memoryStream(
+  body: Buffer,
+  headers: Record<string, string | string[]> = {},
+): UpdateResponseStream {
+  return {
+    headers,
+    start(handlers) {
+      handlers.onData(body);
+      handlers.onEnd();
+    },
+    destroy: vi.fn(),
+    pause: vi.fn(),
+    resume: vi.fn(),
+  };
+}
+
 describe("downloadAndVerifyUpdate", () => {
   const payload = Buffer.from("bayclaw-update-payload".repeat(500));
   const expectedSha256 = sha(payload.toString());
@@ -603,6 +622,85 @@ describe("downloadAndVerifyUpdate", () => {
         destinationPath: path.join(tempDir("bayclaw-download-"), "update.zip"),
       }),
     ).rejects.toThrow("not a same-origin");
+  });
+
+  it("follows a same-origin redirect and verifies through an injected opener", async () => {
+    const destinationPath = path.join(tempDir("bayclaw-download-"), "update.zip");
+    const openedUrls: string[] = [];
+    const openStreamImpl: UpdateStreamOpener = async (targetUrl) => {
+      openedUrls.push(targetUrl);
+      if (targetUrl.endsWith("/redirect")) return { redirect: "/artifact.zip" };
+      return {
+        stream: memoryStream(payload, {
+          "content-length": String(payload.length),
+        }),
+      };
+    };
+
+    const result = await downloadAndVerifyUpdate({
+      url: "/redirect",
+      serverUrl,
+      allowSelfSignedCert: false,
+      expectedSha256,
+      expectedSize: payload.length,
+      destinationPath,
+      openStreamImpl,
+    });
+
+    expect(result.sha256).toBe(expectedSha256);
+    expect(result.bytes).toBe(payload.length);
+    expect(fs.readFileSync(destinationPath)).toEqual(payload);
+    expect(openedUrls).toEqual([
+      "https://bayclaw.example.com/redirect",
+      "https://bayclaw.example.com/artifact.zip",
+    ]);
+  });
+
+  it("refuses a cross-origin redirect from an injected opener", async () => {
+    const destinationPath = path.join(tempDir("bayclaw-download-"), "update.zip");
+    const openStreamImpl: UpdateStreamOpener = async () => ({
+      redirect: "https://evil.example.com/artifact.zip",
+    });
+
+    await expect(
+      downloadAndVerifyUpdate({
+        url: "/artifact.zip",
+        serverUrl,
+        allowSelfSignedCert: false,
+        expectedSha256,
+        destinationPath,
+        openStreamImpl,
+      }),
+    ).rejects.toThrow("another origin");
+    expect(fs.existsSync(destinationPath)).toBe(false);
+  });
+
+  it("deletes the partial file when the injected stream fails", async () => {
+    const destinationPath = path.join(tempDir("bayclaw-download-"), "update.zip");
+    const openStreamImpl: UpdateStreamOpener = async () => ({
+      stream: {
+        headers: { "content-length": String(payload.length) },
+        start(handlers) {
+          handlers.onData(payload.subarray(0, 16));
+          handlers.onError(
+            new Error("Download connection closed before transfer completed"),
+          );
+        },
+        destroy: vi.fn(),
+      },
+    });
+
+    await expect(
+      downloadAndVerifyUpdate({
+        url: "/artifact.zip",
+        serverUrl,
+        allowSelfSignedCert: false,
+        expectedSha256,
+        destinationPath,
+        openStreamImpl,
+      }),
+    ).rejects.toThrow("closed before transfer completed");
+    expect(fs.existsSync(destinationPath)).toBe(false);
   });
 });
 

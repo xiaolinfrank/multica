@@ -635,6 +635,8 @@ export interface DownloadAndVerifyUpdateOptions {
   destinationPath: string;
   timeoutMs?: number;
   onProgress?: (info: DownloadProgressInfo) => void;
+  /** Streaming transport override; defaults to the Node http/https opener. */
+  openStreamImpl?: UpdateStreamOpener;
 }
 
 export interface VerifiedUpdateFile {
@@ -643,19 +645,111 @@ export interface VerifiedUpdateFile {
   sha256: string;
 }
 
-interface OpenOnceOptions {
+export interface UpdateResponseStreamHandlers {
+  onData: (chunk: Buffer) => void;
+  onEnd: () => void;
+  onError: (error: Error) => void;
+}
+
+export interface UpdateResponseStream {
+  headers: Record<string, string | string[] | undefined>;
+  start: (handlers: UpdateResponseStreamHandlers) => void;
+  destroy: () => void;
+  pause?: () => void;
+  resume?: () => void;
+}
+
+export interface UpdateStreamRequestOptions {
   timeoutMs: number;
   allowSelfSignedCert: boolean;
   expectedHost: string;
 }
 
-type OpenOnceResult = { redirect: string } | { response: http.IncomingMessage };
+export type UpdateStreamOpenResult =
+  | { redirect: string }
+  | { stream: UpdateResponseStream };
+
+export type UpdateStreamOpener = (
+  targetUrl: string,
+  options: UpdateStreamRequestOptions,
+) => Promise<UpdateStreamOpenResult>;
+
+/**
+ * Adapts a paused Node response to `UpdateResponseStream`. The response is
+ * paused before any listener is attached, so chunks that arrive while the
+ * caller prepares its destination file are held by the socket instead of
+ * dropped by a "data" handler that does not exist yet.
+ */
+function wrapNodeResponseStream(
+  response: http.IncomingMessage,
+): UpdateResponseStream {
+  response.pause();
+  let ended = false;
+  let started = false;
+  let destroyed = false;
+  let earlyError: Error | null = null;
+  let earlyClosedIncomplete = false;
+  let handlers: UpdateResponseStreamHandlers | null = null;
+
+  response.on("error", (error: Error) => {
+    if (destroyed) return;
+    if (handlers) handlers.onError(error);
+    else earlyError = error;
+  });
+  response.on("close", () => {
+    if (destroyed || ended || response.complete) return;
+    if (handlers) {
+      handlers.onError(
+        new Error("Download connection closed before transfer completed"),
+      );
+    } else {
+      earlyClosedIncomplete = true;
+    }
+  });
+
+  return {
+    headers: response.headers,
+    start(nextHandlers) {
+      if (started || destroyed) return;
+      started = true;
+      handlers = nextHandlers;
+      if (earlyError) {
+        handlers.onError(earlyError);
+        return;
+      }
+      if (earlyClosedIncomplete) {
+        handlers.onError(
+          new Error("Download connection closed before transfer completed"),
+        );
+        return;
+      }
+      response.on("data", (chunk: Buffer) => {
+        if (!destroyed) handlers?.onData(chunk);
+      });
+      response.on("end", () => {
+        ended = true;
+        if (!destroyed) handlers?.onEnd();
+      });
+      response.resume();
+    },
+    destroy() {
+      destroyed = true;
+      response.destroy();
+    },
+    pause() {
+      response.pause();
+    },
+    resume() {
+      response.resume();
+    },
+  };
+}
 
 function openUpdateStream(
   targetUrl: string,
-  options: OpenOnceOptions,
-): Promise<OpenOnceResult> {
-  return new Promise<OpenOnceResult>((resolve, reject) => {
+  options: UpdateStreamRequestOptions,
+): Promise<UpdateStreamOpenResult> {
+  return new Promise<UpdateStreamOpenResult>((resolve, reject) => {
     const parsed = new URL(targetUrl);
     const insecure = shouldScopeInsecureTls(
       targetUrl,
@@ -679,7 +773,7 @@ function openUpdateStream(
         reject(new Error(`HTTP ${status}`));
         return;
       }
-      resolve({ response });
+      resolve({ stream: wrapNodeResponseStream(response) });
     };
 
     const request =
@@ -711,29 +805,30 @@ export async function downloadAndVerifyUpdate(
     typeof options.timeoutMs === "number" && options.timeoutMs > 0
       ? options.timeoutMs
       : DEFAULT_DOWNLOAD_TIMEOUT_MS;
-  const requestOptions: OpenOnceOptions = {
+  const requestOptions: UpdateStreamRequestOptions = {
     timeoutMs,
     allowSelfSignedCert: options.allowSelfSignedCert,
     expectedHost: hostOf(options.serverUrl),
   };
+  const openStream = options.openStreamImpl ?? openUpdateStream;
 
-  let response: http.IncomingMessage | null = null;
+  let openedStream: UpdateResponseStream | null = null;
   try {
     let targetUrl = initialUrl;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-      const outcome = await openUpdateStream(targetUrl, requestOptions);
+      const outcome = await openStream(targetUrl, requestOptions);
       if ("redirect" in outcome) {
         const next = resolveSameOriginUpdateUrl(outcome.redirect, options.serverUrl);
         if (!next) throw new Error("Update download redirected to another origin");
         targetUrl = next;
         continue;
       }
-      response = outcome.response;
+      openedStream = outcome.stream;
       break;
     }
-    if (!response) throw new Error("Too many redirects while downloading the update");
+    if (!openedStream) throw new Error("Too many redirects while downloading the update");
 
-    const stream = response;
+    const stream: UpdateResponseStream = openedStream;
     const headerLength = Number(stream.headers["content-length"]);
     const totalBytes =
       options.expectedSize ??
@@ -753,30 +848,27 @@ export async function downloadAndVerifyUpdate(
         else resolve();
       };
 
-      stream.on("data", (chunk: Buffer) => {
-        if (settled) return;
-        receivedBytes += chunk.length;
-        if (receivedBytes > MAX_UPDATE_BYTES) {
-          settle(new Error("Update exceeds the maximum size"));
-          return;
-        }
-        hash.update(chunk);
-        options.onProgress?.({
-          receivedBytes,
-          totalBytes,
-        });
-        if (!fileStream.write(chunk)) {
-          stream.pause();
-          fileStream.once("drain", () => stream.resume());
-        }
+      stream.start({
+        onData: (chunk) => {
+          if (settled) return;
+          receivedBytes += chunk.length;
+          if (receivedBytes > MAX_UPDATE_BYTES) {
+            settle(new Error("Update exceeds the maximum size"));
+            return;
+          }
+          hash.update(chunk);
+          options.onProgress?.({
+            receivedBytes,
+            totalBytes,
+          });
+          if (!fileStream.write(chunk) && stream.pause && stream.resume) {
+            stream.pause();
+            fileStream.once("drain", () => stream.resume?.());
+          }
+        },
+        onEnd: () => fileStream.end(),
+        onError: (error) => settle(error),
       });
-      stream.on("end", () => fileStream.end());
-      stream.on("close", () => {
-        if (!stream.complete) {
-          settle(new Error("Download connection closed before transfer completed"));
-        }
-      });
-      stream.on("error", (error) => settle(error));
       fileStream.on("error", (error) => settle(error));
       fileStream.on("finish", () => settle());
     });
