@@ -2357,6 +2357,12 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Post("/current/renew", h.RenewCurrentPersonalAccessToken)
 			r.Delete("/{id}", h.RevokePersonalAccessToken)
 		})
+		// Unified desktop session link: exchanges an interactive browser
+		// session for a device-scoped, revocable PAT. Human-only for the same
+		// reason as PAT minting (MUL-8154) — a machine credential must not be
+		// able to widen its own scope into a long-lived desktop session.
+		r.With(handler.RequireHumanActor).Post("/api/desktop/session-link", h.LinkDesktopSession)
+		r.With(handler.RequireHumanActor).Post("/api/desktop/session-unlink", h.UnlinkDesktopSession)
 		r.With(handler.RequireHumanActor).Post("/api/local-dashboard", h.OpenLocalDashboard)
 
 		// Cloud Billing proxy. multica-cloud serves billing on its
