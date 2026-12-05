@@ -93,6 +93,13 @@ export function renderStarStatusPageHtml(): string {
         background: currentColor;
       }
       .version { color: var(--muted); font-size: 12px; }
+      .unified {
+        margin: -8px 0 18px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .unified[data-tone="ok"] { color: var(--ok); }
+      .unified[data-tone="warn"] { color: var(--accent-strong); }
       .detail { margin: 0 0 18px; color: var(--muted); white-space: pre-wrap; }
       .banner {
         margin: 0 0 18px;
@@ -171,6 +178,8 @@ export function renderStarStatusPageHtml(): string {
         <span id="version" class="version"></span>
       </div>
 
+      <p id="unified-auth" class="unified" role="status" hidden></p>
+
       <p id="detail" class="detail" role="status"></p>
       <div id="progress" class="progress" hidden><span id="progress-bar"></span></div>
       <p id="progress-label" class="progress-label" hidden></p>
@@ -188,6 +197,9 @@ export function renderStarStatusPageHtml(): string {
           回滚上一版本
         </button>
         <button id="open-bayclaw" class="secondary" type="button">前往团队空间</button>
+        <button id="open-team-login" class="secondary" type="button" hidden>
+          登录团队账号
+        </button>
         <button id="open-settings" class="secondary" type="button">打开设置</button>
       </div>
 
@@ -205,11 +217,13 @@ export function renderStarStatusPageHtml(): string {
         var progressBar = document.getElementById("progress-bar");
         var progressLabel = document.getElementById("progress-label");
         var detected = document.getElementById("detected");
+        var unifiedAuth = document.getElementById("unified-auth");
         var installButton = document.getElementById("install");
         var attachButton = document.getElementById("attach");
         var retryButton = document.getElementById("retry");
         var rollbackButton = document.getElementById("rollback");
         var bayclawButton = document.getElementById("open-bayclaw");
+        var teamLoginButton = document.getElementById("open-team-login");
         var settingsButton = document.getElementById("open-settings");
 
         var STATE_LABELS = {
@@ -245,11 +259,41 @@ export function renderStarStatusPageHtml(): string {
           return "idle";
         }
 
+        function renderUnifiedAuth(info) {
+          if (!unifiedAuth) return;
+          if (!info || typeof info !== "object") {
+            unifiedAuth.hidden = true;
+            if (teamLoginButton) teamLoginButton.hidden = true;
+            return;
+          }
+          var signedIn = info.status === "signed_in";
+          var user = info.user && typeof info.user === "object" ? info.user : null;
+          var name = user && typeof user.name === "string" ? user.name : "";
+          var email = user && typeof user.email === "string" ? user.email : "";
+          var label = name || email;
+          var handshake = info.starHandshake === "ok"
+            ? " · 星舵已同步"
+            : info.starHandshake === "fallback"
+              ? " · 星舵需登录"
+              : "";
+          unifiedAuth.hidden = false;
+          unifiedAuth.setAttribute("data-tone", signedIn ? "ok" : "warn");
+          setText(
+            unifiedAuth,
+            signedIn
+              ? "统一登录 · " + (label || "已登录") + handshake
+              : "统一登录 · 未登录团队账号"
+          );
+          if (teamLoginButton) teamLoginButton.hidden = signedIn;
+        }
+
         function render(snapshot) {
           if (!snapshot || typeof snapshot !== "object") return;
           var status = snapshot.status || {};
           var installInfo = snapshot.install || {};
           var state = typeof status.state === "string" ? status.state : "stopped";
+
+          renderUnifiedAuth(snapshot.unifiedAuth);
 
           setText(stateLabel, STATE_LABELS[state] || state);
           pill.setAttribute("data-tone", toneFor(state, installInfo));
@@ -352,6 +396,7 @@ export function renderStarStatusPageHtml(): string {
         bind(retryButton, "retryStart");
         bind(rollbackButton, "rollbackRuntime");
         bind(bayclawButton, "openBayClaw");
+        bind(teamLoginButton, "openTeamLogin");
         bind(settingsButton, "openSettings");
 
         if (!api) {

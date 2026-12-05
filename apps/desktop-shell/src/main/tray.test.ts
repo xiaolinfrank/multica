@@ -153,6 +153,30 @@ describe("buildTrayMenuTemplate", () => {
     expect(actions.quit).toHaveBeenCalledTimes(1);
   });
 
+  it("inserts the unified login sync entry when wired", () => {
+    const actions = { ...createActions(), syncUnifiedLogin: vi.fn() };
+    const template = buildTrayMenuTemplate({
+      appName: "BayClaw",
+      unreadCount: 0,
+      configured: true,
+      actions,
+    });
+    expect(
+      template.map((item) => (item.type === "separator" ? "---" : item.label)),
+    ).toEqual([
+      "Open BayClaw",
+      "Open Inbox",
+      "Sync Unified Login…",
+      "---",
+      "Check for Updates…",
+      "Server Settings…",
+      "---",
+      "Quit BayClaw",
+    ]);
+    invoke(labelled(template, "Sync Unified Login…"));
+    expect(actions.syncUnifiedLogin).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the default menu when Star is disabled", () => {
     const template = buildTrayMenuTemplate({
       appName: "BayClaw",

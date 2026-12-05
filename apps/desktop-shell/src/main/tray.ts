@@ -53,6 +53,7 @@ export interface TrayMenuActions {
   openMonitor?: () => void;
   restartStar?: () => void;
   linkStarWorkspace?: () => void;
+  syncUnifiedLogin?: () => void;
 }
 
 export interface BuildTrayMenuOptions {
@@ -89,6 +90,13 @@ export function buildTrayMenuTemplate(
       click: () => actions.openInbox(),
     },
   ];
+
+  if (actions.syncUnifiedLogin) {
+    template.push({
+      label: "Sync Unified Login…",
+      click: () => actions.syncUnifiedLogin?.(),
+    });
+  }
 
   if (starEnabled) {
     if (actions.openStar) {

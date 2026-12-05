@@ -52,6 +52,7 @@ export interface ElectronNetIncomingMessage {
 /** Narrow view of Electron's `ClientRequest` used by the transport. */
 export interface ElectronNetClientRequest {
   on(event: string, listener: (...args: any[]) => void): unknown;
+  write?(chunk: string | Buffer): unknown;
   end(): void;
   abort(): void;
 }
@@ -59,13 +60,14 @@ export interface ElectronNetClientRequest {
 export interface ElectronNetRequestOptions<
   TSession extends ElectronNetSession = ElectronNetSession,
 > {
-  method: "GET";
+  method: "GET" | "POST" | "DELETE";
   url: string;
   session: TSession;
-  redirect: "manual";
+  redirect: "manual" | "error";
   credentials: "omit";
   cache: "no-store";
   bypassCustomProtocolHandlers: boolean;
+  headers?: Record<string, string>;
 }
 
 /** The injected subset of Electron's `net` and `session` modules. */
@@ -92,6 +94,27 @@ export interface FetchServerConfigOptions {
   maxBytes?: number;
 }
 
+/** Methods the authenticated JSON transport may use. */
+export type RequestJsonMethod = "GET" | "POST" | "DELETE";
+
+export interface RequestJsonOptions {
+  method: RequestJsonMethod;
+  headers?: Record<string, string>;
+  body?: string;
+  allowSelfSignedCert: boolean;
+  expectedHost: string;
+  timeoutMs?: number;
+  maxBytes?: number;
+  /** Auth-bearing requests never follow a redirect to another origin. */
+  redirect?: "error";
+  credentials?: "omit";
+}
+
+export interface RequestJsonResponse {
+  status: number;
+  body: string;
+}
+
 export interface ElectronNetTransport {
   fetchText: (
     targetUrl: string,
@@ -101,11 +124,17 @@ export interface ElectronNetTransport {
     targetUrl: string,
     options: FetchServerConfigOptions,
   ) => Promise<ServerConfigResponse>;
+  requestJson: (
+    targetUrl: string,
+    options: RequestJsonOptions,
+  ) => Promise<RequestJsonResponse>;
   openUpdateStream: UpdateStreamOpener;
 }
 
 const DEFAULT_SERVER_CONFIG_TIMEOUT_MS = 3000;
 const DEFAULT_SERVER_CONFIG_MAX_BYTES = 64 * 1024;
+const DEFAULT_REQUEST_JSON_TIMEOUT_MS = 10_000;
+const DEFAULT_REQUEST_JSON_MAX_BYTES = 512 * 1024;
 
 function isRedirectStatus(status: number): boolean {
   return (
@@ -190,16 +219,23 @@ export function createElectronNetTransport<
 
   function createRequest(
     targetUrl: string,
-    options: { allowSelfSignedCert: boolean; expectedHost: string },
+    options: {
+      allowSelfSignedCert: boolean;
+      expectedHost: string;
+      method?: ElectronNetRequestOptions["method"];
+      headers?: Record<string, string>;
+      redirect?: ElectronNetRequestOptions["redirect"];
+    },
   ): ElectronNetClientRequest {
     const requestOptions: ElectronNetRequestOptions<TSession> = {
-      method: "GET",
+      method: options.method ?? "GET",
       url: targetUrl,
       session: selectSession(targetUrl, options),
-      redirect: "manual",
+      redirect: options.redirect ?? "manual",
       credentials: "omit",
       cache: "no-store",
       bypassCustomProtocolHandlers: true,
+      ...(options.headers ? { headers: options.headers } : {}),
     };
     return electronApi.net.request(requestOptions);
   }
@@ -323,6 +359,107 @@ export function createElectronNetTransport<
       expectedHost: options.expectedHost,
     });
     return { status: response.status, body: response.body };
+  }
+
+  /**
+   * One request with an explicit method, headers, and JSON body. Redirects are
+   * refused rather than followed because these requests carry the browser
+   * session cookie and CSRF token; a 3xx is reported as an error.
+   */
+  function requestJson(
+    targetUrl: string,
+    options: RequestJsonOptions,
+  ): Promise<RequestJsonResponse> {
+    return new Promise<RequestJsonResponse>((resolve, reject) => {
+      const request = createRequest(targetUrl, {
+        allowSelfSignedCert: options.allowSelfSignedCert,
+        expectedHost: options.expectedHost,
+        method: options.method,
+        ...(options.headers ? { headers: options.headers } : {}),
+        redirect: "error",
+      });
+      const maxBytes = options.maxBytes ?? DEFAULT_REQUEST_JSON_MAX_BYTES;
+      const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_JSON_TIMEOUT_MS;
+      let settled = false;
+      let responseEnded = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearTimer = (): void => {
+        if (timer === null) return;
+        clearTimeout(timer);
+        timer = null;
+      };
+      const succeed = (response: RequestJsonResponse): void => {
+        if (settled) return;
+        settled = true;
+        clearTimer();
+        resolve(response);
+      };
+      const fail = (error: Error): void => {
+        if (settled) return;
+        settled = true;
+        clearTimer();
+        reject(error);
+        try {
+          request.abort();
+        } catch {
+          // Already aborted.
+        }
+      };
+
+      timer = setTimeout(() => {
+        fail(new Error("Request timed out"));
+      }, timeoutMs);
+
+      request.on("redirect", () => {
+        fail(new Error("Unexpected redirect"));
+      });
+
+      request.on("response", (response: ElectronNetIncomingMessage) => {
+        if (settled) return;
+        const status = response.statusCode ?? 0;
+        if (isRedirectStatus(status)) {
+          fail(new Error("Unexpected redirect"));
+          return;
+        }
+
+        const chunks: Buffer[] = [];
+        let size = 0;
+
+        response.on("data", (chunk: Buffer) => {
+          if (settled) return;
+          size += chunk.length;
+          if (size > maxBytes) {
+            fail(new Error("Response exceeds the maximum size"));
+            return;
+          }
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+        response.on("end", () => {
+          responseEnded = true;
+          succeed({ status, body: Buffer.concat(chunks).toString("utf8") });
+        });
+        response.on("error", (error: Error) => fail(error));
+        response.on("aborted", () => {
+          if (!responseEnded) {
+            fail(new Error("Connection closed before response completed"));
+          }
+        });
+        response.on("close", () => {
+          if (!responseEnded) {
+            fail(new Error("Connection closed before response completed"));
+          }
+        });
+      });
+
+      request.on("error", (error: Error) => fail(error));
+      request.on("abort", () =>
+        fail(new Error("Connection closed before response completed")),
+      );
+
+      if (options.body !== undefined) request.write?.(options.body);
+      request.end();
+    });
   }
 
   function openUpdateStream(
@@ -528,5 +665,5 @@ export function createElectronNetTransport<
     });
   }
 
-  return { fetchText, fetchServerConfig, openUpdateStream };
+  return { fetchText, fetchServerConfig, requestJson, openUpdateStream };
 }

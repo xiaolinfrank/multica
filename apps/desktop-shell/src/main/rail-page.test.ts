@@ -29,16 +29,29 @@ describe("renderRailPageHtml", () => {
     expect(html).toContain('aria-label="设置 Settings"');
   });
 
+  it("places the unified account entry above settings", () => {
+    expect(html).toContain('id="account-button"');
+    expect(html).toContain('aria-label="账户 Account"');
+    expect(html.indexOf('id="account-button"')).toBeLessThan(
+      html.indexOf('id="settings-button"'),
+    );
+    expect(html).toContain('id="account-initials"');
+    expect(html).toContain('id="account-dot"');
+  });
+
   it("only uses the shellChromeAPI bridge", () => {
     expect(html).toContain("window.shellChromeAPI");
     expect(html).toContain("selectView");
     expect(html).toContain("openSettings");
+    expect(html).toContain("openAccount");
     expect(html).toContain("onStateChanged");
     expect(html).toContain("getState");
     expect(html).toContain("starUnread");
     expect(html).toContain("bayclawUnread");
     expect(html).toContain("activeAgentCount");
     expect(html).toContain("blockedAgentCount");
+    expect(html).toContain("unifiedAuthStatus");
+    expect(html).toContain("unifiedUserName");
   });
 
   it("loads no remote assets and never assigns markup from state", () => {

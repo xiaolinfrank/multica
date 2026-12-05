@@ -3,6 +3,7 @@ import type {
   DetectedHelixHelm,
   ShellConfig,
   StarRuntimeInstallProgress,
+  UnifiedAuthSnapshot,
 } from "../shared/types";
 
 export interface SetupSaveResult {
@@ -31,6 +32,7 @@ export interface StarRuntimeActionResult {
 }
 
 const STAR_PROGRESS_CHANNEL = "shell:star-install-progress";
+const UNIFIED_AUTH_CHANGED_CHANNEL = "shell:unified-auth-changed";
 
 /**
  * Attached ONLY to the local settings BrowserWindow. The remote web window
@@ -49,6 +51,27 @@ const shellSetupAPI = {
     ipcRenderer.invoke("shell:setup-install-star"),
   rollbackStarRuntime: (): Promise<StarRuntimeActionResult> =>
     ipcRenderer.invoke("shell:setup-rollback-star"),
+  getUnifiedAuthStatus: (): Promise<UnifiedAuthSnapshot> =>
+    ipcRenderer.invoke("setup:get-unified-auth"),
+  syncUnifiedAuth: (): Promise<UnifiedAuthSnapshot> =>
+    ipcRenderer.invoke("setup:sync-unified-auth"),
+  unlinkUnifiedAuth: (): Promise<UnifiedAuthSnapshot> =>
+    ipcRenderer.invoke("setup:unlink-unified-auth"),
+  openTeamLogin: (): Promise<void> =>
+    ipcRenderer.invoke("setup:open-team-login"),
+  onUnifiedAuthChanged: (
+    callback: (snapshot: UnifiedAuthSnapshot) => void,
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: unknown): void => {
+      if (snapshot && typeof snapshot === "object") {
+        callback(snapshot as UnifiedAuthSnapshot);
+      }
+    };
+    ipcRenderer.on(UNIFIED_AUTH_CHANGED_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(UNIFIED_AUTH_CHANGED_CHANNEL, handler);
+    };
+  },
   onStarInstallProgress: (
     callback: (progress: StarRuntimeInstallProgress) => void,
   ): (() => void) => {

@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type {
   StarRuntimeInstallProgress,
   StarStatusSnapshot,
+  UnifiedAuthSnapshot,
 } from "../shared/types";
 
 const CHANGED_CHANNEL = "star-status:changed";
@@ -41,6 +42,12 @@ const starStatusAPI = {
     ipcRenderer.invoke("star-status:rollback"),
   openBayClaw: (): Promise<void> => ipcRenderer.invoke("star-status:open-bayclaw"),
   openSettings: (): Promise<void> => ipcRenderer.invoke("star-status:open-settings"),
+  getUnifiedAuthStatus: (): Promise<UnifiedAuthSnapshot> =>
+    ipcRenderer.invoke("star-status:get-unified-auth"),
+  syncUnifiedAuth: (): Promise<UnifiedAuthSnapshot> =>
+    ipcRenderer.invoke("star-status:sync-unified-auth"),
+  openTeamLogin: (): Promise<void> =>
+    ipcRenderer.invoke("star-status:open-team-login"),
   onChanged: (callback: (snapshot: StarStatusSnapshot) => void): (() => void) => {
     const handler = (_event: Electron.IpcRendererEvent, snapshot: unknown): void => {
       if (isSnapshot(snapshot)) callback(snapshot);

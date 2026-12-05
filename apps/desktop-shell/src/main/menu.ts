@@ -5,6 +5,7 @@ export interface ApplicationMenuActions {
   openServerSettings: () => void;
   checkForUpdates: () => void;
   syncCliAndSkills: () => void;
+  syncUnifiedLogin?: () => void;
   goBack: () => void;
   goForward: () => void;
   copyCurrentUrl: () => void;
@@ -113,6 +114,15 @@ function appMenu(
     label: "Sync CLI & Agent Skills…",
     click: () => actions.syncCliAndSkills(),
   };
+  const unifiedLoginItems: MenuItemConstructorOptions[] =
+    actions.syncUnifiedLogin
+      ? [
+          {
+            label: "Sync Unified Login…",
+            click: () => actions.syncUnifiedLogin?.(),
+          },
+        ]
+      : [];
 
   if (!isMac) {
     return {
@@ -121,6 +131,7 @@ function appMenu(
         serverSettings,
         checkForUpdates,
         syncCliAndSkills,
+        ...unifiedLoginItems,
         { type: "separator" },
         { role: "close" },
         { role: "quit" },
@@ -136,6 +147,7 @@ function appMenu(
       { role: "about" },
       checkForUpdates,
       syncCliAndSkills,
+      ...unifiedLoginItems,
       { type: "separator" },
       serverSettings,
       { type: "separator" },

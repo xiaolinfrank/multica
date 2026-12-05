@@ -1554,7 +1554,7 @@ describe("seedCaCert", () => {
 
 describe("seedCliConfig", () => {
   const CA_PATH = "/Users/tester/.multica/certs/bayclaw-ca.pem";
-  const SHELL_URL = "https://10.35.178.181:13000";
+  const SHELL_URL = "https://nas.example.internal:13000";
 
   function readConfig(home: string): Record<string, unknown> {
     return JSON.parse(
@@ -1630,12 +1630,12 @@ describe("seedCliConfig", () => {
   it("matches the same host and port across schemes", () => {
     const home = makeTempDir();
     writeConfig(home, {
-      server_url: "http://10.35.178.181:13000",
+      server_url: "http://nas.example.internal:13000",
       token: "secret-token",
     });
 
     const result = seedCliConfig({
-      serverUrl: "https://10.35.178.181:13000",
+      serverUrl: "https://nas.example.internal:13000",
       caCertPath: CA_PATH,
       platform: "darwin",
       homeDir: home,
@@ -1644,14 +1644,14 @@ describe("seedCliConfig", () => {
     expect(result?.status).toBe("updated");
     expect(result?.updatedFields).toEqual(["ca_cert_file"]);
     expect(readConfig(home)).toEqual({
-      server_url: "http://10.35.178.181:13000",
+      server_url: "http://nas.example.internal:13000",
       token: "secret-token",
       ca_cert_file: CA_PATH,
     });
   });
 
   it.each([
-    "http://10.35.178.181:18080",
+    "http://nas.example.internal:18080",
     "http://localhost:18080",
     "https://api.multica.ai",
   ])("leaves a profile pointing at another server untouched (%s)", (serverUrl) => {
@@ -1788,7 +1788,7 @@ describe("CA certificate and CLI config end-to-end seeding", () => {
     const report = seedBundledCliAndSkills({
       resourcesDir,
       userDataDir,
-      serverUrl: "https://10.35.178.181:13000",
+      serverUrl: "https://nas.example.internal:13000",
       platform: "darwin",
       homeDir: home,
       env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" },
@@ -1812,8 +1812,8 @@ describe("CA certificate and CLI config end-to-end seeding", () => {
     expect(
       JSON.parse(fs.readFileSync(resolveCliConfigPath({ homeDir: home }), "utf8")),
     ).toEqual({
-      server_url: "https://10.35.178.181:13000",
-      app_url: "https://10.35.178.181:13000",
+      server_url: "https://nas.example.internal:13000",
+      app_url: "https://nas.example.internal:13000",
       ca_cert_file: installedPath,
     });
 

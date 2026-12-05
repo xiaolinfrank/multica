@@ -35,6 +35,8 @@ const shellChromeAPI = {
   selectView: (view: DesktopViewId): Promise<void> =>
     ipcRenderer.invoke("chrome:select-view", view),
   openSettings: (): Promise<void> => ipcRenderer.invoke("chrome:open-settings"),
+  /** Opens team login when signed out, otherwise the unified-account settings. */
+  openAccount: (): Promise<void> => ipcRenderer.invoke("chrome:open-account"),
 };
 
 contextBridge.exposeInMainWorld("shellChromeAPI", shellChromeAPI);

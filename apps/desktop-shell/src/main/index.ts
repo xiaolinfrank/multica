@@ -31,8 +31,10 @@ import type {
   ShellInfo,
   ShellViewBadgeSummary,
   StarInstallSnapshot,
+  StarOwnerIdentity,
   StarRuntimeStatus,
   StarStatusSnapshot,
+  UnifiedAuthSnapshot,
 } from "../shared/types";
 import {
   PROTOCOL_SCHEME,
@@ -67,6 +69,7 @@ import {
   detectExistingHelixHelm,
   isTrustedStarOrigin,
   requestHostHandshake,
+  resolveManagedStarDataDir,
   resolveManagedStarDir,
 } from "./star-supervisor";
 import {
@@ -78,9 +81,11 @@ import {
 } from "./star-runtime-installer";
 import {
   inspectStarCliLink,
+  resolveStarCliBinary,
   resolveStarProfileName,
   startStarCliConsentLogin,
 } from "./star-cli-link";
+import { UnifiedAuthManager } from "./unified-auth";
 import { writeStarStatusPageFile } from "./star-status-page";
 import {
   discoverLocalAgents,
@@ -180,6 +185,14 @@ let starStatus: StarRuntimeStatus = {
 let starInstallProgress: StarRuntimeInstallProgress | null = null;
 let starInstallInProgress = false;
 let starAvailableVersion: string | null = null;
+let unifiedAuth: UnifiedAuthManager | null = null;
+let unifiedAuthRenewTimer: ReturnType<typeof setInterval> | null = null;
+const UNIFIED_AUTH_COOKIE_NAMES = new Set([
+  "multica_auth",
+  "multica_csrf",
+  "multica_csrf_session",
+]);
+const UNIFIED_AUTH_RENEW_INTERVAL_MS = 6 * 60 * 60 * 1000;
 let startupViewResolved = false;
 let lastDesktopView: DesktopViewId | null = null;
 let herdrBlockedAddresses = new Set<string>();
@@ -382,6 +395,17 @@ function isTrustedStarStatusSender(
   return senderMatchesView(event.sender, starStatusView);
 }
 
+/** True only for the local Settings window. */
+function isTrustedSetupSender(
+  event: Electron.IpcMainInvokeEvent,
+): boolean {
+  return (
+    !!setupWindow &&
+    !setupWindow.isDestroyed() &&
+    event.sender === setupWindow.webContents
+  );
+}
+
 /** Managed runtime root: an explicit config override, else the platform default. */
 function starRuntimeRoot(): string {
   const override = currentConfig?.star?.instanceDir?.trim();
@@ -399,6 +423,170 @@ function starProfileName(): string {
 function starEnabled(): boolean {
   return currentConfig?.star?.enabled === true;
 }
+
+/** Writes `Set-Cookie` strings from the Star handshake into `persist:star`. */
+async function applyStarHandshakeCookies(
+  setCookies: readonly string[],
+  origin: string,
+): Promise<void> {
+  const contents = starView?.webContents;
+  if (!contents || contents.isDestroyed()) return;
+  for (const rawCookie of setCookies) {
+    const [pair, ...attrs] = rawCookie.split(";").map((part) => part.trim());
+    const eq = pair?.indexOf("=") ?? -1;
+    if (!pair || eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    const httpOnly = attrs.some((attr) => attr.toLowerCase() === "httponly");
+    await contents.session.cookies
+      .set({ url: origin, name, value, path: "/", httpOnly })
+      .catch(() => undefined);
+  }
+}
+
+/**
+ * Pushes the signed-in identity into the managed Star workbench. `setCookies`
+ * from the handshake are applied here because only the main process may touch
+ * the `persist:star` session.
+ */
+async function applyStarOwnerIdentity(
+  identity: StarOwnerIdentity,
+): Promise<{ ok: boolean; setCookies: string[] }> {
+  const supervisor = starSupervisor;
+  if (!supervisor) return { ok: false, setCookies: [] };
+  const result = await supervisor.syncOwnerIdentity(identity);
+  if (!result.ok) return { ok: false, setCookies: [] };
+  const status = supervisor.getStatus();
+  if (status.workbenchPort !== null && result.setCookies.length > 0) {
+    await applyStarHandshakeCookies(
+      result.setCookies,
+      `http://127.0.0.1:${status.workbenchPort}`,
+    );
+  }
+  return { ok: true, setCookies: result.setCookies };
+}
+
+function readBayClawSessionCookies(): Promise<
+  Array<{ name: string; value: string }>
+> {
+  const contents = bayclawView?.webContents;
+  const config = currentConfig;
+  if (!contents || contents.isDestroyed() || !config) {
+    return Promise.resolve([]);
+  }
+  return contents.session.cookies
+    .get({ url: config.serverUrl })
+    .then((cookies) =>
+      cookies.map((cookie) => ({ name: cookie.name, value: cookie.value })),
+    )
+    .catch(() => []);
+}
+
+function emptyUnifiedAuthSnapshot(): UnifiedAuthSnapshot {
+  return {
+    status: "signed_out",
+    user: null,
+    workspaces: [],
+    activeWorkspaceId: null,
+    profileName: null,
+    profileLinked: false,
+    globalSeeded: false,
+    starHandshake: "skipped",
+    tokenExpiresAt: null,
+    lastSyncedAt: null,
+    serverUrl: currentConfig?.serverUrl ?? null,
+  };
+}
+
+function unifiedAuthSnapshot(): UnifiedAuthSnapshot {
+  return unifiedAuth?.getSnapshot() ?? emptyUnifiedAuthSnapshot();
+}
+
+/** Navigates the team view to the server's login page. */
+function openTeamLogin(): void {
+  const config = currentConfig;
+  const contents = bayclawContents();
+  if (!config || !contents || contents.isDestroyed()) {
+    void showSetupWindow();
+    return;
+  }
+  const target = `${config.serverUrl.replace(/\/+$/, "")}/login`;
+  if (!isTrustedWebOrigin(target, config.serverUrl)) return;
+  setActiveView("bayclaw");
+  void contents.loadURL(target).catch(() => undefined);
+}
+
+function stopUnifiedAuth(): void {
+  if (unifiedAuthRenewTimer) {
+    clearInterval(unifiedAuthRenewTimer);
+    unifiedAuthRenewTimer = null;
+  }
+  unifiedAuth?.dispose();
+  unifiedAuth = null;
+}
+
+/**
+ * Builds the manager from the current config. Every Electron capability is
+ * injected, keeping the credential logic unit-testable and token-free at the
+ * renderer boundary.
+ */
+function createUnifiedAuthManager(): UnifiedAuthManager | null {
+  const config = currentConfig;
+  if (!config) return null;
+  const homeDir = os.homedir();
+  return new UnifiedAuthManager({
+    serverUrl: config.serverUrl,
+    profileName: starProfileName(),
+    deviceName: os.hostname(),
+    userDataDir: app.getPath("userData"),
+    homeDir,
+    starDataDir: resolveManagedStarDataDir({
+      platform: process.platform,
+      homeDir,
+      ...(config.star?.instanceDir
+        ? { instanceDir: config.star.instanceDir }
+        : {}),
+    }),
+    cliBinary: resolveStarCliBinary({
+      homeDir,
+      platform: process.platform,
+    }),
+    allowSelfSignedCert: config.allowSelfSignedCert,
+    requestJson: (url, options) =>
+      getMainNetTransport().requestJson(url, options),
+    getCookies: () => readBayClawSessionCookies(),
+    ...(config.star?.enabled === true
+      ? { applyOwnerIdentity: (identity: StarOwnerIdentity) => applyStarOwnerIdentity(identity) }
+      : {}),
+    onChanged: (snapshot) => {
+      broadcastBadgeSummary();
+      refreshTray();
+      void broadcastStarStatus();
+      if (setupWindow && !setupWindow.isDestroyed()) {
+        setupWindow.webContents.send("shell:unified-auth-changed", snapshot);
+      }
+    },
+  });
+}
+
+/** Instantiates the manager and schedules the 6-hour PAT renewal. */
+function startUnifiedAuth(): void {
+  stopUnifiedAuth();
+  const manager = createUnifiedAuthManager();
+  if (!manager) return;
+  unifiedAuth = manager;
+  void manager
+    .initialize()
+    .catch(() => undefined)
+    .then(() => manager.syncFromSession())
+    .catch(() => undefined);
+  const timer = setInterval(() => {
+    void unifiedAuth?.renewIfNeeded().catch(() => undefined);
+  }, UNIFIED_AUTH_RENEW_INTERVAL_MS);
+  timer.unref?.();
+  unifiedAuthRenewTimer = timer;
+}
+
 
 /**
  * Everything the local status page renders. Detection and CLI inspection are
@@ -442,6 +630,7 @@ async function buildStarStatusSnapshot(): Promise<StarStatusSnapshot> {
       caConfigured: false,
     },
     progress: starInstallProgress,
+    unifiedAuth: unifiedAuthSnapshot(),
   };
 }
 
@@ -556,6 +745,7 @@ function blockedAgentCount(): number {
 }
 
 function badgeSummary(): ShellViewBadgeSummary {
+  const auth = unifiedAuth?.getSnapshot();
   return {
     activeView,
     starEnabled: currentConfig?.star?.enabled === true,
@@ -564,6 +754,13 @@ function badgeSummary(): ShellViewBadgeSummary {
     starUnread: starUnreadCount,
     activeAgentCount: activeAgentCount(),
     blockedAgentCount: blockedAgentCount(),
+    ...(auth
+      ? {
+          unifiedAuthStatus: auth.status,
+          unifiedUserName: auth.user?.name ?? null,
+          unifiedUserEmail: auth.user?.email ?? null,
+        }
+      : {}),
   };
 }
 
@@ -626,6 +823,9 @@ function refreshTray(): void {
           },
           openServerSettings: () => {
             void showSetupWindow();
+          },
+          syncUnifiedLogin: () => {
+            void unifiedAuth?.syncFromSession().catch(() => undefined);
           },
           quit: () => {
             isQuitting = true;
@@ -1149,22 +1349,27 @@ async function startStar(config: ShellConfig): Promise<void> {
       return;
     }
     let entryUrl = status.entryUrl;
+    const authSnapshot = unifiedAuth?.getSnapshot();
+    const ownerIdentity: StarOwnerIdentity | undefined =
+      authSnapshot?.status === "signed_in" && authSnapshot.user
+        ? {
+            userId: authSnapshot.user.id,
+            email: authSnapshot.user.email,
+            displayName: authSnapshot.user.name,
+          }
+        : undefined;
     const token = starSupervisor.getHostAuthToken();
     if (token && status.mode === "local" && status.workbenchPort !== null) {
       const workbenchOrigin = `http://127.0.0.1:${status.workbenchPort}`;
-      const handshake = await requestHostHandshake(workbenchOrigin, token);
+      const handshake = await requestHostHandshake(
+        workbenchOrigin,
+        token,
+        undefined,
+        undefined,
+        ownerIdentity,
+      );
       if (handshake.ok) {
-        for (const rawCookie of handshake.setCookies) {
-          const [pair, ...attrs] = rawCookie.split(";").map((part) => part.trim());
-          const eq = pair?.indexOf("=") ?? -1;
-          if (!pair || eq <= 0) continue;
-          const name = pair.slice(0, eq).trim();
-          const value = pair.slice(eq + 1).trim();
-          const httpOnly = attrs.some((attr) => attr.toLowerCase() === "httponly");
-          await starView.webContents.session.cookies
-            .set({ url: workbenchOrigin, name, value, path: "/", httpOnly })
-            .catch(() => undefined);
-        }
+        await applyStarHandshakeCookies(handshake.setCookies, workbenchOrigin);
         entryUrl = handshake.browserUrl;
       }
     }
@@ -1588,6 +1793,40 @@ function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = w
   );
   bayclawView.webContents.once("did-finish-load", reveal);
 
+  // Unified login: watch the two session cookies and re-sync on navigation.
+  const bayclawSession = bayclawView.webContents.session;
+  const onUnifiedAuthCookieChanged = (
+    _event: unknown,
+    cookie: { name?: string },
+    cause: string,
+    removed: boolean,
+  ): void => {
+    const name = typeof cookie?.name === "string" ? cookie.name : "";
+    if (!UNIFIED_AUTH_COOKIE_NAMES.has(name)) return;
+    if (removed) {
+      // Chromium emits removed + cause="overwrite" right before writing the
+      // replacement cookie on sliding renewal or account switch. Only treat
+      // non-overwrite removals (explicit logout, expiry, eviction) as sign-out.
+      if (cause === "overwrite") return;
+      if (name === "multica_auth") {
+        void unifiedAuth?.handleSessionCleared().catch(() => undefined);
+        return;
+      }
+    }
+    unifiedAuth?.scheduleSync();
+  };
+  bayclawSession.cookies.on("changed", onUnifiedAuthCookieChanged);
+  win.once("closed", () => {
+    bayclawSession.cookies.removeListener(
+      "changed",
+      onUnifiedAuthCookieChanged,
+    );
+  });
+  bayclawView.webContents.on("did-finish-load", () => {
+    const url = bayclawContents()?.getURL() ?? "";
+    if (!isLoginUrl(url, config.serverUrl)) unifiedAuth?.scheduleSync();
+  });
+
   if (railVisible) {
     railView = new WebContentsView({
       webPreferences: secureWebPreferences("rail.js"),
@@ -1607,6 +1846,7 @@ function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = w
   setActiveView(activeView);
   if (bayclawView) scheduleStartupUpdateCheck(bayclawView.webContents);
   void startLocalAgents(config);
+  startUnifiedAuth();
   return win;
 }
 
@@ -2167,6 +2407,7 @@ async function applyConfig(config: ShellConfig): Promise<void> {
   setupWindow = null;
 
   // Tear down the previous runtime first so no stale view keeps reporting.
+  stopUnifiedAuth();
   await stopStarAndHerdr();
   starInstallProgress = null;
   starAvailableVersion = null;
@@ -2481,6 +2722,29 @@ function registerIpcHandlers(): void {
     void showSetupWindow();
   });
 
+  ipcMain.handle(
+    "star-status:get-unified-auth",
+    (event): UnifiedAuthSnapshot => {
+      if (!isTrustedStarStatusSender(event)) return emptyUnifiedAuthSnapshot();
+      return unifiedAuthSnapshot();
+    },
+  );
+
+  ipcMain.handle(
+    "star-status:sync-unified-auth",
+    async (event): Promise<UnifiedAuthSnapshot> => {
+      if (!isTrustedStarStatusSender(event) || !unifiedAuth) {
+        return emptyUnifiedAuthSnapshot();
+      }
+      return unifiedAuth.syncFromSession({ force: true });
+    },
+  );
+
+  ipcMain.handle("star-status:open-team-login", (event): void => {
+    if (!isTrustedStarStatusSender(event)) return;
+    openTeamLogin();
+  });
+
   // Rail bridge: reachable only from the local rail view.
   ipcMain.handle("chrome:get-state", (event): ShellViewBadgeSummary => {
     if (!senderMatchesView(event.sender, railView)) {
@@ -2510,6 +2774,50 @@ function registerIpcHandlers(): void {
   ipcMain.handle("chrome:open-settings", (event): void => {
     if (!senderMatchesView(event.sender, railView)) return;
     void showSetupWindow();
+  });
+
+  // The rail account entry opens login when signed out, else Settings.
+  ipcMain.handle("chrome:open-account", (event): void => {
+    if (!senderMatchesView(event.sender, railView)) return;
+    if (unifiedAuthSnapshot().status === "signed_in") {
+      void showSetupWindow();
+      return;
+    }
+    openTeamLogin();
+  });
+
+  // Settings: read and manage the unified account.
+  ipcMain.handle(
+    "setup:get-unified-auth",
+    (event): UnifiedAuthSnapshot => {
+      if (!isTrustedSetupSender(event)) return emptyUnifiedAuthSnapshot();
+      return unifiedAuthSnapshot();
+    },
+  );
+
+  ipcMain.handle(
+    "setup:sync-unified-auth",
+    async (event): Promise<UnifiedAuthSnapshot> => {
+      if (!isTrustedSetupSender(event) || !unifiedAuth) {
+        return emptyUnifiedAuthSnapshot();
+      }
+      return unifiedAuth.syncFromSession({ force: true });
+    },
+  );
+
+  ipcMain.handle(
+    "setup:unlink-unified-auth",
+    async (event): Promise<UnifiedAuthSnapshot> => {
+      if (!isTrustedSetupSender(event) || !unifiedAuth) {
+        return emptyUnifiedAuthSnapshot();
+      }
+      return unifiedAuth.unlinkDevice();
+    },
+  );
+
+  ipcMain.handle("setup:open-team-login", (event): void => {
+    if (!isTrustedSetupSender(event)) return;
+    openTeamLogin();
   });
 
   // Star bridge: reachable only from the Star view on a trusted Star origin.
@@ -2618,6 +2926,27 @@ function registerIpcHandlers(): void {
     }
     await linkStarToTeamWorkspace();
     return { ok: true };
+  });
+
+  ipcMain.handle(
+    "star:get-unified-auth",
+    (event): UnifiedAuthSnapshot | null => {
+      if (!isTrustedStarSender(event)) return null;
+      return unifiedAuthSnapshot();
+    },
+  );
+
+  ipcMain.handle(
+    "star:sync-unified-auth",
+    async (event): Promise<UnifiedAuthSnapshot | null> => {
+      if (!isTrustedStarSender(event) || !unifiedAuth) return null;
+      return unifiedAuth.syncFromSession({ force: true });
+    },
+  );
+
+  ipcMain.handle("star:open-team-login", (event): void => {
+    if (!isTrustedStarSender(event)) return;
+    openTeamLogin();
   });
 
   // Monitor bridge: reachable only from the monitor view.
@@ -3131,6 +3460,9 @@ function buildApplicationMenu(): void {
       syncCliAndSkills: () => {
         void runManualSeedDialog();
       },
+      syncUnifiedLogin: () => {
+        void unifiedAuth?.syncFromSession({ force: true }).catch(() => undefined);
+      },
       goBack: () => navigateHistory("back"),
       goForward: () => navigateHistory("forward"),
       copyCurrentUrl: () => {
@@ -3240,6 +3572,7 @@ if (!gotSingleInstanceLock) {
     isQuitting = true;
     flushWindowState();
     stopUpdateScheduler();
+    stopUnifiedAuth();
     void stopStarAndHerdr();
     if (powerMonitorRegistered) {
       powerMonitorRegistered = false;

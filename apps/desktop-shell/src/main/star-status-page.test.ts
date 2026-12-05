@@ -40,6 +40,7 @@ describe("renderStarStatusPageHtml", () => {
       "retry",
       "rollback",
       "open-bayclaw",
+      "open-team-login",
       "open-settings",
     ]) {
       expect(html).toContain(`id="${id}"`);
@@ -48,10 +49,13 @@ describe("renderStarStatusPageHtml", () => {
     expect(html).toContain("附着本机已有星舵");
     expect(html).toContain("回滚上一版本");
     expect(html).toContain("前往团队空间");
+    expect(html).toContain("登录团队账号");
+    expect(html).toContain("统一登录");
     expect(html).toContain("未安装");
     expect(html).toContain("正在安装");
     expect(html).toContain("连接失败");
     expect(html).toContain("window.starStatusAPI");
+    expect(html).toContain("openTeamLogin");
   });
 });
 

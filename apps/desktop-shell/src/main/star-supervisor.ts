@@ -7,6 +7,7 @@ import type {
   ShellConfig,
   StarConfig,
   StarMode,
+  StarOwnerIdentity,
   StarRuntimeStatus,
 } from "../shared/types";
 import { isSameServerOrigin, normalizeServerUrl } from "../shared/url-protocol";
@@ -498,9 +499,20 @@ export async function requestHostHandshake(
   token: string,
   fetchImpl: StarFetch = defaultFetch,
   timeoutMs = 5000,
+  ownerIdentity?: StarOwnerIdentity,
 ): Promise<HostHandshakeResult> {
   const origin = normalizeHandshakeOrigin(workbenchOrigin);
   if (!origin || !token) return { ok: false, fallbackToLogin: true };
+
+  const requestBody = ownerIdentity
+    ? JSON.stringify({
+        owner_identity: {
+          user_id: ownerIdentity.userId,
+          email: ownerIdentity.email,
+          display_name: ownerIdentity.displayName,
+        },
+      })
+    : "{}";
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -512,7 +524,7 @@ export async function requestHostHandshake(
         Origin: origin,
         "X-HelixHelm-Host-Token": token,
       },
-      body: "{}",
+      body: requestBody,
       signal: controller.signal,
     });
     if (
@@ -716,6 +728,8 @@ export interface BuildStarChildEnvOptions {
   baseEnv?: Record<string, string | undefined>;
   /** Included only when the file exists; the caller verifies it. */
   caCertPath?: string | null;
+  /** Managed-Star bridge to the unified CLI credentials, when present. */
+  multicaIntegrationPath?: string | null;
 }
 
 /** Builds the isolated, proxy-free environment for gateway and workbench. */
@@ -759,6 +773,9 @@ export function buildStarChildEnv(
   );
   env.HELIXHELM_INSTANCE_HOME = options.instanceDir;
   env.OPENCLAW_STATE_DIR = openclawStateDir;
+  if (options.multicaIntegrationPath) {
+    env.HELIXHELM_MULTICA_CONFIG = options.multicaIntegrationPath;
+  }
 
   const delimiter = options.platform === "win32" ? ";" : ":";
   const existingPath = env.PATH ?? env.Path ?? "";
@@ -1063,6 +1080,30 @@ export class StarSupervisor {
     return this.hostAuthToken;
   }
 
+  /**
+   * Re-runs the host handshake with the unified account identity so the
+   * managed Star workbench needs no second login. Only a managed local runtime
+   * that is running with a live host token can accept it.
+   */
+  async syncOwnerIdentity(
+    ownerIdentity: StarOwnerIdentity,
+  ): Promise<HostHandshakeResult> {
+    if (
+      this.status.mode !== "local" ||
+      this.status.workbenchPort === null ||
+      !this.hostAuthToken
+    ) {
+      return { ok: false, fallbackToLogin: true };
+    }
+    return requestHostHandshake(
+      `http://127.0.0.1:${this.status.workbenchPort}`,
+      this.hostAuthToken,
+      this.fetchImpl,
+      undefined,
+      ownerIdentity,
+    );
+  }
+
   private setStatus(patch: Partial<StarRuntimeStatus>): StarRuntimeStatus {
     const next = { ...this.status, ...patch };
     if (next.error === undefined) delete next.error;
@@ -1245,23 +1286,32 @@ export class StarSupervisor {
     );
     const caCertExists = await isFile(this.io, caCertPath);
 
+    const dataDir = resolveManagedStarDataDir({
+      platform: this.platform,
+      homeDir: this.homeDir,
+      ...(this.localAppDataDir
+        ? { localAppDataDir: this.localAppDataDir }
+        : {}),
+      instanceDir,
+    });
+    const multicaIntegrationPath = join(
+      dataDir,
+      "private",
+      "multica-integration.json",
+    );
+    const hasMulticaIntegration = await isFile(this.io, multicaIntegrationPath);
+
     const env = buildStarChildEnv({
       runtime,
       instanceDir,
-      dataDir: resolveManagedStarDataDir({
-        platform: this.platform,
-        homeDir: this.homeDir,
-        ...(this.localAppDataDir
-          ? { localAppDataDir: this.localAppDataDir }
-          : {}),
-        instanceDir,
-      }),
+      dataDir,
       tokenFile,
       gatewayPort: ports.gatewayPort,
       workbenchPort: ports.workbenchPort,
       platform: this.platform,
       baseEnv: this.env,
       ...(caCertExists ? { caCertPath } : {}),
+      ...(hasMulticaIntegration ? { multicaIntegrationPath } : {}),
     });
     const plans = buildStarSpawnPlans(runtime, env);
 

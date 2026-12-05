@@ -222,6 +222,24 @@ describe("buildApplicationMenuTemplate on Windows and Linux", () => {
   }
 });
 
+describe("unified login menu item", () => {
+  it("appears right after Sync CLI & Agent Skills when wired", () => {
+    const syncUnifiedLogin = vi.fn();
+    const template = buildApplicationMenuTemplate({
+      platform: "darwin",
+      appName: "BayClaw",
+      actions: { ...createActions(), syncUnifiedLogin },
+    });
+    const submenu = submenuOf(findMenu(template, "BayClaw"));
+    const syncIndex = submenu.findIndex(
+      (item) => item.label === "Sync CLI & Agent Skills…",
+    );
+    expect(submenu[syncIndex + 1]?.label).toBe("Sync Unified Login…");
+    invoke(findItem(findMenu(template, "BayClaw"), "Sync Unified Login…"));
+    expect(syncUnifiedLogin).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("view switching menu items", () => {
   it("adds the three view destinations with accelerators", () => {
     const selectView = vi.fn();

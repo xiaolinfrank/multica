@@ -30,6 +30,7 @@ class FakeEmitter {
 class FakeRequest extends FakeEmitter {
   end = vi.fn();
   abort = vi.fn();
+  write = vi.fn();
   followRedirect = vi.fn();
 
   constructor(readonly options: Record<string, unknown>) {
@@ -373,6 +374,109 @@ describe("fetchServerConfig", () => {
     response.emit("end");
 
     await expect(promise).resolves.toEqual({ status: 200, body: "{}" });
+  });
+});
+
+describe("requestJson", () => {
+  const baseOptions = {
+    method: "POST" as const,
+    headers: {
+      Cookie: "multica_auth=abc",
+      "X-CSRF-Token": "csrf",
+      "Content-Type": "application/json",
+    },
+    body: '{"profile_name":"p"}',
+    allowSelfSignedCert: false,
+    expectedHost: "nas.example.internal:8443",
+  };
+
+  it("sends the method, headers, and body and refuses redirects", async () => {
+    const harness = createHarness();
+    const promise = harness.transport.requestJson(
+      "https://nas.example.internal:8443/api/desktop/session-link",
+      baseOptions,
+    );
+    const request = harness.lastRequest();
+
+    expect(request.options).toMatchObject({
+      method: "POST",
+      redirect: "error",
+      credentials: "omit",
+      headers: baseOptions.headers,
+    });
+    expect(request.write).toHaveBeenCalledWith(baseOptions.body);
+
+    const response = new FakeResponse(200);
+    request.emit("response", response);
+    response.emit("data", Buffer.from('{"ok":true}'));
+    response.emit("end");
+
+    await expect(promise).resolves.toEqual({ status: 200, body: '{"ok":true}' });
+    expect(request.followRedirect).not.toHaveBeenCalled();
+  });
+
+  it("returns non-2xx statuses for the caller to interpret", async () => {
+    const harness = createHarness();
+    const promise = harness.transport.requestJson(
+      "https://nas.example.internal:8443/api/desktop/session-link",
+      baseOptions,
+    );
+    const request = harness.lastRequest();
+    const response = new FakeResponse(401);
+    request.emit("response", response);
+    response.emit("end");
+
+    await expect(promise).resolves.toEqual({ status: 401, body: "" });
+  });
+
+  it("rejects a redirect event without following it", async () => {
+    const harness = createHarness();
+    const promise = harness.transport.requestJson(
+      "https://nas.example.internal:8443/api/desktop/session-link",
+      baseOptions,
+    );
+    const request = harness.lastRequest();
+    request.emit("redirect", 302, "POST", "https://evil.example.com/x", {});
+
+    await expect(promise).rejects.toThrow("Unexpected redirect");
+    expect(request.abort).toHaveBeenCalled();
+    expect(request.followRedirect).not.toHaveBeenCalled();
+  });
+
+  it("times out, enforces maxBytes, and rejects transport errors", async () => {
+    vi.useFakeTimers();
+    const timedOut = createHarness();
+    const timeoutPromise = timedOut.transport.requestJson(
+      "https://nas.example.internal:8443/api/desktop/session-link",
+      { ...baseOptions, timeoutMs: 1000 },
+    );
+    const timeoutRejection = expect(timeoutPromise).rejects.toThrow("Request timed out");
+    await vi.advanceTimersByTimeAsync(1000);
+    await timeoutRejection;
+    expect(timedOut.lastRequest().abort).toHaveBeenCalled();
+
+    vi.useRealTimers();
+    const oversized = createHarness();
+    const bigPromise = oversized.transport.requestJson(
+      "https://nas.example.internal:8443/api/desktop/session-link",
+      { ...baseOptions, maxBytes: 4 },
+    );
+    const bigRejection = expect(bigPromise).rejects.toThrow(
+      "Response exceeds the maximum size",
+    );
+    const bigResponse = new FakeResponse(200);
+    oversized.lastRequest().emit("response", bigResponse);
+    bigResponse.emit("data", Buffer.from("12345"));
+    await bigRejection;
+
+    const errored = createHarness();
+    const errorPromise = errored.transport.requestJson(
+      "https://nas.example.internal:8443/api/desktop/session-link",
+      baseOptions,
+    );
+    const errorRejection = expect(errorPromise).rejects.toThrow("socket hang up");
+    errored.lastRequest().emit("error", new Error("socket hang up"));
+    await errorRejection;
   });
 });
 

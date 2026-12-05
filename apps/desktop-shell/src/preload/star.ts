@@ -3,6 +3,7 @@ import type {
   LocalAgentRegistryFile,
   StarCliLinkStatus,
   StarRuntimeStatus,
+  UnifiedAuthSnapshot,
 } from "../shared/types";
 
 /**
@@ -30,6 +31,11 @@ const starDesktopAPI = {
     ipcRenderer.invoke("star:get-cli-link-status"),
   linkTeamCli: (): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke("star:link-team-cli"),
+  getUnifiedAuthStatus: (): Promise<UnifiedAuthSnapshot | null> =>
+    ipcRenderer.invoke("star:get-unified-auth"),
+  syncUnifiedAuth: (): Promise<UnifiedAuthSnapshot | null> =>
+    ipcRenderer.invoke("star:sync-unified-auth"),
+  openTeamLogin: (): Promise<void> => ipcRenderer.invoke("star:open-team-login"),
 };
 
 contextBridge.exposeInMainWorld("starDesktopAPI", starDesktopAPI);

@@ -151,6 +151,41 @@ export function renderSetupPageHtml(): string {
         background: #2a1414;
         color: var(--danger);
       }
+      .account {
+        margin: 0 0 22px;
+        padding: 14px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: #0d131a;
+      }
+      .account-title {
+        margin: 0 0 2px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .account-note { margin: 0 0 12px; color: var(--muted); font-size: 12px; }
+      .account-row {
+        display: flex;
+        gap: 10px;
+        justify-content: space-between;
+        margin: 0 0 6px;
+        font-size: 12px;
+      }
+      .account-row dt { color: var(--muted); }
+      .account-row dd { margin: 0; text-align: right; word-break: break-word; }
+      .account-row dd[data-tone="ok"] { color: var(--ok); }
+      .account-row dd[data-tone="warn"] { color: var(--danger); }
+      .account-actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      .account-actions button {
+        width: auto;
+        flex: 1;
+        padding: 8px 10px;
+        font-size: 13px;
+      }
       .footer { margin: 18px 0 0; color: var(--muted); font-size: 12px; }
       [hidden] { display: none !important; }
     </style>
@@ -162,6 +197,39 @@ export function renderSetupPageHtml(): string {
         Point the desktop shell at your BayClaw server.
         <span lang="zh-Hans">请填写 BayClaw 服务器地址。</span>
       </p>
+
+      <section id="unified-account" class="account" aria-labelledby="unified-title">
+        <h2 id="unified-title" class="account-title">统一登录 · Unified Account</h2>
+        <p class="account-note">
+          在团队空间登录一次，CLI 与星舵自动跟随。
+          <span lang="en">Sign in once in Team Space; the CLI and Star follow.</span>
+        </p>
+        <dl>
+          <div class="account-row">
+            <dt>账户 · Account</dt>
+            <dd id="unified-name">未登录</dd>
+          </div>
+          <div class="account-row">
+            <dt>星舵握手 · Star</dt>
+            <dd id="unified-star">未同步</dd>
+          </div>
+          <div class="account-row">
+            <dt>CLI · Profile</dt>
+            <dd id="unified-cli">未关联</dd>
+          </div>
+        </dl>
+        <div class="account-actions">
+          <button id="unified-sync" class="secondary" type="button">
+            立即同步 · Sync now
+          </button>
+          <button id="unified-sign-in" class="secondary" type="button">
+            前往登录 · Sign in
+          </button>
+          <button id="unified-unlink" class="secondary" type="button">
+            解除本机关联 · Unlink
+          </button>
+        </div>
+      </section>
 
       <form id="setup-form" novalidate>
         <p id="error" class="error" hidden></p>
@@ -323,6 +391,142 @@ export function renderSetupPageHtml(): string {
         var starProgress = document.getElementById("star-progress");
         var starProgressBar = document.getElementById("star-progress-bar");
         var runtimeBusy = false;
+
+        var unifiedName = document.getElementById("unified-name");
+        var unifiedStar = document.getElementById("unified-star");
+        var unifiedCli = document.getElementById("unified-cli");
+        var unifiedSync = document.getElementById("unified-sync");
+        var unifiedSignIn = document.getElementById("unified-sign-in");
+        var unifiedUnlink = document.getElementById("unified-unlink");
+        var unifiedBusy = false;
+
+        function setAccountStatus(element, text, tone) {
+          if (!element) return;
+          element.textContent = text;
+          element.setAttribute("data-tone", tone || "idle");
+        }
+
+        function renderUnifiedAuth(snapshot) {
+          var info = snapshot && typeof snapshot === "object" ? snapshot : {};
+          var signedIn = info.status === "signed_in";
+          var syncing = info.status === "syncing";
+          var user = info.user && typeof info.user === "object" ? info.user : null;
+          var name = user && user.name ? String(user.name) : "";
+          var email = user && user.email ? String(user.email) : "";
+
+          if (signedIn) {
+            setAccountStatus(
+              unifiedName,
+              name && email ? name + " · " + email : (name || email || "已登录"),
+              "ok"
+            );
+          } else if (syncing) {
+            setAccountStatus(unifiedName, "正在同步…", "idle");
+          } else if (info.status === "unlinked") {
+            setAccountStatus(unifiedName, "已解除本机关联", "warn");
+          } else if (info.status === "error") {
+            setAccountStatus(unifiedName, info.error ? String(info.error) : "同步失败", "warn");
+          } else {
+            setAccountStatus(unifiedName, "未登录", "idle");
+          }
+
+          if (!signedIn) {
+            setAccountStatus(unifiedStar, "未同步", "idle");
+            setAccountStatus(unifiedCli, "未关联", "idle");
+          } else {
+            setAccountStatus(
+              unifiedStar,
+              info.starHandshake === "ok"
+                ? "已同步 · Synced"
+                : info.starHandshake === "pending"
+                  ? "同步中…"
+                  : info.starHandshake === "fallback"
+                    ? "需登录 · Fallback"
+                    : "未同步",
+              info.starHandshake === "ok" ? "ok" : "warn"
+            );
+            var workspace =
+              typeof info.activeWorkspaceId === "string" && info.activeWorkspaceId
+                ? info.activeWorkspaceId
+                : "无工作区";
+            var profile =
+              typeof info.profileName === "string" && info.profileName
+                ? info.profileName
+                : "默认";
+            setAccountStatus(
+              unifiedCli,
+              info.profileLinked
+                ? profile + " · " + workspace + (info.globalSeeded ? " · 全局已写入" : "")
+                : "未关联",
+              info.profileLinked ? "ok" : "warn"
+            );
+          }
+
+          if (unifiedSync) unifiedSync.disabled = unifiedBusy || syncing;
+          if (unifiedSignIn) unifiedSignIn.hidden = signedIn;
+          if (unifiedUnlink) unifiedUnlink.disabled = unifiedBusy || !signedIn;
+        }
+
+        async function loadUnifiedAuth() {
+          if (
+            !window.shellSetupAPI ||
+            typeof window.shellSetupAPI.getUnifiedAuthStatus !== "function"
+          ) {
+            return;
+          }
+          try {
+            renderUnifiedAuth(await window.shellSetupAPI.getUnifiedAuthStatus());
+          } catch (error) {
+            showError(String(error));
+          }
+        }
+
+        async function runUnifiedAction(name) {
+          if (!window.shellSetupAPI || unifiedBusy) return;
+          if (typeof window.shellSetupAPI[name] !== "function") return;
+          showError("");
+          unifiedBusy = true;
+          renderUnifiedAuth({ status: "syncing" });
+          try {
+            var result = await window.shellSetupAPI[name]();
+            if (result && typeof result === "object") renderUnifiedAuth(result);
+            else await loadUnifiedAuth();
+          } catch (error) {
+            showError(String(error));
+            await loadUnifiedAuth();
+          } finally {
+            unifiedBusy = false;
+          }
+        }
+
+        if (unifiedSync) {
+          unifiedSync.addEventListener("click", function () {
+            void runUnifiedAction("syncUnifiedAuth");
+          });
+        }
+        if (unifiedSignIn) {
+          unifiedSignIn.addEventListener("click", function () {
+            void runUnifiedAction("openTeamLogin");
+          });
+        }
+        if (unifiedUnlink) {
+          unifiedUnlink.addEventListener("click", function () {
+            if (
+              !window.confirm(
+                "解除本机关联后，CLI 与星舵将不再共享当前登录。确定继续？\\nUnlink this machine?"
+              )
+            ) {
+              return;
+            }
+            void runUnifiedAction("unlinkUnifiedAuth");
+          });
+        }
+        if (
+          window.shellSetupAPI &&
+          typeof window.shellSetupAPI.onUnifiedAuthChanged === "function"
+        ) {
+          window.shellSetupAPI.onUnifiedAuthChanged(renderUnifiedAuth);
+        }
 
         function showError(message) {
           errorBox.textContent = message || "";
@@ -601,6 +805,7 @@ export function renderSetupPageHtml(): string {
         });
 
         loadConfig();
+        loadUnifiedAuth();
       })();
     </script>
   </body>

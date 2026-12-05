@@ -108,6 +108,61 @@ export interface StarInstallSnapshot {
   reason?: string;
 }
 
+/**
+ * Coarse lifecycle of the one-time BayClaw login that the shell mirrors into
+ * the local CLI profile and the managed Star runtime.
+ */
+export type UnifiedAuthStatus =
+  | "signed_in"
+  | "signed_out"
+  | "syncing"
+  | "unlinked"
+  | "error";
+
+/** The signed-in person, as reported by the BayClaw server. */
+export interface UnifiedAuthUser {
+  id: string;
+  name: string;
+  email: string;
+  avatarUrl?: string | null;
+}
+
+/** One workspace the signed-in person belongs to. */
+export interface UnifiedAuthWorkspace {
+  id: string;
+  name: string;
+  slug: string;
+}
+
+/** How the managed Star runtime accepted the mirrored identity. */
+export type UnifiedAuthStarHandshake = "pending" | "ok" | "fallback" | "skipped";
+
+/**
+ * Everything the shell renders for unified auth. Deliberately metadata-only:
+ * raw PATs and browser cookies never cross this boundary.
+ */
+export interface UnifiedAuthSnapshot {
+  status: UnifiedAuthStatus;
+  user: UnifiedAuthUser | null;
+  workspaces: UnifiedAuthWorkspace[];
+  activeWorkspaceId: string | null;
+  profileName: string | null;
+  profileLinked: boolean;
+  globalSeeded: boolean;
+  starHandshake: UnifiedAuthStarHandshake;
+  tokenExpiresAt: string | null;
+  lastSyncedAt: string | null;
+  serverUrl: string | null;
+  error?: string;
+}
+
+/** The identity shape the managed Star runtime accepts from the host shell. */
+export interface StarOwnerIdentity {
+  userId: string;
+  email: string;
+  displayName: string;
+}
+
 /** Everything the local Star status page needs to render itself. */
 export interface StarStatusSnapshot {
   status: StarRuntimeStatus;
@@ -115,6 +170,8 @@ export interface StarStatusSnapshot {
   helixhelmDetected: boolean;
   cli: StarCliLinkStatus;
   progress: StarRuntimeInstallProgress | null;
+  /** Read-only unified account state; omitted when the shell has none yet. */
+  unifiedAuth?: UnifiedAuthSnapshot;
 }
 
 /** A local HelixHelm installation detected by the settings page. */export interface DetectedHelixHelm {
@@ -213,6 +270,10 @@ export interface ShellViewBadgeSummary {
   starUnread: number;
   activeAgentCount: number;
   blockedAgentCount: number;
+  /** Drives the rail account indicator; never carries a token or cookie. */
+  unifiedAuthStatus?: UnifiedAuthStatus;
+  unifiedUserName?: string | null;
+  unifiedUserEmail?: string | null;
 }
 
 /**

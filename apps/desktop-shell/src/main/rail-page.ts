@@ -30,6 +30,8 @@ export function renderRailPageHtml(): string {
         --bayclaw: #5aa9ff;
         --monitor: #57d6a4;
         --danger: #ffb357;
+        --auth-ok: #57d6a4;
+        --auth-amber: #ffb357;
       }
       * { box-sizing: border-box; }
       html, body {
@@ -139,6 +141,23 @@ export function renderRailPageHtml(): string {
         background: var(--rail-border);
         margin: 2px 0;
       }
+      .account-initials {
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        color: var(--icon-active);
+      }
+      .rail-button .account-silhouette { width: 19px; height: 19px; }
+      .account-dot {
+        position: absolute;
+        right: 5px;
+        bottom: 5px;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--auth-amber);
+      }
+      .account-dot[data-tone="ok"] { background: var(--auth-ok); }
       .sr-only {
         position: absolute;
         width: 1px;
@@ -205,6 +224,20 @@ export function renderRailPageHtml(): string {
       <div class="rail-bottom">
         <div class="sep" aria-hidden="true"></div>
         <button
+          class="rail-button account"
+          id="account-button"
+          type="button"
+          aria-label="账户 Account"
+          title="账户 Account"
+        >
+          <span class="account-initials" id="account-initials" hidden></span>
+          <svg class="account-silhouette" id="account-silhouette" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="8" r="3.4" />
+            <path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6" />
+          </svg>
+          <span class="account-dot" id="account-dot" data-tone="idle" hidden></span>
+        </button>
+        <button
           class="rail-button settings"
           id="settings-button"
           type="button"
@@ -234,6 +267,42 @@ export function renderRailPageHtml(): string {
         var bayclawBadge = document.querySelector("[data-bayclaw-badge]");
         var monitorBadge = document.querySelector("[data-monitor-badge]");
         var monitorAlert = document.querySelector("[data-monitor-alert]");
+        var accountInitials = document.getElementById("account-initials");
+        var accountSilhouette = document.getElementById("account-silhouette");
+        var accountDot = document.getElementById("account-dot");
+        var accountButton = document.getElementById("account-button");
+
+        function initialsFor(name) {
+          var parts = String(name || "").trim().split(/\\s+/).filter(Boolean);
+          if (parts.length === 0) return "";
+          if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+          return (parts[0].charAt(0) + parts[parts.length - 1].charAt(0)).toUpperCase();
+        }
+
+        function applyAccount(state) {
+          var signedIn = state.unifiedAuthStatus === "signed_in";
+          var name = typeof state.unifiedUserName === "string" ? state.unifiedUserName : "";
+          var email = typeof state.unifiedUserEmail === "string" ? state.unifiedUserEmail : "";
+          var initials = initialsFor(name);
+          if (accountInitials) {
+            accountInitials.textContent = signedIn ? initials || "?" : "";
+            accountInitials.hidden = !signedIn;
+          }
+          if (accountSilhouette) {
+            accountSilhouette.hidden = signedIn;
+          }
+          if (accountDot) {
+            accountDot.hidden = false;
+            accountDot.setAttribute("data-tone", signedIn ? "ok" : "idle");
+          }
+          if (accountButton) {
+            var label = signedIn
+              ? (name || email ? "账户 Account — " + (name || email) : "账户 Account")
+              : "登录团队账号 Sign in";
+            accountButton.setAttribute("aria-label", label);
+            accountButton.setAttribute("title", label);
+          }
+        }
 
         function setBadge(element, count) {
           var value = typeof count === "number" && count > 0 ? count : 0;
@@ -273,6 +342,7 @@ export function renderRailPageHtml(): string {
           if (buttons.star) {
             buttons.star.hidden = state.starEnabled === false;
           }
+          applyAccount(state);
         }
 
         Object.keys(buttons).forEach(function (key) {
@@ -289,6 +359,17 @@ export function renderRailPageHtml(): string {
         if (settings) {
           settings.addEventListener("click", function () {
             if (api && typeof api.openSettings === "function") {
+              api.openSettings();
+            }
+          });
+        }
+
+        if (accountButton) {
+          accountButton.addEventListener("click", function () {
+            if (!api) return;
+            if (typeof api.openAccount === "function") {
+              api.openAccount();
+            } else if (typeof api.openSettings === "function") {
               api.openSettings();
             }
           });

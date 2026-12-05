@@ -238,6 +238,31 @@ describe("requestHostHandshake", () => {
       await requestHostHandshake("file:///tmp", "token", jsonFetch()),
     ).toEqual({ ok: false, fallbackToLogin: true });
   });
+
+  it("sends the unified owner identity when supplied", async () => {
+    const fetchImpl = vi.fn(async (_url, init) => {
+      expect(JSON.parse(init?.body ?? "{}")).toEqual({
+        owner_identity: {
+          user_id: "user-1",
+          email: "ada@example.com",
+          display_name: "Ada Lovelace",
+        },
+      });
+      return {
+        status: 200,
+        headers: { get: () => null, getSetCookie: () => [] },
+        json: async () => ({ browser_url: "/home" }),
+      };
+    });
+    await requestHostHandshake(
+      "http://127.0.0.1:4317",
+      "token",
+      fetchImpl,
+      5000,
+      { userId: "user-1", email: "ada@example.com", displayName: "Ada Lovelace" },
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("detectExistingHelixHelm", () => {
@@ -389,6 +414,7 @@ describe("managed runtime helpers", () => {
       platform: "darwin",
       baseEnv: { PATH: "/usr/bin", HOME: "/Users/example" },
       caCertPath: "/Users/example/.multica/certs/bayclaw-ca.pem",
+      multicaIntegrationPath: "/tmp/star-data/private/multica-integration.json",
     });
     expect(env.OPENCLAW_PATH_BOOTSTRAPPED).toBe("1");
     expect(env.NO_PROXY).toBe("127.0.0.1,localhost,::1");
@@ -398,6 +424,23 @@ describe("managed runtime helpers", () => {
     expect(env.HELIXHELM_HOST_TOKEN_FILE).toBe("/tmp/star/private/desktop-host-token");
     expect(env.PATH).toBe("/tmp/star/current/bin:/usr/bin");
     expect(env.HELIXHELM_WORKBENCH_PORT).toBe("5000");
+    expect(env.HELIXHELM_MULTICA_CONFIG).toBe(
+      "/tmp/star-data/private/multica-integration.json",
+    );
+  });
+
+  it("omits the integration env until the file exists", () => {
+    const env = buildStarChildEnv({
+      runtime: { currentDir: "/tmp/star/current", binDir: "/tmp/star/current/bin" },
+      instanceDir: "/tmp/star",
+      dataDir: "/tmp/star-data",
+      tokenFile: "/tmp/star/private/desktop-host-token",
+      gatewayPort: 5001,
+      workbenchPort: 5000,
+      platform: "darwin",
+      baseEnv: { PATH: "/usr/bin" },
+    });
+    expect(env.HELIXHELM_MULTICA_CONFIG).toBeUndefined();
   });
 
   it("builds explicit spawn plans without shell strings", () => {
@@ -672,6 +715,73 @@ describe("StarSupervisor", () => {
     const stopped = await supervisor.stop();
     expect(stopped.state).toBe("stopped");
     expect(children.every((child) => child.exitCode === 0)).toBe(true);
+  });
+
+  it("syncs the owner identity into a managed workbench", async () => {
+    const instanceDir = "/tmp/star";
+    const io = fakeFs({ paths: runtimePaths(instanceDir) });
+    const handshakes: Array<Record<string, unknown>> = [];
+    const fetchImpl: StarFetch = vi.fn(async (url, init) => {
+      if (url.includes("host-handshake")) {
+        handshakes.push(JSON.parse(init?.body ?? "{}") as Record<string, unknown>);
+        return { status: 200, headers: { get: () => null, getSetCookie: () => [] } };
+      }
+      return { status: 200, headers: { get: () => null, getSetCookie: () => [] } };
+    });
+    const supervisor = new StarSupervisor({
+      spawn: vi.fn(() => fakeChild(3000)),
+      fetchImpl,
+      detectInstance: vi.fn(async () => notRunning),
+      fs: io,
+      platform: "darwin",
+      homeDir: "/Users/example",
+      localAppDataDir: "/tmp/local",
+      sleep: async () => undefined,
+    });
+
+    await supervisor.start(baseStar({ instanceDir }), {
+      serverUrl: "https://bayclaw.example.com",
+    });
+    const result = await supervisor.syncOwnerIdentity({
+      userId: "user-1",
+      email: "ada@example.com",
+      displayName: "Ada Lovelace",
+    });
+    expect(result.ok).toBe(true);
+    expect(handshakes.at(-1)).toEqual({
+      owner_identity: {
+        user_id: "user-1",
+        email: "ada@example.com",
+        display_name: "Ada Lovelace",
+      },
+    });
+  });
+
+  it("falls back for an attached runtime without a host token", async () => {
+    const supervisor = new StarSupervisor({
+      detectInstance: vi.fn(async () => ({
+        found: true,
+        instanceDir: "/tmp/star",
+        instanceId: "inst-1",
+        version: "0.1.9",
+        workbenchPort: 4400,
+        gatewayPort: 19999,
+        running: true,
+        entryUrl: "http://127.0.0.1:4400",
+      })),
+      platform: "darwin",
+      homeDir: "/Users/example",
+    });
+    await supervisor.start(baseStar({ mode: "attached" }), {
+      serverUrl: "https://bayclaw.example.com",
+    });
+    await expect(
+      supervisor.syncOwnerIdentity({
+        userId: "user-1",
+        email: "ada@example.com",
+        displayName: "Ada",
+      }),
+    ).resolves.toEqual({ ok: false, fallbackToLogin: true });
   });
 
   it("force-kills a stuck process tree after the stop timeout", async () => {
