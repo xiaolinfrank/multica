@@ -13,17 +13,26 @@ import {
   session,
   shell,
   Tray,
+  WebContentsView,
 } from "electron";
+import type { WebContents } from "electron";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
 import type {
+  DesktopViewId,
   InboxOpenPayload,
+  LocalAgentRegistryFile,
+  MonitorSnapshot,
   NativeNotificationPayload,
   OpenLocalPathOptions,
   OpenLocalPathResult,
   ShellConfig,
   ShellInfo,
+  ShellViewBadgeSummary,
+  StarInstallSnapshot,
+  StarRuntimeStatus,
+  StarStatusSnapshot,
 } from "../shared/types";
 import {
   PROTOCOL_SCHEME,
@@ -44,7 +53,43 @@ import {
   buildTrayMenuTemplate,
   resolveTrayIconPath,
 } from "./tray";
-import { installWindowForegroundEvents, windowForeground } from "./window-foreground";
+import {
+  WINDOW_FOREGROUND_CHANNEL,
+  installViewForegroundEvents,
+  installWindowForegroundEvents,
+  windowForeground,
+  type ViewForegroundHandle,
+} from "./window-foreground";
+import { HerdrBridge } from "./herdr-bridge";
+import {
+  StarSupervisor,
+  decideStarNavigation,
+  detectExistingHelixHelm,
+  isTrustedStarOrigin,
+  requestHostHandshake,
+  resolveManagedStarDir,
+} from "./star-supervisor";
+import {
+  canRollbackStarRuntime,
+  checkStarRuntimeUpdate,
+  installStarRuntime,
+  rollbackStarRuntime,
+  type StarRuntimeInstallProgress,
+} from "./star-runtime-installer";
+import {
+  inspectStarCliLink,
+  resolveStarProfileName,
+  startStarCliConsentLogin,
+} from "./star-cli-link";
+import { writeStarStatusPageFile } from "./star-status-page";
+import {
+  discoverLocalAgents,
+  resolveLocalAgentRegistryPath,
+  writeLocalAgentRegistry,
+} from "./agent-registry";
+import { writeRailPageFile } from "./rail-page";
+import { writeMonitorPageFile } from "./monitor-page";
+import { computeViewBounds, resolveInitialView, shouldShowRail } from "./view-manager";
 import {
   loadShellConfig,
   saveShellConfig,
@@ -112,6 +157,32 @@ let currentConfig: ShellConfig | null = null;
 let collabSpaceHostCache = "";
 let collabSpaceHostPromise: Promise<string> | null = null;
 let mainWindow: BrowserWindow | null = null;
+let bayclawView: WebContentsView | null = null;
+let railView: WebContentsView | null = null;
+let starView: WebContentsView | null = null;
+let starStatusView: WebContentsView | null = null;
+let monitorView: WebContentsView | null = null;
+let activeView: DesktopViewId = "bayclaw";
+let railVisible = false;
+let bayclawForeground: ViewForegroundHandle | null = null;
+let starSupervisor: StarSupervisor | null = null;
+let herdrBridge: HerdrBridge | null = null;
+let localAgents: LocalAgentRegistryFile | null = null;
+let starStatus: StarRuntimeStatus = {
+  state: "stopped",
+  mode: "local",
+  entryUrl: null,
+  workbenchPort: null,
+  gatewayPort: null,
+  instanceId: null,
+  version: null,
+};
+let starInstallProgress: StarRuntimeInstallProgress | null = null;
+let starInstallInProgress = false;
+let starAvailableVersion: string | null = null;
+let startupViewResolved = false;
+let lastDesktopView: DesktopViewId | null = null;
+let herdrBlockedAddresses = new Set<string>();
 let setupWindow: BrowserWindow | null = null;
 let windowStateFile = "";
 let ipcRegistered = false;
@@ -144,10 +215,10 @@ let currentUnreadCount = 0;
 let tray: Tray | null = null;
 const notificationGate = new NotificationGate();
 const activeNotifications = new Set<Notification>();
-/** Windows whose web UI is listening for in-app inbox navigation. */
-const inboxOpenReadyWindows = new Set<BrowserWindow>();
-/** Per-window unread counts, counted in the OS badge/tray as one workspace. */
-const unreadBadgeCounts = new Map<BrowserWindow, number>();
+/** Contents whose web UI is listening for in-app inbox navigation. */
+const inboxOpenReadyContents = new Set<WebContents>();
+/** Per-contents unread counts, counted in the OS badge/tray as one workspace. */
+const unreadBadgeCounts = new Map<WebContents, number>();
 const pendingProtocolPaths: string[] = [];
 
 function configPath(): string {
@@ -282,18 +353,125 @@ function isLoginUrl(currentUrl: string, serverUrl: string): boolean {
   }
 }
 
+function bayclawContents(): WebContents | null {
+  return bayclawView ? bayclawView.webContents : null;
+}
+
+/** True only for the exact `WebContents` owning `view`; never a remote frame. */
+function senderMatchesView(
+  sender: WebContents,
+  view: WebContentsView | null,
+): boolean {
+  return (
+    !!view && !view.webContents.isDestroyed() && sender === view.webContents
+  );
+}
+
+/** True only when the IPC came from starView's trusted loopback/remote origin. */
+function isTrustedStarSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
+  if (!senderMatchesView(event.sender, starView)) return false;
+  const origins = starSupervisor?.getNavigationOptions().starOrigins ?? [];
+  const frameUrl = event.senderFrame?.url ?? "";
+  return origins.length > 0 && isTrustedStarOrigin(frameUrl, origins);
+}
+
+/** True only for the local `file://` Star status view. */
+function isTrustedStarStatusSender(
+  event: Electron.IpcMainInvokeEvent,
+): boolean {
+  return senderMatchesView(event.sender, starStatusView);
+}
+
+/** Managed runtime root: an explicit config override, else the platform default. */
+function starRuntimeRoot(): string {
+  const override = currentConfig?.star?.instanceDir?.trim();
+  if (override) return override;
+  return resolveManagedStarDir({
+    platform: process.platform,
+    homeDir: os.homedir(),
+  });
+}
+
+function starProfileName(): string {
+  return resolveStarProfileName(starStatus.instanceId);
+}
+
+function starEnabled(): boolean {
+  return currentConfig?.star?.enabled === true;
+}
+
 /**
- * The one workspace count the OS badge reflects. The main window is
+ * Everything the local status page renders. Detection and CLI inspection are
+ * best-effort: an unreachable loopback port or missing profile simply reports
+ * "not found" instead of blocking the page.
+ */
+async function buildStarStatusSnapshot(): Promise<StarStatusSnapshot> {
+  const config = currentConfig;
+  const [detected, cli, canRollback] = await Promise.all([
+    detectExistingHelixHelm({ timeoutMs: 600 }).catch(() => null),
+    inspectStarCliLink({
+      serverUrl: config?.serverUrl ?? "",
+      instanceId: starStatus.instanceId,
+      profileName: starProfileName(),
+    }).catch(() => null),
+    canRollbackStarRuntime(starRuntimeRoot()).catch(() => false),
+  ]);
+
+  const install: StarInstallSnapshot = {
+    installedVersion: starStatus.version,
+    latestVersion: starAvailableVersion,
+    availableVersion: starAvailableVersion,
+    canInstall:
+      starEnabled() &&
+      !starInstallInProgress &&
+      starStatus.state !== "running" &&
+      starStatus.state !== "starting",
+    canRollback,
+  };
+
+  return {
+    status: { ...starStatus },
+    install,
+    helixhelmDetected: detected?.found === true,
+    cli: cli ?? {
+      profileName: starProfileName(),
+      profileConfigPath: "",
+      cliBinary: null,
+      linked: false,
+      serverMatches: false,
+      caConfigured: false,
+    },
+    progress: starInstallProgress,
+  };
+}
+
+/** Pushes the current snapshot to the local status page. */
+async function broadcastStarStatus(): Promise<void> {
+  if (!starStatusView || starStatusView.webContents.isDestroyed()) return;
+  const snapshot = await buildStarStatusSnapshot();
+  if (!starStatusView || starStatusView.webContents.isDestroyed()) return;
+  starStatusView.webContents.send("star-status:changed", snapshot);
+}
+
+function reportStarProgress(progress: StarRuntimeInstallProgress): void {
+  starInstallProgress = progress;
+  starStatusView?.webContents.send("star-status:progress", progress);
+  if (setupWindow && !setupWindow.isDestroyed()) {
+    setupWindow.webContents.send("shell:star-install-progress", progress);
+  }
+}
+
+let starUnreadCount = 0;
+
+/**
+ * The one workspace count the OS badge reflects. The BayClaw view is
  * authoritative when it has reported, so child windows showing the same
  * workspace cannot double-count it.
  */
 function currentBadgeCount(): number {
-  if (
-    mainWindow &&
-    !mainWindow.isDestroyed() &&
-    unreadBadgeCounts.has(mainWindow)
-  ) {
-    return unreadBadgeCounts.get(mainWindow) ?? 0;
+  const contents = bayclawContents();
+  if (contents && !contents.isDestroyed() && unreadBadgeCounts.has(contents)) {
+    return unreadBadgeCounts.get(contents) ?? 0;
   }
   let max = 0;
   for (const count of unreadBadgeCounts.values()) {
@@ -318,8 +496,8 @@ function applyUnreadBadge(): void {
   refreshTray();
 }
 
-function clearUnreadBadgeFor(win: BrowserWindow): void {
-  if (unreadBadgeCounts.delete(win)) applyUnreadBadge();
+function clearUnreadBadgeFor(contents: WebContents): void {
+  if (unreadBadgeCounts.delete(contents)) applyUnreadBadge();
 }
 
 /** Tray assets ship alongside `dist/` in both dev checkouts and `app.asar`. */
@@ -329,26 +507,28 @@ function trayAssetsDir(): string {
 
 function openInboxForSlug(slug: string): void {
   const config = currentConfig;
-  const win = mainWindow;
-  if (!config || !win || win.isDestroyed()) return;
+  const contents = bayclawContents();
+  if (!config || !contents || contents.isDestroyed()) return;
   const targetUrl = `${config.serverUrl.replace(/\/+$/, "")}/${encodeURIComponent(slug)}/inbox`;
   if (!isTrustedWebOrigin(targetUrl, config.serverUrl)) return;
-  void win.loadURL(targetUrl).catch(() => undefined);
+  setActiveView("bayclaw");
+  void contents.loadURL(targetUrl).catch(() => undefined);
 }
 
 /**
- * Opens the inbox of the workspace the main window is currently showing.
+ * Opens the inbox of the workspace the BayClaw view is currently showing.
  * Without a workspace in the URL the tray entry only brings the app forward.
  */
 function openInboxFromTray(): void {
   const config = currentConfig;
-  const win = mainWindow;
-  if (!config || !win || win.isDestroyed()) {
+  const contents = bayclawContents();
+  if (!config || !contents || contents.isDestroyed()) {
     showPrimaryWindow();
     return;
   }
   focusMainWindow();
-  const currentUrl = win.webContents.getURL();
+  setActiveView("bayclaw");
+  const currentUrl = contents.getURL();
   const slug = extractWorkspaceSlugFromUrl(currentUrl, config.serverUrl);
   if (!slug) return;
   if (
@@ -363,8 +543,70 @@ function openInboxFromTray(): void {
   openInboxForSlug(slug);
 }
 
+function activeAgentCount(): number {
+  return (herdrBridge?.getTerminals() ?? []).filter(
+    (terminal) => terminal.alive && terminal.status === "working",
+  ).length;
+}
+
+function blockedAgentCount(): number {
+  return (herdrBridge?.getTerminals() ?? []).filter(
+    (terminal) => terminal.alive && terminal.status === "blocked",
+  ).length;
+}
+
+function badgeSummary(): ShellViewBadgeSummary {
+  return {
+    activeView,
+    starEnabled: currentConfig?.star?.enabled === true,
+    starState: starStatus.state,
+    bayclawUnread: currentBadgeCount(),
+    starUnread: starUnreadCount,
+    activeAgentCount: activeAgentCount(),
+    blockedAgentCount: blockedAgentCount(),
+  };
+}
+
+function broadcastBadgeSummary(): void {
+  const summary = badgeSummary();
+  railView?.webContents.send("chrome:state-changed", summary);
+  if (monitorView && !monitorView.webContents.isDestroyed()) {
+    monitorView.webContents.send("chrome:state-changed", summary);
+  }
+}
+
+function buildMonitorSnapshot(): MonitorSnapshot {
+  const terminals = herdrBridge?.getTerminals() ?? [];
+  return {
+    herdrAvailable: herdrBridge?.isAvailable() === true,
+    herdrAppAvailable: localAgents?.herdrAppAvailable === true,
+    agents: (localAgents?.agents ?? []).map((agent) => ({
+      id: agent.id,
+      label: agent.label,
+      available: agent.available,
+      ...(agent.hint ? { hint: agent.hint } : {}),
+    })),
+    terminals: terminals.map((terminal) => ({
+      address: terminal.address,
+      name: terminal.name,
+      status: terminal.status,
+      cwd: terminal.cwd,
+      command: terminal.command,
+      ...(terminal.agentId ? { agentId: terminal.agentId } : {}),
+      alive: terminal.alive,
+      managedByBayclaw: terminal.managedByBayclaw,
+    })),
+  };
+}
+
+function pushMonitorSnapshot(): void {
+  if (!monitorView || monitorView.webContents.isDestroyed()) return;
+  monitorView.webContents.send("monitor:snapshot-changed", buildMonitorSnapshot());
+}
+
 function refreshTray(): void {
   if (!tray || tray.isDestroyed()) return;
+  const starEnabled = currentConfig?.star?.enabled === true;
   tray.setToolTip(formatTrayTooltip(APP_NAME, currentUnreadCount));
   tray.setContextMenu(
     Menu.buildFromTemplate(
@@ -373,6 +615,9 @@ function refreshTray(): void {
         unreadCount: currentUnreadCount,
         configured: currentConfig !== null,
         availableUpdateVersion,
+        starEnabled,
+        starState: starStatus.state,
+        activeAgentCount: activeAgentCount(),
         actions: {
           openApp: () => showPrimaryWindow(),
           openInbox: () => openInboxFromTray(),
@@ -386,6 +631,18 @@ function refreshTray(): void {
             isQuitting = true;
             app.quit();
           },
+          ...(starEnabled
+            ? {
+                openStar: () => setActiveView("star"),
+                openMonitor: () => setActiveView("monitor"),
+                restartStar: () => {
+                  void restartStar();
+                },
+                linkStarWorkspace: () => {
+                  void linkStarToTeamWorkspace();
+                },
+              }
+            : {}),
         },
       }),
     ),
@@ -417,11 +674,21 @@ function destroyTray(): void {
   tray = null;
 }
 
-/** True when a foreground content window already shows the exact destination. */
+/** True when the active BayClaw view already shows the exact destination. */
 function foregroundWindowViewingDestination(
   payload: NativeNotificationPayload,
   serverUrl: string,
 ): boolean {
+  const contents = bayclawContents();
+  if (
+    activeView === "bayclaw" &&
+    contents &&
+    !contents.isDestroyed() &&
+    windowForeground(mainWindow) &&
+    isViewingNotificationDestination(contents.getURL(), payload, serverUrl)
+  ) {
+    return true;
+  }
   return BrowserWindow.getAllWindows().some((win) => {
     if (win.isDestroyed() || win === setupWindow) return false;
     if (!windowForeground(win)) return false;
@@ -451,13 +718,14 @@ function handleNotificationClick(
   serverUrl: string,
 ): void {
   focusMainWindow();
-  const win = mainWindow;
+  const contents = bayclawContents();
   // An unresolved source workspace must never route to the wrong one.
-  if (!payload.slug || !win || win.isDestroyed()) return;
+  if (!payload.slug || !contents || contents.isDestroyed()) return;
+  setActiveView("bayclaw");
 
   if (
-    isTrustedWebOrigin(win.webContents.getURL(), serverUrl) &&
-    inboxOpenReadyWindows.has(win)
+    isTrustedWebOrigin(contents.getURL(), serverUrl) &&
+    inboxOpenReadyContents.has(contents)
   ) {
     const navigation: InboxOpenPayload = {
       slug: payload.slug,
@@ -465,13 +733,13 @@ function handleNotificationClick(
     };
     if (payload.chatSessionId) navigation.chatSessionId = payload.chatSessionId;
     else if (payload.issueKey) navigation.issueKey = payload.issueKey;
-    win.webContents.send("shell:inbox-open", navigation);
+    contents.send("shell:inbox-open", navigation);
     return;
   }
 
   // Older web deployments have no in-app listener: fall back to a full load.
   const targetUrl = buildNotificationTargetUrl(payload, serverUrl);
-  if (targetUrl) void win.loadURL(targetUrl).catch(() => undefined);
+  if (targetUrl) void contents.loadURL(targetUrl).catch(() => undefined);
 }
 
 function showNativeNotification(
@@ -503,11 +771,15 @@ function showNativeNotification(
   }
 }
 
-function configureContentWindow(win: BrowserWindow): void {
-  const contents = win.webContents;
+function configureContentWindow(
+  win: BrowserWindow,
+  contents: WebContents = win.webContents,
+): void {
+  const isWindowContents = contents === win.webContents;
   installSessionPermissionHandlers(contents.session, () => currentConfig?.serverUrl ?? null);
   installDownloadHandler(contents.session, () => app.getPath("downloads"));
   installContextMenu(win, {
+    webContents: contents,
     getServerUrl: () => currentConfig?.serverUrl ?? null,
     openNewWindow: (url) => {
       createChildWindow(url);
@@ -515,29 +787,31 @@ function configureContentWindow(win: BrowserWindow): void {
     isInspectEnabled: (webContents) =>
       !app.isPackaged || webContents.isDevToolsOpened(),
   });
-  installWindowForegroundEvents(win);
-  attachNavigationGestures(win);
+  if (isWindowContents) {
+    installWindowForegroundEvents(win);
+    attachNavigationGestures(win);
+  }
 
   // A new document has not registered its inbox listener yet.
   contents.on(
     "did-start-navigation",
     (_event, _url, isInPage, isMainFrame) => {
-      if (!isInPage && isMainFrame) inboxOpenReadyWindows.delete(win);
+      if (!isInPage && isMainFrame) inboxOpenReadyContents.delete(contents);
     },
   );
-  contents.on("render-process-gone", () => inboxOpenReadyWindows.delete(win));
+  contents.on("render-process-gone", () => inboxOpenReadyContents.delete(contents));
   const clearBadgeOnLoginUrl = (url: string): void => {
     const config = currentConfig;
-    if (!config || win !== mainWindow) return;
-    if (isLoginUrl(url, config.serverUrl)) clearUnreadBadgeFor(win);
+    if (!config || contents !== bayclawContents()) return;
+    if (isLoginUrl(url, config.serverUrl)) clearUnreadBadgeFor(contents);
   };
   contents.on("did-navigate", (_event, url) => clearBadgeOnLoginUrl(url));
   contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
     if (isMainFrame) clearBadgeOnLoginUrl(url);
   });
-  win.on("closed", () => {
-    inboxOpenReadyWindows.delete(win);
-    clearUnreadBadgeFor(win);
+  contents.on("destroyed", () => {
+    inboxOpenReadyContents.delete(contents);
+    clearUnreadBadgeFor(contents);
   });
 }
 
@@ -566,8 +840,11 @@ function installHideOnClose(win: BrowserWindow): void {
   });
 }
 
-function attachNavigationGuards(win: BrowserWindow): void {
-  win.webContents.on("will-navigate", (event, targetUrl) => {
+function attachNavigationGuards(
+  win: BrowserWindow,
+  contents: WebContents = win.webContents,
+): void {
+  contents.on("will-navigate", (event, targetUrl) => {
     const config = currentConfig;
     const decision = config ? decideNavigation(targetUrl, config.serverUrl) : "block";
     if (decision === "allow") return;
@@ -575,7 +852,7 @@ function attachNavigationGuards(win: BrowserWindow): void {
     if (decision === "external") void openExternalSafely(targetUrl);
   });
 
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  contents.setWindowOpenHandler(({ url }) => {
     const config = currentConfig;
     const decision = config ? decideNavigation(url, config.serverUrl) : "block";
     if (decision === "allow") {
@@ -586,7 +863,7 @@ function attachNavigationGuards(win: BrowserWindow): void {
     return { action: "deny" };
   });
 
-  win.webContents.on("will-attach-webview", (event) => {
+  contents.on("will-attach-webview", (event) => {
     event.preventDefault();
   });
 }
@@ -653,7 +930,10 @@ function showLoadFailure(
         onSettled();
         if (win.isDestroyed()) return;
         if (result.response === 0) {
-          void win.loadURL(retryUrl).catch(() => undefined);
+          const contents = bayclawContents();
+          if (contents && !contents.isDestroyed()) {
+            void contents.loadURL(retryUrl).catch(() => undefined);
+          }
         } else if (result.response === 1) {
           void showSetupWindow();
         } else {
@@ -674,11 +954,15 @@ function showLoadFailure(
  * `loadURL` promise is only a fallback, because it also rejects for aborted
  * redirects that must stay silent.
  */
-function loadServerIntoWindow(win: BrowserWindow, config: ShellConfig): void {
+function loadServerIntoWindow(
+  win: BrowserWindow,
+  contents: WebContents,
+  config: ShellConfig,
+): void {
   let showingLoadError = false;
   let handledByDidFailLoad = false;
 
-  win.webContents.on(
+  contents.on(
     "did-fail-load",
     (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame) return;
@@ -693,7 +977,7 @@ function loadServerIntoWindow(win: BrowserWindow, config: ShellConfig): void {
     },
   );
 
-  void win.loadURL(config.serverUrl).catch((error: unknown) => {
+  void contents.loadURL(config.serverUrl).catch((error: unknown) => {
     if (win.isDestroyed() || handledByDidFailLoad || showingLoadError) return;
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes("ERR_ABORTED")) return;
@@ -704,8 +988,522 @@ function loadServerIntoWindow(win: BrowserWindow, config: ShellConfig): void {
   });
 }
 
-function createMainWindow(config: ShellConfig): BrowserWindow {
-  const saved = windowStateFile ? loadWindowState(windowStateFile) : {};
+function viewForId(viewId: DesktopViewId): WebContentsView | null {
+  if (viewId === "star") return starView;
+  if (viewId === "monitor") return monitorView;
+  return bayclawView;
+}
+
+function layoutViews(): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  const [width, height] = win.getContentSize();
+  const bounds = computeViewBounds(
+    { width, height },
+    railVisible && railView !== null,
+  );
+  if (railView) {
+    if (bounds.rail) {
+      railView.setBounds(bounds.rail);
+      railView.setVisible(true);
+    } else {
+      railView.setVisible(false);
+    }
+  }
+  for (const viewId of ["bayclaw", "monitor"] as const) {
+    const view = viewForId(viewId);
+    if (!view || view.webContents.isDestroyed()) continue;
+    view.setBounds(bounds.content);
+    view.setVisible(viewId === activeView);
+  }
+
+  // The Star destination shows the live loopback page only while the runtime is
+  // running; every other state shows the local `file://` status screen. The two
+  // views never share a preload, so a remote page cannot reach status actions.
+  const starDestination = activeView === "star";
+  const showLiveStar =
+    starDestination &&
+    starStatus.state === "running" &&
+    starStatus.entryUrl !== null;
+  if (starView && !starView.webContents.isDestroyed()) {
+    starView.setBounds(bounds.content);
+    starView.setVisible(starDestination && showLiveStar);
+  }
+  if (starStatusView && !starStatusView.webContents.isDestroyed()) {
+    starStatusView.setBounds(bounds.content);
+    starStatusView.setVisible(starDestination && !showLiveStar);
+  }
+}
+
+function ensureMonitorView(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (monitorView && !monitorView.webContents.isDestroyed()) return;
+  monitorView = new WebContentsView({
+    webPreferences: secureWebPreferences("monitor.js"),
+  });
+  mainWindow.contentView.addChildView(monitorView);
+  monitorView.setVisible(false);
+  monitorView.webContents.once("did-finish-load", () => {
+    pushMonitorSnapshot();
+    monitorView?.webContents.send("chrome:state-changed", badgeSummary());
+  });
+  void writeMonitorPageFile(app.getPath("userData"))
+    .then((pagePath) => monitorView?.webContents.loadFile(pagePath))
+    .catch(() => undefined);
+}
+
+function ensureStarStatusView(): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  if (starStatusView && !starStatusView.webContents.isDestroyed()) return;
+  starStatusView = new WebContentsView({
+    webPreferences: secureWebPreferences("star-status.js"),
+  });
+  win.contentView.addChildView(starStatusView);
+  starStatusView.setVisible(false);
+  starStatusView.webContents.on("will-navigate", (event) => event.preventDefault());
+  starStatusView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  starStatusView.webContents.once("did-finish-load", () => {
+    void broadcastStarStatus();
+  });
+  void writeStarStatusPageFile(app.getPath("userData"))
+    .then((pagePath) => starStatusView?.webContents.loadFile(pagePath))
+    .catch(() => undefined);
+}
+
+function setActiveView(viewId: DesktopViewId): void {
+  const config = currentConfig;
+  if (!config || !mainWindow || mainWindow.isDestroyed()) return;
+
+  let target = viewId;
+  if (target === "star" && config.star?.enabled !== true) target = "bayclaw";
+  if (target === "star") {
+    ensureStarStatusView();
+    if (!starView) createStarView(mainWindow, config);
+  }
+  if (target === "monitor") ensureMonitorView();
+  if (target !== "bayclaw" && !viewForId(target)) target = "bayclaw";
+
+  activeView = target;
+  lastDesktopView = target;
+  layoutViews();
+  bayclawForeground?.notify();
+  broadcastBadgeSummary();
+  refreshTray();
+  if (target === "star") void broadcastStarStatus();
+}
+
+function showStarStatusPage(status: StarRuntimeStatus): void {
+  starStatus = status;
+  if (activeView === "star") {
+    ensureStarStatusView();
+    layoutViews();
+    void broadcastStarStatus();
+  }
+}
+
+function handleStarNavigation(targetUrl: string): boolean {
+  const config = currentConfig;
+  const supervisorOptions = starSupervisor?.getNavigationOptions() ?? {
+    starOrigins: [],
+    bayclawServerUrl: config?.serverUrl ?? "",
+  };
+  const decision = decideStarNavigation(targetUrl, supervisorOptions);
+  if (decision === "allow") return true;
+  if (decision === "switch-to-bayclaw") {
+    setActiveView("bayclaw");
+    void bayclawContents()?.loadURL(targetUrl).catch(() => undefined);
+    return false;
+  }
+  if (decision === "external") {
+    void openExternalSafely(targetUrl);
+    return false;
+  }
+  return false;
+}
+
+async function startStar(config: ShellConfig): Promise<void> {
+  if (config.star?.enabled !== true || !starView) return;
+  if (!starSupervisor) {
+    starSupervisor = new StarSupervisor({
+      onStatusChange: (status) => {
+        starStatus = status;
+        broadcastBadgeSummary();
+        refreshTray();
+        layoutViews();
+        void broadcastStarStatus();
+        if (status.state === "error") notifyStarError(status);
+      },
+    });
+  }
+  try {
+    const status = await starSupervisor.start(config.star, config);
+    starStatus = status;
+    broadcastBadgeSummary();
+    refreshTray();
+    layoutViews();
+    void broadcastStarStatus();
+    if (!starView || starView.webContents.isDestroyed()) return;
+    if (!status.entryUrl) {
+      showStarStatusPage(status);
+      return;
+    }
+    let entryUrl = status.entryUrl;
+    const token = starSupervisor.getHostAuthToken();
+    if (token && status.mode === "local" && status.workbenchPort !== null) {
+      const workbenchOrigin = `http://127.0.0.1:${status.workbenchPort}`;
+      const handshake = await requestHostHandshake(workbenchOrigin, token);
+      if (handshake.ok) {
+        for (const rawCookie of handshake.setCookies) {
+          const [pair, ...attrs] = rawCookie.split(";").map((part) => part.trim());
+          const eq = pair?.indexOf("=") ?? -1;
+          if (!pair || eq <= 0) continue;
+          const name = pair.slice(0, eq).trim();
+          const value = pair.slice(eq + 1).trim();
+          const httpOnly = attrs.some((attr) => attr.toLowerCase() === "httponly");
+          await starView.webContents.session.cookies
+            .set({ url: workbenchOrigin, name, value, path: "/", httpOnly })
+            .catch(() => undefined);
+        }
+        entryUrl = handshake.browserUrl;
+      }
+    }
+    try {
+      await starView.webContents.loadURL(entryUrl);
+    } catch {
+      showStarStatusPage({
+        ...status,
+        state: "error",
+        error: `无法加载星舵页面：${entryUrl}`,
+      });
+    }
+  } catch (error) {
+    const failed: StarRuntimeStatus = {
+      ...starStatus,
+      state: "error",
+      error: error instanceof Error ? error.message : String(error),
+    };
+    starStatus = failed;
+    showStarStatusPage(failed);
+    broadcastBadgeSummary();
+    refreshTray();
+  }
+}
+
+function createStarView(win: BrowserWindow, config: ShellConfig): void {
+  if (starView && !starView.webContents.isDestroyed()) return;
+  ensureStarStatusView();
+  starView = new WebContentsView({
+    webPreferences: secureWebPreferences("star.js", {
+      partition: "persist:star",
+      backgroundThrottling: false,
+    }),
+  });
+  win.contentView.addChildView(starView);
+  starView.setVisible(false);
+  installSessionPermissionHandlers(starView.webContents.session, () => {
+    const origins = starSupervisor?.getNavigationOptions().starOrigins ?? [];
+    return origins[0] ?? null;
+  });
+
+  starView.webContents.on("will-navigate", (event, targetUrl) => {
+    if (!handleStarNavigation(targetUrl)) event.preventDefault();
+  });
+  starView.webContents.setWindowOpenHandler(({ url }) => {
+    handleStarNavigation(url);
+    return { action: "deny" };
+  });
+  starView.webContents.on("will-attach-webview", (event) => event.preventDefault());
+
+  void startStar(config);
+}
+
+async function restartStar(): Promise<void> {
+  const config = currentConfig;
+  if (!config || config.star?.enabled !== true) return;
+  if (starSupervisor) await starSupervisor.stop({ timeoutMs: 2500 });
+  starStatus = { ...starStatus, state: "stopped", entryUrl: null };
+  broadcastBadgeSummary();
+  refreshTray();
+  layoutViews();
+  void broadcastStarStatus();
+  await startStar(config);
+}
+
+type StarActionResult = { ok: boolean; error?: string };
+
+/**
+ * One-click install/update from either the Star status page or Settings.
+ * Checks the feed, then downloads, verifies, extracts, switches `current.json`,
+ * and restarts the managed runtime.
+ */
+async function installStarRuntimeFromStatus(): Promise<StarActionResult> {
+  const config = currentConfig;
+  if (!config || config.star?.enabled !== true) {
+    return { ok: false, error: "请先在设置中启用星舵个人助理。" };
+  }
+  if (starInstallInProgress) {
+    return { ok: false, error: "已有一个安装任务正在进行。" };
+  }
+  if (starStatus.state === "running") {
+    return { ok: true };
+  }
+
+  starInstallInProgress = true;
+  starStatus = { ...starStatus, state: "installing", error: undefined };
+  reportStarProgress({
+    stage: "checking",
+    percent: null,
+    message: "正在检查星舵运行时更新…",
+  });
+  layoutViews();
+  void broadcastStarStatus();
+
+  try {
+    const check = await checkStarRuntimeUpdate({
+      serverUrl: config.serverUrl,
+      allowSelfSignedCert: config.allowSelfSignedCert,
+      runtimeRoot: starRuntimeRoot(),
+      shellVersion: app.getVersion(),
+      fetchImpl: getMainNetTransport().fetchText,
+      ...(config.star.runtimeManifestPath
+        ? { manifestPath: config.star.runtimeManifestPath }
+        : {}),
+    });
+
+    if (check.status === "error") throw new Error(check.error);
+    if (check.status === "unsupported-platform") {
+      throw new Error(`服务器没有适用于 ${check.targetKey} 的星舵运行时。`);
+    }
+    if (check.status === "incompatible-shell") {
+      throw new Error(
+        `星舵运行时 v${check.latestVersion} 需要 v${check.minShellVersion} 或更新的 BayClaw。`,
+      );
+    }
+    if (check.status === "up-to-date") {
+      starAvailableVersion = check.latestVersion;
+      starInstallProgress = {
+        stage: "ready",
+        percent: 100,
+        message: `已是最新版本 v${check.currentVersion}。`,
+        version: check.currentVersion,
+      };
+      await restartStar();
+      return { ok: true };
+    }
+
+    starAvailableVersion = check.version;
+    const result = await installStarRuntime({
+      runtimeRoot: starRuntimeRoot(),
+      serverUrl: config.serverUrl,
+      allowSelfSignedCert: config.allowSelfSignedCert,
+      version: check.version,
+      target: check.target,
+      openStreamImpl: getMainNetTransport().openUpdateStream,
+      platform: process.platform,
+      onProgress: reportStarProgress,
+    });
+    if (!result.ok) throw new Error(result.error);
+
+    await restartStar();
+    return { ok: true };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    starStatus = { ...starStatus, state: "error", error: message };
+    reportStarProgress({
+      stage: "error",
+      percent: null,
+      message,
+      ...(starAvailableVersion ? { version: starAvailableVersion } : {}),
+    });
+    layoutViews();
+    void broadcastStarStatus();
+    return { ok: false, error: message };
+  } finally {
+    starInstallInProgress = false;
+    void broadcastStarStatus();
+  }
+}
+
+/** Switches the managed Star to attach to an already installed HelixHelm. */
+async function attachExistingStar(): Promise<StarActionResult> {
+  const config = currentConfig;
+  if (!config || config.star?.enabled !== true) {
+    return { ok: false, error: "请先在设置中启用星舵个人助理。" };
+  }
+  const nextConfig: ShellConfig = {
+    ...config,
+    star: {
+      enabled: true,
+      mode: "attached",
+      defaultLanding: config.star.defaultLanding,
+      ...(config.star.instanceDir ? { instanceDir: config.star.instanceDir } : {}),
+      ...(config.star.remoteUrl ? { remoteUrl: config.star.remoteUrl } : {}),
+      ...(config.star.runtimeManifestPath
+        ? { runtimeManifestPath: config.star.runtimeManifestPath }
+        : {}),
+    },
+  };
+  try {
+    const saved = await saveShellConfig(configPath(), nextConfig);
+    currentConfig = saved;
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  await restartStar();
+  return { ok: true };
+}
+
+/** Restores the previous release and restarts the managed runtime. */
+async function rollbackStarRuntimeFromStatus(): Promise<StarActionResult> {
+  if (!starEnabled()) {
+    return { ok: false, error: "请先在设置中启用星舵个人助理。" };
+  }
+  if (starSupervisor) await starSupervisor.stop({ timeoutMs: 2500 });
+  const result = await rollbackStarRuntime(starRuntimeRoot());
+  if (!result.ok) {
+    void broadcastStarStatus();
+    return { ok: false, error: result.error };
+  }
+  starAvailableVersion = result.pointer.version;
+  starStatus = {
+    ...starStatus,
+    state: "stopped",
+    entryUrl: null,
+    version: result.pointer.version,
+  };
+  reportStarProgress({
+    stage: "switching",
+    percent: null,
+    message: `已回滚到 v${result.pointer.version}。`,
+    version: result.pointer.version,
+  });
+  await restartStar();
+  return { ok: true };
+}
+
+/**
+ * Tray/menu action: run the CLI browser consent login and open the consent URL
+ * inside `bayclawView`, reusing the user's existing team-space session.
+ */
+async function linkStarToTeamWorkspace(): Promise<void> {
+  const config = currentConfig;
+  if (!config) return;
+  const result = await startStarCliConsentLogin({
+    serverUrl: config.serverUrl,
+    instanceId: starStatus.instanceId,
+    onConsentUrl: (url) => {
+      setActiveView("bayclaw");
+      void bayclawContents()?.loadURL(url).catch(() => undefined);
+    },
+  });
+  if (result.ok) {
+    void broadcastStarStatus();
+    return;
+  }
+  await showMessageBox({
+    type: "error",
+    title: `${APP_NAME} — Link Star to Team Workspace`,
+    message: "The Star CLI could not start the team login.",
+    detail: result.error,
+    buttons: ["OK"],
+  });
+}
+
+function handleTerminalChanges(): void {
+  const terminals = herdrBridge?.getTerminals() ?? [];
+  const blocked = new Set(
+    terminals
+      .filter((terminal) => terminal.alive && terminal.status === "blocked")
+      .map((terminal) => terminal.address),
+  );
+  const newlyBlocked = [...blocked].filter((address) => !herdrBlockedAddresses.has(address));
+  herdrBlockedAddresses = blocked;
+  pushMonitorSnapshot();
+  broadcastBadgeSummary();
+  refreshTray();
+  if (newlyBlocked.length === 0 || !Notification.isSupported()) return;
+  const notification = new Notification({
+    title: "本机 Agent 需要确认",
+    body: `${newlyBlocked.length} 个任务正在等待确认。`,
+  });
+  const release = (): void => {
+    activeNotifications.delete(notification);
+  };
+  notification.on("close", release);
+  notification.on("failed", release);
+  notification.on("click", () => {
+    release();
+    focusMainWindow();
+    setActiveView("monitor");
+  });
+  rememberActiveNotification(notification);
+  notification.show();
+}
+
+function notifyStarError(status: StarRuntimeStatus): void {
+  if (!Notification.isSupported()) return;
+  const notification = new Notification({
+    title: "星舵 Star",
+    body: status.error ?? "星舵运行异常。",
+  });
+  const release = (): void => {
+    activeNotifications.delete(notification);
+  };
+  notification.on("close", release);
+  notification.on("failed", release);
+  notification.on("click", () => {
+    release();
+    focusMainWindow();
+    setActiveView("star");
+  });
+  rememberActiveNotification(notification);
+  notification.show();
+}
+
+async function startLocalAgents(config: ShellConfig): Promise<void> {
+  if (config.herdr?.enabled === false) return;
+  try {
+    localAgents = discoverLocalAgents({
+      resourcesPath: process.resourcesPath,
+      env: process.env,
+    });
+    await writeLocalAgentRegistry(resolveLocalAgentRegistryPath(), localAgents);
+  } catch {
+    // A read-only home directory must not break startup.
+  }
+  pushMonitorSnapshot();
+  if (!herdrBridge) {
+    herdrBridge = new HerdrBridge({
+      resourcesPath: process.resourcesPath,
+      env: process.env,
+      onTerminalsChanged: () => handleTerminalChanges(),
+    });
+  }
+  void herdrBridge
+    .start()
+    .then(() => {
+      handleTerminalChanges();
+    })
+    .catch(() => undefined);
+}
+
+/** Stops the Star supervisor and Herdr bridge, bounded so quit never hangs. */
+async function stopStarAndHerdr(): Promise<void> {
+  const tasks: Array<Promise<unknown>> = [];
+  if (starSupervisor) tasks.push(starSupervisor.stop({ timeoutMs: 2500 }));
+  if (herdrBridge) tasks.push(herdrBridge.stop());
+  if (tasks.length === 0) return;
+  await Promise.race([
+    Promise.allSettled(tasks),
+    new Promise((resolve) => setTimeout(resolve, 3200)),
+  ]);
+}
+
+function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = windowStateFile ? loadWindowState(windowStateFile) : {};
   const displays = screen.getAllDisplays().map((display) => display.workArea);
   const primaryWorkArea = screen.getPrimaryDisplay().workArea;
   const resolved = resolveWindowOptions(saved, displays, primaryWorkArea);
@@ -721,37 +1519,94 @@ function createMainWindow(config: ShellConfig): BrowserWindow {
     show: false,
     title: APP_NAME,
     backgroundColor: "#0b0f14",
-    // The main window keeps its realtime socket alive while hidden to the tray.
-    webPreferences: secureWebPreferences("index.js", { backgroundThrottling: false }),
+    // The empty window hosts WebContentsView children; it holds no content.
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
 
   mainWindow = win;
-  win.once("ready-to-show", () => {
-    if (win.isDestroyed()) return;
+  railVisible = shouldShowRail(config, true);
+  activeView = startupViewResolved
+    ? resolveInitialView(config, lastDesktopView)
+    : resolveInitialView(config, null);
+  startupViewResolved = true;
+  herdrBlockedAddresses = new Set();
+
+  const reveal = (): void => {
+    if (win.isDestroyed() || win.isVisible()) return;
     if (resolved.isMaximized) win.maximize();
     if (resolved.isFullScreen) win.setFullScreen(true);
     win.show();
-  });
+  };
+  win.once("ready-to-show", reveal);
+  setTimeout(reveal, 1200);
+
   win.on("focus", () => {
     if (process.platform === "win32") win.flashFrame(false);
   });
   win.on("show", () => {
+    layoutViews();
     void flushPendingUpdatePrompt();
   });
   win.on("restore", () => {
     void flushPendingUpdatePrompt();
+    layoutViews();
   });
+  win.on("resize", () => layoutViews());
+  win.on("maximize", () => layoutViews());
+  win.on("unmaximize", () => layoutViews());
+  win.on("enter-full-screen", () => layoutViews());
+  win.on("leave-full-screen", () => layoutViews());
   win.on("closed", () => {
+    bayclawForeground?.dispose();
+    bayclawForeground = null;
+    bayclawView = null;
+    railView = null;
+    starView = null;
+    starStatusView = null;
+    monitorView = null;
     if (mainWindow === win) mainWindow = null;
   });
 
   if (windowStateFile) trackWindowState(win, windowStateFile);
-
   installHideOnClose(win);
-  attachNavigationGuards(win);
-  configureContentWindow(win);
-  scheduleStartupUpdateCheck(win);
-  loadServerIntoWindow(win, config);
+  attachNavigationGestures(win);
+
+  bayclawView = new WebContentsView({
+    webPreferences: secureWebPreferences("index.js", {
+      partition: "persist:bayclaw",
+      backgroundThrottling: false,
+    }),
+  });
+  win.contentView.addChildView(bayclawView);
+  attachNavigationGuards(win, bayclawView.webContents);
+  configureContentWindow(win, bayclawView.webContents);
+  bayclawForeground = installViewForegroundEvents(
+    win,
+    bayclawView.webContents,
+    () => activeView === "bayclaw",
+    WINDOW_FOREGROUND_CHANNEL,
+  );
+  bayclawView.webContents.once("did-finish-load", reveal);
+
+  if (railVisible) {
+    railView = new WebContentsView({
+      webPreferences: secureWebPreferences("rail.js"),
+    });
+    win.contentView.addChildView(railView);
+    void writeRailPageFile(app.getPath("userData"))
+      .then((pagePath) => railView?.webContents.loadFile(pagePath))
+      .then(() => broadcastBadgeSummary())
+      .catch(() => undefined);
+  }
+
+  if (config.star?.enabled === true) createStarView(win, config);
+  if (railVisible) ensureMonitorView();
+
+  layoutViews();
+  loadServerIntoWindow(win, bayclawView.webContents, config);
+  setActiveView(activeView);
+  if (bayclawView) scheduleStartupUpdateCheck(bayclawView.webContents);
+  void startLocalAgents(config);
   return win;
 }
 
@@ -787,14 +1642,19 @@ async function showSetupWindow(): Promise<void> {
     return;
   }
 
+  const workAreaHeight = screen.getPrimaryDisplay().workArea.height;
+  const setupHeight = Math.min(820, Math.max(640, workAreaHeight - 60));
+
   const win = new BrowserWindow({
-    width: 560,
-    height: 640,
-    resizable: false,
+    width: 600,
+    height: setupHeight,
+    minWidth: 520,
+    minHeight: 560,
+    resizable: true,
     minimizable: false,
     maximizable: false,
     show: false,
-    title: `${APP_NAME} — Server Settings`,
+    title: `${APP_NAME} — Settings`,
     backgroundColor: "#0b0f14",
     webPreferences: secureWebPreferences("setup.js"),
   });
@@ -878,14 +1738,26 @@ function flushPendingProtocolPaths(): void {
 function destroyMainWindowPreservingState(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
     mainWindow = null;
+    bayclawView = null;
+    railView = null;
+    starView = null;
+    starStatusView = null;
+    monitorView = null;
     return;
   }
   if (windowStateFile) {
     const state = snapshotWindowState(mainWindow);
     if (state) saveWindowStateSync(windowStateFile, state);
   }
+  bayclawForeground?.dispose();
+  bayclawForeground = null;
   mainWindow.destroy();
   mainWindow = null;
+  bayclawView = null;
+  railView = null;
+  starView = null;
+  starStatusView = null;
+  monitorView = null;
 }
 
 /** Persists geometry before the process exits for an update. */
@@ -1263,9 +2135,9 @@ async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
  * hours (plus on system wake) so tray-resident sessions still discover updates.
  * Development checkouts stay quiet unless explicitly opted in.
  */
-function scheduleStartupUpdateCheck(win: BrowserWindow): void {
+function scheduleStartupUpdateCheck(contents: WebContents): void {
   if (!app.isPackaged && process.env.BAYCLAW_CHECK_UPDATES_ON_START !== "1") return;
-  win.webContents.once("did-finish-load", () => {
+  contents.once("did-finish-load", () => {
     updateScheduler.start();
   });
 }
@@ -1274,7 +2146,7 @@ function stopUpdateScheduler(): void {
   updateScheduler.stop();
 }
 
-function applyConfig(config: ShellConfig): void {
+async function applyConfig(config: ShellConfig): Promise<void> {
   currentConfig = config;
   collabSpaceHostCache = "";
   collabSpaceHostPromise = null;
@@ -1282,7 +2154,7 @@ function applyConfig(config: ShellConfig): void {
   // Banners and pending updates from the previous server must not carry over.
   notificationSessionGeneration += 1;
   notificationGate.reset();
-  inboxOpenReadyWindows.clear();
+  inboxOpenReadyContents.clear();
   unreadBadgeCounts.clear();
   availableUpdateVersion = null;
   pendingUpdatePrompt = null;
@@ -1293,6 +2165,20 @@ function applyConfig(config: ShellConfig): void {
   stopUpdateScheduler();
   if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
   setupWindow = null;
+
+  // Tear down the previous runtime first so no stale view keeps reporting.
+  await stopStarAndHerdr();
+  starInstallProgress = null;
+  starAvailableVersion = null;
+  starStatus = {
+    state: "stopped",
+    mode: config.star?.mode ?? "local",
+    entryUrl: null,
+    workbenchPort: null,
+    gatewayPort: null,
+    instanceId: null,
+    version: null,
+  };
   destroyMainWindowPreservingState();
 
   createMainWindow(config);
@@ -1353,11 +2239,7 @@ function registerIpcHandlers(): void {
     if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
       throw new Error("Untrusted origin");
     }
-    const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-    if (!sourceWindow || sourceWindow.isDestroyed()) {
-      throw new Error("Window unavailable");
-    }
-    const started = downloadUrlSafely(sourceWindow.webContents, rawUrl, config.serverUrl);
+    const started = downloadUrlSafely(event.sender, rawUrl, config.serverUrl);
     if (!started) throw new Error("Invalid download URL");
   });
 
@@ -1366,10 +2248,7 @@ function registerIpcHandlers(): void {
     if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
       return;
     }
-    const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-    if (!sourceWindow || sourceWindow.isDestroyed() || sourceWindow === setupWindow) {
-      return;
-    }
+    if (!event.sender || event.sender === setupWindow?.webContents) return;
     const payload = parseNativeNotificationPayload(value);
     if (!payload || !Notification.isSupported()) return;
 
@@ -1384,16 +2263,20 @@ function registerIpcHandlers(): void {
     if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
       return;
     }
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed() || win === setupWindow) return;
-    unreadBadgeCounts.set(win, normalizeBadgeCount(rawCount));
+    if (!event.sender || event.sender === setupWindow?.webContents) return;
+    unreadBadgeCounts.set(event.sender, normalizeBadgeCount(rawCount));
     applyUnreadBadge();
+    broadcastBadgeSummary();
   });
 
   ipcMain.handle("shell:get-window-foreground", (event): boolean => {
     const config = currentConfig;
     if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
       return false;
+    }
+    const contents = bayclawContents();
+    if (contents && event.sender === contents) {
+      return activeView === "bayclaw" && windowForeground(mainWindow);
     }
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win === setupWindow) return false;
@@ -1405,10 +2288,9 @@ function registerIpcHandlers(): void {
     if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
       return;
     }
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed() || win === setupWindow) return;
-    if (ready === true) inboxOpenReadyWindows.add(win);
-    else inboxOpenReadyWindows.delete(win);
+    if (!event.sender || event.sender === setupWindow?.webContents) return;
+    if (ready === true) inboxOpenReadyContents.add(event.sender);
+    else inboxOpenReadyContents.delete(event.sender);
   });
 
   ipcMain.handle("shell:get-info", (event): ShellInfo => {
@@ -1442,7 +2324,7 @@ function registerIpcHandlers(): void {
       }
       try {
         const saved = await saveShellConfig(configPath(), validated.config);
-        applyConfig(saved);
+        await applyConfig(saved);
         return { ok: true };
       } catch (error) {
         return {
@@ -1452,21 +2334,417 @@ function registerIpcHandlers(): void {
       }
     },
   );
+
+  ipcMain.handle(
+    "shell:setup-detect-star",
+    async (event) => {
+      if (!setupWindow || event.sender !== setupWindow.webContents) {
+        return {
+          found: false,
+          instanceDir: "",
+          instanceId: null,
+          version: null,
+          workbenchPort: null,
+          gatewayPort: null,
+          running: false,
+          entryUrl: null,
+        };
+      }
+      return detectExistingHelixHelm({});
+    },
+  );
+
+  ipcMain.handle("shell:setup-check-star", async (event) => {
+    if (!setupWindow || event.sender !== setupWindow.webContents) {
+      return { ok: false, status: "error", error: "This window may not check the runtime." };
+    }
+    const config = currentConfig;
+    if (!config) {
+      return { ok: false, status: "error", error: "No server is configured yet." };
+    }
+    const result = await checkStarRuntimeUpdate({
+      serverUrl: config.serverUrl,
+      allowSelfSignedCert: config.allowSelfSignedCert,
+      runtimeRoot: starRuntimeRoot(),
+      shellVersion: app.getVersion(),
+      fetchImpl: getMainNetTransport().fetchText,
+      ...(config.star?.runtimeManifestPath
+        ? { manifestPath: config.star.runtimeManifestPath }
+        : {}),
+    });
+    if (result.status === "error") {
+      return { ok: false, status: result.status, error: result.error };
+    }
+    const canRollback = await canRollbackStarRuntime(starRuntimeRoot()).catch(
+      () => false,
+    );
+    if (result.status === "up-to-date") {
+      return {
+        ok: true,
+        status: result.status,
+        currentVersion: result.currentVersion,
+        latestVersion: result.latestVersion,
+        version: result.latestVersion,
+        canInstall: false,
+        canRollback,
+      };
+    }
+    if (result.status === "unsupported-platform") {
+      return {
+        ok: true,
+        status: result.status,
+        latestVersion: result.latestVersion,
+        targetKey: result.targetKey,
+        canInstall: false,
+        canRollback,
+      };
+    }
+    if (result.status === "incompatible-shell") {
+      return {
+        ok: true,
+        status: result.status,
+        latestVersion: result.latestVersion,
+        minShellVersion: result.minShellVersion,
+        shellVersion: result.shellVersion,
+        canInstall: false,
+        canRollback,
+      };
+    }
+    return {
+      ok: true,
+      status: result.status,
+      currentVersion: result.currentVersion,
+      latestVersion: result.version,
+      version: result.version,
+      notes: result.notes,
+      canInstall: true,
+      canRollback,
+    };
+  });
+
+  ipcMain.handle("shell:setup-install-star", async (event) => {
+    if (!setupWindow || event.sender !== setupWindow.webContents) {
+      return { ok: false, error: "This window may not install the runtime." };
+    }
+    return installStarRuntimeFromStatus();
+  });
+
+  ipcMain.handle("shell:setup-rollback-star", async (event) => {
+    if (!setupWindow || event.sender !== setupWindow.webContents) {
+      return { ok: false, error: "This window may not roll back the runtime." };
+    }
+    return rollbackStarRuntimeFromStatus();
+  });
+
+  // Local Star status page: every channel is gated on the exact view.
+  ipcMain.handle("star-status:get", async (event): Promise<StarStatusSnapshot | null> => {
+    if (!isTrustedStarStatusSender(event)) return null;
+    return buildStarStatusSnapshot();
+  });
+
+  ipcMain.handle("star-status:install", async (event) => {
+    if (!isTrustedStarStatusSender(event)) {
+      return { ok: false, error: "This view may not install the runtime." };
+    }
+    return installStarRuntimeFromStatus();
+  });
+
+  ipcMain.handle("star-status:attach", async (event) => {
+    if (!isTrustedStarStatusSender(event)) {
+      return { ok: false, error: "This view may not attach the runtime." };
+    }
+    return attachExistingStar();
+  });
+
+  ipcMain.handle("star-status:retry", async (event) => {
+    if (!isTrustedStarStatusSender(event)) {
+      return { ok: false, error: "This view may not restart the runtime." };
+    }
+    await restartStar();
+    return { ok: true };
+  });
+
+  ipcMain.handle("star-status:rollback", async (event) => {
+    if (!isTrustedStarStatusSender(event)) {
+      return { ok: false, error: "This view may not roll back the runtime." };
+    }
+    return rollbackStarRuntimeFromStatus();
+  });
+
+  ipcMain.handle("star-status:open-bayclaw", (event): void => {
+    if (!isTrustedStarStatusSender(event)) return;
+    setActiveView("bayclaw");
+  });
+
+  ipcMain.handle("star-status:open-settings", (event): void => {
+    if (!isTrustedStarStatusSender(event)) return;
+    void showSetupWindow();
+  });
+
+  // Rail bridge: reachable only from the local rail view.
+  ipcMain.handle("chrome:get-state", (event): ShellViewBadgeSummary => {
+    if (!senderMatchesView(event.sender, railView)) {
+      return {
+        activeView: "bayclaw",
+        starEnabled: false,
+        starState: "stopped",
+        bayclawUnread: 0,
+        starUnread: 0,
+        activeAgentCount: 0,
+        blockedAgentCount: 0,
+      };
+    }
+    return badgeSummary();
+  });
+
+  ipcMain.handle(
+    "chrome:select-view",
+    (event, rawView: unknown): void => {
+      if (!senderMatchesView(event.sender, railView)) return;
+      if (rawView === "star" || rawView === "bayclaw" || rawView === "monitor") {
+        setActiveView(rawView);
+      }
+    },
+  );
+
+  ipcMain.handle("chrome:open-settings", (event): void => {
+    if (!senderMatchesView(event.sender, railView)) return;
+    void showSetupWindow();
+  });
+
+  // Star bridge: reachable only from the Star view on a trusted Star origin.
+  ipcMain.handle(
+    "star:open-team-url",
+    (event, rawUrl: unknown): { ok: boolean } => {
+      const config = currentConfig;
+      if (!config || !isTrustedStarSender(event)) return { ok: false };
+      if (typeof rawUrl !== "string" || !isTrustedWebOrigin(rawUrl, config.serverUrl)) {
+        return { ok: false };
+      }
+      setActiveView("bayclaw");
+      void bayclawContents()?.loadURL(rawUrl).catch(() => undefined);
+      return { ok: true };
+    },
+  );
+
+  ipcMain.handle(
+    "star:open-team-path",
+    (event, rawPath: unknown): { ok: boolean } => {
+      const config = currentConfig;
+      if (!config || !isTrustedStarSender(event)) return { ok: false };
+      if (typeof rawPath !== "string" || !rawPath.trim()) return { ok: false };
+      const cleaned = rawPath.trim().replace(/^\/+/, "");
+      if (cleaned.split("/").includes("..")) return { ok: false };
+      let target: string;
+      try {
+        target = new URL(
+          cleaned,
+          `${config.serverUrl.replace(/\/+$/, "")}/`,
+        ).toString();
+      } catch {
+        return { ok: false };
+      }
+      if (!isTrustedWebOrigin(target, config.serverUrl)) return { ok: false };
+      setActiveView("bayclaw");
+      void bayclawContents()?.loadURL(target).catch(() => undefined);
+      return { ok: true };
+    },
+  );
+
+  ipcMain.handle("star:get-status", (event): StarRuntimeStatus => {
+    if (!isTrustedStarSender(event)) {
+      return {
+        state: "stopped",
+        mode: "local",
+        entryUrl: null,
+        workbenchPort: null,
+        gatewayPort: null,
+        instanceId: null,
+        version: null,
+      };
+    }
+    return starSupervisor?.getStatus() ?? starStatus;
+  });
+
+  ipcMain.handle("star:get-local-agents", (event) => {
+    if (!isTrustedStarSender(event)) return null;
+    return localAgents;
+  });
+
+  ipcMain.on("star:show-notification", (event, value: unknown) => {
+    if (!isTrustedStarSender(event)) return;
+    if (!value || typeof value !== "object") return;
+    const record = value as Record<string, unknown>;
+    if (typeof record.title !== "string" || typeof record.body !== "string") return;
+    if (!Notification.isSupported()) return;
+    const notification = new Notification({
+      title: record.title,
+      body: record.body,
+    });
+    const release = (): void => {
+      activeNotifications.delete(notification);
+    };
+    notification.on("close", release);
+    notification.on("failed", release);
+    notification.on("click", () => {
+      release();
+      focusMainWindow();
+      setActiveView("star");
+    });
+    rememberActiveNotification(notification);
+    notification.show();
+  });
+
+  ipcMain.on("star:set-unread-badge", (event, rawCount: unknown) => {
+    if (!isTrustedStarSender(event)) return;
+    starUnreadCount = normalizeBadgeCount(rawCount);
+    broadcastBadgeSummary();
+  });
+
+  ipcMain.handle("star:get-cli-link-status", async (event) => {
+    if (!isTrustedStarSender(event)) return null;
+    const config = currentConfig;
+    if (!config) return null;
+    return inspectStarCliLink({
+      serverUrl: config.serverUrl,
+      instanceId: starStatus.instanceId,
+      profileName: starProfileName(),
+    });
+  });
+
+  ipcMain.handle("star:link-team-cli", async (event) => {
+    if (!isTrustedStarSender(event)) {
+      return { ok: false, error: "Untrusted Star origin." };
+    }
+    await linkStarToTeamWorkspace();
+    return { ok: true };
+  });
+
+  // Monitor bridge: reachable only from the monitor view.
+  ipcMain.handle("monitor:get-snapshot", (event) => {
+    if (!senderMatchesView(event.sender, monitorView)) {
+      return {
+        herdrAvailable: false,
+        herdrAppAvailable: false,
+        agents: [],
+        terminals: [],
+      } satisfies MonitorSnapshot;
+    }
+    return buildMonitorSnapshot();
+  });
+
+  ipcMain.handle(
+    "monitor:read-output",
+    async (
+      event,
+      rawAddress: unknown,
+    ): Promise<{ ok: boolean; output: string; error?: string }> => {
+      if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
+        return { ok: false, output: "", error: "The monitor is unavailable." };
+      }
+      if (typeof rawAddress !== "string" || !rawAddress) {
+        return { ok: false, output: "", error: "Invalid terminal address." };
+      }
+      try {
+        const output = await herdrBridge.readTerminal(rawAddress);
+        return { ok: true, output };
+      } catch (error) {
+        return {
+          ok: false,
+          output: "",
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "monitor:interrupt",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
+        return { ok: false, error: "The monitor is unavailable." };
+      }
+      if (typeof rawAddress !== "string" || !rawAddress) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      try {
+        await herdrBridge.interruptTerminal(rawAddress);
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "monitor:kill",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
+        return { ok: false, error: "The monitor is unavailable." };
+      }
+      if (typeof rawAddress !== "string" || !rawAddress) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      try {
+        await herdrBridge.killTerminal(rawAddress);
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "monitor:open-in-herdr",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
+        return { ok: false, error: "The monitor is unavailable." };
+      }
+      if (typeof rawAddress !== "string" || !rawAddress) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      return herdrBridge.openInHerdrApp(rawAddress);
+    },
+  );
+
+  ipcMain.handle("monitor:refresh-agents", async (event) => {
+    if (!senderMatchesView(event.sender, monitorView)) return null;
+    try {
+      localAgents = discoverLocalAgents({
+        resourcesPath: process.resourcesPath,
+        env: process.env,
+      });
+      await writeLocalAgentRegistry(resolveLocalAgentRegistryPath(), localAgents);
+    } catch {
+      // Keep the previous registry when discovery cannot be persisted.
+    }
+    handleTerminalChanges();
+    return localAgents;
+  });
 }
 
 /**
- * The window menu actions target whatever content window has focus (the main
- * one or a same-origin child), never the local settings window.
+ * The window menu actions target the active view of the main window, or the
+ * focused same-origin child window; never the local settings window.
  */
-function activeContentWindow(): BrowserWindow | null {
+function activeContents(): WebContents | null {
   const focused = BrowserWindow.getFocusedWindow();
-  if (focused && !focused.isDestroyed() && focused !== setupWindow) return focused;
-  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
-  return null;
+  if (focused && !focused.isDestroyed() && focused !== setupWindow && focused !== mainWindow) {
+    return focused.webContents;
+  }
+  if (activeView === "star") return starView?.webContents ?? bayclawContents();
+  if (activeView === "monitor") return monitorView?.webContents ?? bayclawContents();
+  return bayclawContents();
 }
 
 function navigateHistory(direction: "back" | "forward"): void {
-  const history = activeContentWindow()?.webContents.navigationHistory;
+  const history = activeContents()?.navigationHistory;
   if (!history) return;
   if (direction === "back") {
     if (history.canGoBack()) history.goBack();
@@ -1476,19 +2754,19 @@ function navigateHistory(direction: "back" | "forward"): void {
 }
 
 async function copyCurrentUrl(): Promise<void> {
-  const win = activeContentWindow();
+  const contents = activeContents();
   const config = currentConfig;
-  if (!win || !config) return;
-  const url = win.webContents.getURL();
+  if (!contents || !config) return;
+  const url = contents.getURL();
   if (!isTrustedWebOrigin(url, config.serverUrl)) return;
   await clipboard.writeText(url).catch(() => undefined);
 }
 
 async function openCurrentPageInBrowser(): Promise<void> {
-  const win = activeContentWindow();
+  const contents = activeContents();
   const config = currentConfig;
-  if (!win || !config) return;
-  const url = win.webContents.getURL();
+  if (!contents || !config) return;
+  const url = contents.getURL();
   if (!isTrustedWebOrigin(url, config.serverUrl)) return;
   await openExternalSafely(url);
 }
@@ -1842,6 +3120,7 @@ function buildApplicationMenu(): void {
   const template = buildApplicationMenuTemplate({
     platform: process.platform,
     appName: APP_NAME,
+    starEnabled: currentConfig?.star?.enabled === true,
     actions: {
       openServerSettings: () => {
         void showSetupWindow();
@@ -1860,6 +3139,7 @@ function buildApplicationMenu(): void {
       openCurrentPageInBrowser: () => {
         void openCurrentPageInBrowser();
       },
+      selectView: (view) => setActiveView(view),
     },
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -1960,6 +3240,7 @@ if (!gotSingleInstanceLock) {
     isQuitting = true;
     flushWindowState();
     stopUpdateScheduler();
+    void stopStarAndHerdr();
     if (powerMonitorRegistered) {
       powerMonitorRegistered = false;
       powerMonitor.removeListener("resume", onSystemResume);

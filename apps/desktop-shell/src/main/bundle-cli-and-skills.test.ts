@@ -24,6 +24,13 @@ const bundler = requireFromHere("../../scripts/bundle-cli-and-skills.cjs") as {
     execFileSync?: unknown;
   }) => { version: string; commit: string; buildCommit: string; date: string };
   buildCliBinary: (options: Record<string, unknown>) => string;
+  hcBinaryNameForPlatform: (platform: string) => string;
+  resolveHcBinarySource: (options: {
+    shellRoot: string;
+    env: Record<string, string | undefined>;
+    platform: string;
+    archName: string;
+  }) => { sourcePath: string; version: string; commit: string } | null;
   bundleSkillTree: (options: {
     sourceDir: string;
     targetDir: string;
@@ -53,6 +60,13 @@ const bundler = requireFromHere("../../scripts/bundle-cli-and-skills.cjs") as {
       sha256: string;
       certificateCount: number;
     } | null;
+    herdrCore?: {
+      relativePath: string;
+      version: string;
+      commit: string;
+      platform: string;
+      arch: string;
+    };
   }>;
 };
 
@@ -445,5 +459,79 @@ describe("bundleCliAndSkills", () => {
       ),
     );
     expect(written.caCert).toBeUndefined();
+  });
+
+  it("bundles an explicit herdr-core hc binary and records it", async () => {
+    const appOutDir = makeTempDir();
+    const hcSource = writeFile(makeTempDir(), "hc", "#!/bin/sh\necho hc\n");
+    const manifest = await bundler.bundleCliAndSkills(makeContext(appOutDir), {
+      env: {
+        BAYCLAW_SKIP_CLI_BUNDLE: "1",
+        BAYCLAW_HC_BINARY_PATH: hcSource,
+        BAYCLAW_HC_VERSION: "0.1.23",
+        BAYCLAW_HC_COMMIT: "hcc0ffee",
+      },
+      skillSourceDir: REAL_SKILL_DIR,
+      shellRoot: makeTempDir(),
+    });
+
+    const resourcesDir = path.join(appOutDir, "resources");
+    const destHc = path.join(resourcesDir, "cli", "hc");
+    expect(manifest.herdrCore).toEqual({
+      relativePath: "cli/hc",
+      version: "0.1.23",
+      commit: "hcc0ffee",
+      platform: "linux",
+      arch: "x64",
+    });
+    expect(fs.readFileSync(destHc, "utf8")).toBe("#!/bin/sh\necho hc\n");
+    expect(fs.statSync(destHc).mode & 0o777).toBe(0o755);
+    expect(
+      JSON.parse(
+        fs.readFileSync(path.join(resourcesDir, "bundle-manifest.json"), "utf8"),
+      ).herdrCore,
+    ).toEqual(manifest.herdrCore);
+  });
+
+  it("bundles a pre-staged vendor hc binary", async () => {
+    const appOutDir = makeTempDir();
+    const shellRoot = makeTempDir();
+    writeFile(shellRoot, "vendor/hc/linux-x64/hc", "staged-hc");
+    const manifest = await bundler.bundleCliAndSkills(makeContext(appOutDir), {
+      env: { BAYCLAW_SKIP_CLI_BUNDLE: "1" },
+      skillSourceDir: REAL_SKILL_DIR,
+      shellRoot,
+    });
+    expect(manifest.herdrCore).toMatchObject({
+      relativePath: "cli/hc",
+      version: "unknown",
+      commit: "unknown",
+      platform: "linux",
+      arch: "x64",
+    });
+  });
+
+  it("packages successfully without an hc binary", async () => {
+    const appOutDir = makeTempDir();
+    const manifest = await bundler.bundleCliAndSkills(makeContext(appOutDir), {
+      env: { BAYCLAW_SKIP_CLI_BUNDLE: "1" },
+      skillSourceDir: REAL_SKILL_DIR,
+      shellRoot: makeTempDir(),
+    });
+    expect(manifest.herdrCore).toBeUndefined();
+    expect(fs.existsSync(path.join(appOutDir, "resources", "cli"))).toBe(false);
+  });
+
+  it("omits herdrCore when the explicit path is missing", async () => {
+    const appOutDir = makeTempDir();
+    const manifest = await bundler.bundleCliAndSkills(makeContext(appOutDir), {
+      env: {
+        BAYCLAW_SKIP_CLI_BUNDLE: "1",
+        BAYCLAW_HC_BINARY_PATH: path.join(appOutDir, "missing-hc"),
+      },
+      skillSourceDir: REAL_SKILL_DIR,
+      shellRoot: makeTempDir(),
+    });
+    expect(manifest.herdrCore).toBeUndefined();
   });
 });

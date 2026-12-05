@@ -29,33 +29,37 @@ export function renderSetupPageHtml(): string {
         --muted: #93a3b8;
         --accent: #4c9aff;
         --danger: #ff7a7a;
+        --ok: #57d6a4;
       }
       * { box-sizing: border-box; }
       body {
         margin: 0;
         min-height: 100vh;
         display: flex;
-        align-items: center;
+        align-items: flex-start;
         justify-content: center;
-        padding: 32px;
+        padding: 24px 28px;
+        overflow-y: auto;
         background: var(--bg);
         color: var(--text);
         font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       }
       main {
         width: 100%;
-        max-width: 460px;
-        padding: 28px;
+        max-width: 520px;
+        margin: auto 0;
+        padding: 24px 26px;
         border: 1px solid var(--border);
         border-radius: 14px;
         background: var(--panel);
       }
       h1 { margin: 0 0 4px; font-size: 20px; font-weight: 600; }
+      h2 { margin: 0 0 12px; font-size: 14px; font-weight: 600; }
       p.lead { margin: 0 0 24px; color: var(--muted); }
       label { display: block; margin-bottom: 18px; }
       .label-text { display: block; margin-bottom: 6px; font-weight: 600; }
       .label-hint { display: block; margin-bottom: 8px; color: var(--muted); font-size: 12px; }
-      input[type="url"], input[type="text"] {
+      input[type="url"], input[type="text"], select {
         width: 100%;
         padding: 9px 11px;
         border: 1px solid var(--border);
@@ -64,10 +68,28 @@ export function renderSetupPageHtml(): string {
         color: var(--text);
         font: inherit;
       }
-      input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+      select { appearance: none; }
+      input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
       .checkbox { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 18px; }
       .checkbox input { margin-top: 3px; }
       .checkbox span { color: var(--muted); }
+      .divider {
+        height: 1px;
+        margin: 22px 0 18px;
+        background: var(--border);
+      }
+      .section-title { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+      .section-note { margin: 0 0 16px; color: var(--muted); font-size: 12px; }
+      .detected {
+        margin: 0 0 16px;
+        padding: 9px 11px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: #0d131a;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .detected[data-found="true"] { color: var(--ok); border-color: #23503d; }
       button {
         width: 100%;
         padding: 10px 14px;
@@ -80,6 +102,47 @@ export function renderSetupPageHtml(): string {
         cursor: pointer;
       }
       button:disabled { opacity: 0.6; cursor: default; }
+      button.secondary {
+        border: 1px solid var(--border);
+        background: #0d131a;
+        color: var(--text);
+      }
+      .runtime {
+        margin: 0 0 18px;
+        padding: 12px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: #0d131a;
+      }
+      .runtime-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 6px;
+      }
+      .runtime-title { font-size: 13px; font-weight: 600; }
+      .runtime-state { font-size: 12px; color: var(--muted); }
+      .runtime-state[data-tone="ok"] { color: var(--ok); }
+      .runtime-state[data-tone="danger"] { color: var(--danger); }
+      .runtime-note { margin: 0 0 10px; }
+      .runtime-actions { display: flex; gap: 8px; }
+      .runtime-actions button { width: auto; flex: 1; padding: 8px 10px; font-size: 13px; }
+      .progress {
+        overflow: hidden;
+        height: 5px;
+        margin-top: 10px;
+        border-radius: 999px;
+        background: #1a2430;
+      }
+      .progress > span {
+        display: block;
+        height: 100%;
+        width: 0;
+        border-radius: inherit;
+        background: var(--accent);
+        transition: width 160ms ease-out;
+      }
       .error {
         margin: 0 0 16px;
         padding: 10px 12px;
@@ -89,6 +152,7 @@ export function renderSetupPageHtml(): string {
         color: var(--danger);
       }
       .footer { margin: 18px 0 0; color: var(--muted); font-size: 12px; }
+      [hidden] { display: none !important; }
     </style>
   </head>
   <body>
@@ -144,6 +208,90 @@ export function renderSetupPageHtml(): string {
           />
         </label>
 
+        <div class="divider"></div>
+
+        <h2 class="section-title">星舵个人助理（Star / HelixHelm）</h2>
+        <p class="section-note">
+          Adds a personal-assistant view beside the team space.
+          <span lang="zh-Hans">启用后可在星舵与团队空间之间切换。</span>
+        </p>
+
+        <div class="checkbox">
+          <input id="star-enabled" name="starEnabled" type="checkbox" />
+          <label for="star-enabled">
+            <span class="label-text">
+              Enable Star personal assistant · 启用星舵个人助理
+            </span>
+          </label>
+        </div>
+
+        <p id="star-detected" class="detected" data-found="false">
+          未检测到本机星舵实例
+        </p>
+
+        <div id="star-runtime" class="runtime" hidden>
+          <div class="runtime-head">
+            <span class="runtime-title">星舵运行时安装/更新 · Star runtime</span>
+            <span id="star-runtime-state" class="runtime-state">检查中…</span>
+          </div>
+          <p id="star-runtime-note" class="section-note runtime-note"></p>
+          <div class="runtime-actions">
+            <button id="star-install" class="secondary" type="button">
+              下载并安装
+            </button>
+            <button id="star-rollback" class="secondary" type="button" hidden>
+              回滚上一版本
+            </button>
+          </div>
+          <div id="star-progress" class="progress" hidden>
+            <span id="star-progress-bar"></span>
+          </div>
+        </div>
+
+        <label for="star-mode">
+          <span class="label-text">Mode · 运行模式</span>
+          <select id="star-mode" name="starMode">
+            <option value="attached">附着本机已有星舵 · Attached</option>
+            <option value="local">本机托管 · Local</option>
+            <option value="remote">连接远端专属星舵 · Remote</option>
+          </select>
+        </label>
+
+        <label id="star-remote-field" for="star-remote-url" hidden>
+          <span class="label-text">Remote Star URL · 远端星舵地址</span>
+          <input
+            id="star-remote-url"
+            name="starRemoteUrl"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://star.example.com"
+          />
+        </label>
+
+        <label for="star-landing">
+          <span class="label-text">Default Landing · 启动默认首屏</span>
+          <select id="star-landing" name="starLanding">
+            <option value="star">星舵 Star [默认]</option>
+            <option value="bayclaw">团队空间 Team Space</option>
+            <option value="last">上次停留 Last view</option>
+          </select>
+        </label>
+
+        <div class="divider"></div>
+
+        <h2 class="section-title">Herdr 本机 Agent 编排</h2>
+
+        <div class="checkbox">
+          <input id="herdr-enabled" name="herdrEnabled" type="checkbox" />
+          <label for="herdr-enabled">
+            <span class="label-text">
+              Enable Herdr (hc) local agent orchestration · 启用本机 Agent 编排监控
+            </span>
+          </label>
+        </div>
+
         <button id="submit" type="submit">Save &amp; Connect</button>
       </form>
 
@@ -158,8 +306,23 @@ export function renderSetupPageHtml(): string {
         var urlInput = document.getElementById("server-url");
         var certInput = document.getElementById("allow-self-signed");
         var hostInput = document.getElementById("collab-host");
+        var starEnabledInput = document.getElementById("star-enabled");
+        var starModeInput = document.getElementById("star-mode");
+        var starRemoteField = document.getElementById("star-remote-field");
+        var starRemoteInput = document.getElementById("star-remote-url");
+        var starLandingInput = document.getElementById("star-landing");
+        var herdrEnabledInput = document.getElementById("herdr-enabled");
+        var starDetected = document.getElementById("star-detected");
         var errorBox = document.getElementById("error");
         var submit = document.getElementById("submit");
+        var runtimeBox = document.getElementById("star-runtime");
+        var runtimeState = document.getElementById("star-runtime-state");
+        var runtimeNote = document.getElementById("star-runtime-note");
+        var starInstallButton = document.getElementById("star-install");
+        var starRollbackButton = document.getElementById("star-rollback");
+        var starProgress = document.getElementById("star-progress");
+        var starProgressBar = document.getElementById("star-progress-bar");
+        var runtimeBusy = false;
 
         function showError(message) {
           errorBox.textContent = message || "";
@@ -169,6 +332,213 @@ export function renderSetupPageHtml(): string {
         function setBusy(busy) {
           submit.disabled = busy;
           submit.textContent = busy ? "Connecting…" : "Save & Connect";
+        }
+
+        function syncRemoteField() {
+          starRemoteField.hidden = starModeInput.value !== "remote";
+        }
+
+        starModeInput.addEventListener("change", syncRemoteField);
+
+        function syncRuntimeVisibility() {
+          runtimeBox.hidden = starEnabledInput.checked !== true;
+          if (!runtimeBox.hidden) checkStarRuntime();
+        }
+
+        starEnabledInput.addEventListener("change", syncRuntimeVisibility);
+
+        function setRuntimeState(text, tone) {
+          runtimeState.textContent = text;
+          runtimeState.setAttribute("data-tone", tone || "idle");
+        }
+
+        function setRuntimeBusy(busy) {
+          runtimeBusy = busy;
+          starInstallButton.disabled = busy;
+          starRollbackButton.disabled = busy;
+        }
+
+        function renderStarCheck(summary) {
+          if (!summary || summary.ok !== true) {
+            setRuntimeState("不可用", "danger");
+            runtimeNote.textContent =
+              (summary && summary.error) || "无法获取星舵运行时更新源。";
+            starInstallButton.hidden = true;
+            starRollbackButton.hidden = true;
+            return;
+          }
+          if (summary.status === "up-to-date") {
+            setRuntimeState("已是最新", "ok");
+            runtimeNote.textContent =
+              "当前版本 v" + summary.currentVersion + "，无需更新。";
+            starInstallButton.hidden = true;
+            starRollbackButton.hidden = summary.canRollback !== true;
+            return;
+          }
+          if (summary.status === "unsupported-platform") {
+            setRuntimeState("不支持本机", "danger");
+            runtimeNote.textContent =
+              "服务器没有适用于 " + summary.targetKey + " 的星舵运行时。";
+            starInstallButton.hidden = true;
+            starRollbackButton.hidden = true;
+            return;
+          }
+          if (summary.status === "incompatible-shell") {
+            setRuntimeState("需要更新外壳", "danger");
+            runtimeNote.textContent =
+              "星舵 v" + summary.latestVersion + " 需要 BayClaw v" +
+              summary.minShellVersion + " 或更新版本。";
+            starInstallButton.hidden = true;
+            starRollbackButton.hidden = true;
+            return;
+          }
+          var isUpdate = summary.status === "update-available";
+          setRuntimeState(isUpdate ? "有可用更新" : "可安装", isUpdate ? "ok" : "idle");
+          runtimeNote.textContent = isUpdate
+            ? "当前 v" + (summary.currentVersion || "未安装") +
+              "，可更新到 v" + summary.version + "。"
+            : "尚未安装星舵运行时，可下载 v" + summary.version + "。";
+          starInstallButton.hidden = false;
+          starInstallButton.textContent = isUpdate
+            ? "更新到 v" + summary.version
+            : "下载并安装 v" + summary.version;
+          starRollbackButton.hidden = summary.canRollback !== true;
+        }
+
+        async function checkStarRuntime() {
+          if (
+            !window.shellSetupAPI ||
+            typeof window.shellSetupAPI.checkStarRuntime !== "function"
+          ) {
+            return;
+          }
+          if (runtimeBusy) return;
+          setRuntimeState("检查中…", "idle");
+          runtimeNote.textContent = "";
+          starProgress.hidden = true;
+          try {
+            renderStarCheck(await window.shellSetupAPI.checkStarRuntime());
+          } catch (error) {
+            renderStarCheck({ ok: false, error: String(error) });
+          }
+        }
+
+        function renderStarProgress(progress) {
+          if (!progress || typeof progress !== "object") return;
+          var active =
+            progress.stage === "checking" ||
+            progress.stage === "downloading" ||
+            progress.stage === "verifying" ||
+            progress.stage === "extracting" ||
+            progress.stage === "switching";
+          if (progress.stage === "error") {
+            starProgress.hidden = true;
+            setRuntimeState("安装失败", "danger");
+            runtimeNote.textContent = progress.message || "安装失败。";
+            return;
+          }
+          if (progress.stage === "ready") {
+            starProgress.hidden = true;
+            setRuntimeState("安装完成", "ok");
+            runtimeNote.textContent = progress.message || "星舵运行时已就绪。";
+            return;
+          }
+          if (!active) return;
+          starProgress.hidden = false;
+          var percent =
+            typeof progress.percent === "number"
+              ? Math.max(0, Math.min(100, progress.percent))
+              : null;
+          starProgressBar.style.width = percent === null ? "35%" : percent + "%";
+          setRuntimeState("正在安装…", "idle");
+          runtimeNote.textContent =
+            (progress.message || "正在安装星舵运行时…") +
+            (percent === null ? "" : " (" + percent + "%)");
+        }
+
+        async function runStarInstall() {
+          if (!window.shellSetupAPI || runtimeBusy) return;
+          showError("");
+          setRuntimeBusy(true);
+          setRuntimeState("正在安装…", "idle");
+          try {
+            var result = await window.shellSetupAPI.installStarRuntime();
+            if (!result || !result.ok) {
+              setRuntimeState("安装失败", "danger");
+              runtimeNote.textContent =
+                (result && result.error) || "星舵运行时安装失败。";
+            } else {
+              await checkStarRuntime();
+              await detectStar();
+            }
+          } catch (error) {
+            setRuntimeState("安装失败", "danger");
+            runtimeNote.textContent = String(error);
+          } finally {
+            setRuntimeBusy(false);
+          }
+        }
+
+        async function runStarRollback() {
+          if (!window.shellSetupAPI || runtimeBusy) return;
+          showError("");
+          setRuntimeBusy(true);
+          try {
+            var result = await window.shellSetupAPI.rollbackStarRuntime();
+            if (!result || !result.ok) {
+              setRuntimeState("回滚失败", "danger");
+              runtimeNote.textContent =
+                (result && result.error) || "无法回滚星舵运行时。";
+            } else {
+              await checkStarRuntime();
+            }
+          } catch (error) {
+            setRuntimeState("回滚失败", "danger");
+            runtimeNote.textContent = String(error);
+          } finally {
+            setRuntimeBusy(false);
+          }
+        }
+
+        if (starInstallButton) {
+          starInstallButton.addEventListener("click", function () {
+            void runStarInstall();
+          });
+        }
+        if (starRollbackButton) {
+          starRollbackButton.addEventListener("click", function () {
+            void runStarRollback();
+          });
+        }
+        if (
+          window.shellSetupAPI &&
+          typeof window.shellSetupAPI.onStarInstallProgress === "function"
+        ) {
+          window.shellSetupAPI.onStarInstallProgress(renderStarProgress);
+        }
+
+        function renderDetected(info) {
+          var running = info && info.running === true;
+          var port = info && typeof info.workbenchPort === "number" ? info.workbenchPort : null;
+          var version = info && info.version ? " · v" + info.version : "";
+          starDetected.setAttribute("data-found", running ? "true" : "false");
+          starDetected.textContent = running && port
+            ? "已检测到本机星舵运行中 (http://127.0.0.1:" + port + ")" + version
+            : info && info.found
+              ? "已检测到本机星舵安装，但当前未运行" + version
+              : "未检测到本机星舵实例";
+        }
+
+        async function detectStar() {
+          if (!window.shellSetupAPI || typeof window.shellSetupAPI.detectStar !== "function") {
+            return;
+          }
+          try {
+            renderDetected(await window.shellSetupAPI.detectStar());
+          } catch (error) {
+            starDetected.setAttribute("data-found", "false");
+            starDetected.textContent = "无法检测本机星舵实例";
+          }
         }
 
         async function loadConfig() {
@@ -182,7 +552,19 @@ export function renderSetupPageHtml(): string {
               urlInput.value = config.serverUrl || "";
               certInput.checked = config.allowSelfSignedCert === true;
               hostInput.value = config.collabSpaceHostOverride || "";
+              var star = config.star;
+              if (star) {
+                starEnabledInput.checked = star.enabled === true;
+                starModeInput.value = star.mode || "attached";
+                starRemoteInput.value = star.remoteUrl || "";
+                starLandingInput.value = star.defaultLanding || "star";
+              }
+              var herdr = config.herdr;
+              if (herdr) herdrEnabledInput.checked = herdr.enabled !== false;
             }
+            syncRemoteField();
+            syncRuntimeVisibility();
+            await detectStar();
           } catch (error) {
             showError(String(error));
           }
@@ -196,7 +578,17 @@ export function renderSetupPageHtml(): string {
             var result = await window.shellSetupAPI.saveConfig({
               serverUrl: urlInput.value,
               allowSelfSignedCert: certInput.checked,
-              collabSpaceHostOverride: hostInput.value
+              collabSpaceHostOverride: hostInput.value,
+              star: {
+                enabled: starEnabledInput.checked,
+                mode: starModeInput.value,
+                defaultLanding: starLandingInput.value,
+                remoteUrl: starRemoteInput.value
+              },
+              herdr: {
+                enabled: herdrEnabledInput.checked,
+                autoDiscoverAgents: true
+              }
             });
             if (!result || !result.ok) {
               showError((result && result.error) || "Could not save the configuration.");

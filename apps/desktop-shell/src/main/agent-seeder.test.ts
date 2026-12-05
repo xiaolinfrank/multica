@@ -816,6 +816,82 @@ describe("bundle manifest handling and the orchestrator", () => {
     expect(persisted.pathConfiguredOnce).toBe(true);
   });
 
+  it("seeds the optional herdr-core hc binary with the same guardrails", () => {
+    const { resourcesDir } = prepareResources();
+    const hcSource = writeFile(resourcesDir, "cli/hc", "hc-binary");
+    const manifestPath = path.join(resourcesDir, "bundle-manifest.json");
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    manifest.herdrCore = {
+      relativePath: "cli/hc",
+      version: "0.1.23",
+      commit: "hcc0ffee",
+      sha256: computeFileSha256(hcSource),
+      platform: "darwin",
+      arch: "arm64",
+    };
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    expect(readBundleManifest(resourcesDir).manifest?.herdrCore).toMatchObject({
+      relativePath: "cli/hc",
+      version: "0.1.23",
+    });
+
+    const home = makeTempDir();
+    const userDataDir = makeTempDir();
+    const report = seedBundledCliAndSkills({
+      resourcesDir,
+      userDataDir,
+      platform: "darwin",
+      homeDir: home,
+      env: { PATH: "/usr/bin:/bin" },
+      ensurePath: false,
+    });
+
+    expect(report.herdrCore).toMatchObject({
+      status: "installed",
+      targetPath: path.join(home, ".local", "bin", "hc"),
+      version: "0.1.23",
+    });
+    expect(fs.readFileSync(path.join(home, ".local", "bin", "hc"), "utf8")).toBe(
+      "hc-binary",
+    );
+    const state = JSON.parse(
+      fs.readFileSync(path.join(userDataDir, SEED_STATE_FILENAME), "utf8"),
+    ) as AgentSeedState;
+    expect(state.lastSeededHcSha256).toBe(computeFileSha256(hcSource));
+
+    // A user-managed hc is never overwritten.
+    fs.writeFileSync(path.join(home, ".local", "bin", "hc"), "custom-hc");
+    const second = seedBundledCliAndSkills({
+      resourcesDir,
+      userDataDir,
+      platform: "darwin",
+      homeDir: home,
+      env: { PATH: "/usr/bin:/bin" },
+      ensurePath: false,
+    });
+    expect(second.herdrCore?.status).toBe("skipped_user_managed");
+    expect(fs.readFileSync(path.join(home, ".local", "bin", "hc"), "utf8")).toBe(
+      "custom-hc",
+    );
+  });
+
+  it("leaves herdrCore null when the bundle has no hc binary", () => {
+    const { resourcesDir } = prepareResources();
+    const report = seedBundledCliAndSkills({
+      resourcesDir,
+      userDataDir: makeTempDir(),
+      platform: "darwin",
+      homeDir: makeTempDir(),
+      env: { PATH: "/usr/bin:/bin" },
+      ensurePath: false,
+    });
+    expect(report.herdrCore).toBeNull();
+  });
+
   it("formats a compact summary with PATH setup and custom skips", () => {
     const report: SeedRunReport = {
       available: true,

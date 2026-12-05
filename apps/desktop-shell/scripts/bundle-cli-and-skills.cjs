@@ -59,6 +59,44 @@ function binaryNameForPlatform(platform) {
   return platform === "win32" || platform === "windows" ? "multica.exe" : "multica";
 }
 
+function hcBinaryNameForPlatform(platform) {
+  return platform === "win32" || platform === "windows" ? "hc.exe" : "hc";
+}
+
+/**
+ * Finds the optional herdr-core (`hc`) binary. `BAYCLAW_HC_BINARY_PATH` wins;
+ * otherwise a pre-staged `vendor/hc/<platform>-<arch>/hc[.exe]` is used. A
+ * missing binary is not an error: packaging simply omits `herdrCore`.
+ */
+function resolveHcBinarySource({ shellRoot, env, platform, archName }) {
+  const explicit =
+    typeof env.BAYCLAW_HC_BINARY_PATH === "string"
+      ? env.BAYCLAW_HC_BINARY_PATH.trim()
+      : "";
+  if (explicit) {
+    return {
+      sourcePath: explicit,
+      version: env.BAYCLAW_HC_VERSION || "custom",
+      commit: env.BAYCLAW_HC_COMMIT || "unknown",
+    };
+  }
+  const staged = path.join(
+    shellRoot,
+    "vendor",
+    "hc",
+    `${platform}-${archName}`,
+    hcBinaryNameForPlatform(platform),
+  );
+  if (fs.existsSync(staged)) {
+    return {
+      sourcePath: staged,
+      version: env.BAYCLAW_HC_VERSION || "unknown",
+      commit: env.BAYCLAW_HC_COMMIT || "unknown",
+    };
+  }
+  return null;
+}
+
 function comparePaths(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -332,9 +370,47 @@ async function bundleCliAndSkills(context, options = {}) {
     );
   }
 
+  let herdrCoreManifest = null;
+  const hcSource = resolveHcBinarySource({ shellRoot, env, platform, archName });
+  if (hcSource) {
+    if (!fs.existsSync(hcSource.sourcePath)) {
+      console.warn(
+        `[desktop-shell] BAYCLAW_HC_BINARY_PATH does not exist; packaging without herdr-core: ${hcSource.sourcePath}`,
+      );
+    } else {
+      const hcDir = path.join(resourcesDir, "cli");
+      const hcName = hcBinaryNameForPlatform(platform);
+      const destHcPath = path.join(hcDir, hcName);
+      copyFilePreservingMode(hcSource.sourcePath, destHcPath);
+      if (platform !== "win32") fs.chmodSync(destHcPath, 0o755);
+      if (platform === "darwin" && process.platform === "darwin") {
+        try {
+          execFileSync("codesign", ["-s", "-", "--force", destHcPath], {
+            stdio: "pipe",
+          });
+        } catch (error) {
+          console.warn(
+            `[desktop-shell] Could not ad-hoc sign the bundled hc: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+      herdrCoreManifest = {
+        relativePath: `cli/${hcName}`,
+        version: hcSource.version,
+        commit: hcSource.commit,
+        platform,
+        arch: archName,
+      };
+      console.log(
+        `[desktop-shell] Bundled herdr-core hc ${hcSource.version} (${platform}/${archName}) into ${destHcPath}`,
+      );
+    }
+  }
+
   const caFound = bundleDefaults.resolveCaCertSource({ shellRoot, env });
-  let caCertManifest = null;
-  if (caFound) {
+  let caCertManifest = null;  if (caFound) {
     const validated = bundleDefaults.loadAndValidateCaCertFile(caFound.sourcePath);
     const destCaDir = path.join(resourcesDir, "certs");
     const destCaPath = path.join(destCaDir, "bayclaw-ca.pem");
@@ -366,6 +442,7 @@ async function bundleCliAndSkills(context, options = {}) {
       },
     ],
     ...(caCertManifest ? { caCert: caCertManifest } : {}),
+    ...(herdrCoreManifest ? { herdrCore: herdrCoreManifest } : {}),
   };
 
   const manifestPath = path.join(resourcesDir, "bundle-manifest.json");
@@ -381,6 +458,8 @@ bundleCliAndSkills.default = bundleCliAndSkills;
 bundleCliAndSkills.bundleCliAndSkills = bundleCliAndSkills;
 bundleCliAndSkills.resolveGoTarget = resolveGoTarget;
 bundleCliAndSkills.binaryNameForPlatform = binaryNameForPlatform;
+bundleCliAndSkills.hcBinaryNameForPlatform = hcBinaryNameForPlatform;
+bundleCliAndSkills.resolveHcBinarySource = resolveHcBinarySource;
 bundleCliAndSkills.collectSkillFiles = collectSkillFiles;
 bundleCliAndSkills.computeDirectorySha256 = computeDirectorySha256;
 bundleCliAndSkills.computeFileSha256 = computeFileSha256;

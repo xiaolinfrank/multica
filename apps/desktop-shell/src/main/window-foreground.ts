@@ -47,3 +47,46 @@ export function installWindowForegroundEvents(
     for (const event of events) win.removeListener(event, report);
   };
 }
+
+export interface ViewForegroundTarget {
+  send(channel: string, ...args: unknown[]): void;
+}
+
+export interface ViewForegroundHandle {
+  /** Re-evaluates immediately after the active view changes. */
+  notify: () => void;
+  dispose: () => void;
+}
+
+/**
+ * Foreground signalling for a `WebContentsView` inside a shared window. The
+ * view counts as foreground only while its window is foreground *and* that
+ * view is the active one, so switching to Star or the monitor tells BayClaw it
+ * lost focus without closing the window.
+ */
+export function installViewForegroundEvents(
+  win: ForegroundWindow,
+  targetWebContents: ViewForegroundTarget,
+  isViewActive: () => boolean,
+  channel: string = WINDOW_FOREGROUND_CHANNEL,
+): ViewForegroundHandle {
+  let lastState: boolean | null = null;
+
+  const report = (): void => {
+    if (win.isDestroyed()) return;
+    const state = windowForeground(win) && isViewActive();
+    if (state === lastState) return;
+    lastState = state;
+    targetWebContents.send(channel, state);
+  };
+
+  const events = ["focus", "blur", "show", "hide", "minimize", "restore"];
+  for (const event of events) win.on(event, report);
+
+  return {
+    notify: report,
+    dispose: () => {
+      for (const event of events) win.removeListener(event, report);
+    },
+  };
+}

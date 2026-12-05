@@ -276,6 +276,11 @@ export interface InstallContextMenuOptions {
   getServerUrl: () => string | null;
   openNewWindow: (url: string) => void;
   isInspectEnabled: (webContents: WebContents) => boolean;
+  /**
+   * The content to attach to. Defaults to `win.webContents`; pass a
+   * `WebContentsView`'s contents so the menu still pops up on the window.
+   */
+  webContents?: WebContents;
 }
 
 /** Electron is required lazily so Node tests can import the builder above. */
@@ -289,7 +294,7 @@ function createActionHost(
   electron: typeof import("electron"),
   options: InstallContextMenuOptions,
 ): ContextMenuActionHost {
-  const webContents = win.webContents;
+  const webContents = options.webContents ?? win.webContents;
   return {
     openExternal: (url) => {
       void openExternalSafely(url);
@@ -377,9 +382,10 @@ export function installContextMenu(
   options: InstallContextMenuOptions,
 ): void {
   const electron = electronRuntime();
+  const targetContents = options.webContents ?? win.webContents;
 
-  win.webContents.on("context-menu", (_event, params) => {
-    const webContents = win.webContents;
+  targetContents.on("context-menu", (_event, params) => {
+    const webContents = targetContents;
     const serverUrl = options.getServerUrl();
     const entries = buildContextMenuEntries(
       {

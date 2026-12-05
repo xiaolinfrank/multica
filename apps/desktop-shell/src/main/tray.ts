@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { MenuItemConstructorOptions } from "electron";
+import type { StarLifecycleState } from "../shared/types";
 
 /**
  * System tray icon, tooltip, and menu. The menu is a pure template so it can be
@@ -48,6 +49,10 @@ export interface TrayMenuActions {
   checkForUpdates: () => void;
   openServerSettings: () => void;
   quit: () => void;
+  openStar?: () => void;
+  openMonitor?: () => void;
+  restartStar?: () => void;
+  linkStarWorkspace?: () => void;
 }
 
 export interface BuildTrayMenuOptions {
@@ -57,6 +62,10 @@ export interface BuildTrayMenuOptions {
   configured: boolean;
   /** Latest update version discovered silently in the background, if any. */
   availableUpdateVersion?: string | null;
+  /** Adds the Star/monitor entries; omitted or false keeps the default menu. */
+  starEnabled?: boolean;
+  starState?: StarLifecycleState;
+  activeAgentCount?: number;
   actions: TrayMenuActions;
 }
 
@@ -71,13 +80,47 @@ export function buildTrayMenuTemplate(
   options: BuildTrayMenuOptions,
 ): MenuItemConstructorOptions[] {
   const { appName, unreadCount, configured, availableUpdateVersion, actions } = options;
-  return [
+  const starEnabled = options.starEnabled === true;
+  const template: MenuItemConstructorOptions[] = [
     { label: `Open ${appName}`, click: () => actions.openApp() },
     {
       label: formatInboxMenuLabel(unreadCount),
       enabled: configured,
       click: () => actions.openInbox(),
     },
+  ];
+
+  if (starEnabled) {
+    if (actions.openStar) {
+      template.push({
+        label: "Open Star Assistant",
+        click: () => actions.openStar?.(),
+      });
+    }
+    if (actions.openMonitor) {
+      const count = Math.max(0, Math.floor(options.activeAgentCount ?? 0));
+      template.push({
+        label: `Local Agents (${count} running)`,
+        click: () => actions.openMonitor?.(),
+      });
+    }
+    if (actions.restartStar) {
+      const state = options.starState;
+      template.push({
+        label: state === "starting" ? "Star Starting…" : "Restart Star",
+        enabled: state !== "starting",
+        click: () => actions.restartStar?.(),
+      });
+    }
+    if (actions.linkStarWorkspace) {
+      template.push({
+        label: "Link Star to Team Workspace…",
+        click: () => actions.linkStarWorkspace?.(),
+      });
+    }
+  }
+
+  template.push(
     { type: "separator" },
     {
       label: formatUpdateMenuLabel(availableUpdateVersion),
@@ -86,5 +129,6 @@ export function buildTrayMenuTemplate(
     { label: "Server Settings…", click: () => actions.openServerSettings() },
     { type: "separator" },
     { label: `Quit ${appName}`, click: () => actions.quit() },
-  ];
+  );
+  return template;
 }

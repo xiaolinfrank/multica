@@ -1,0 +1,40 @@
+import { contextBridge, ipcRenderer } from "electron";
+import type { DesktopViewId, ShellViewBadgeSummary } from "../shared/types";
+
+const STATE_CHANGED_CHANNEL = "chrome:state-changed";
+
+function isBadgeSummary(value: unknown): value is ShellViewBadgeSummary {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.activeView === "string" &&
+    typeof candidate.starEnabled === "boolean" &&
+    typeof candidate.starState === "string" &&
+    typeof candidate.bayclawUnread === "number" &&
+    typeof candidate.starUnread === "number" &&
+    typeof candidate.activeAgentCount === "number" &&
+    typeof candidate.blockedAgentCount === "number"
+  );
+}
+
+/**
+ * The narrow bridge for the local navigation rail. The rail is served from a
+ * private local file and never receives Node, Electron, or a remote origin.
+ */
+const shellChromeAPI = {
+  getState: (): Promise<ShellViewBadgeSummary> => ipcRenderer.invoke("chrome:get-state"),
+  onStateChanged: (callback: (state: ShellViewBadgeSummary) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: unknown): void => {
+      if (isBadgeSummary(state)) callback(state);
+    };
+    ipcRenderer.on(STATE_CHANGED_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(STATE_CHANGED_CHANNEL, handler);
+    };
+  },
+  selectView: (view: DesktopViewId): Promise<void> =>
+    ipcRenderer.invoke("chrome:select-view", view),
+  openSettings: (): Promise<void> => ipcRenderer.invoke("chrome:open-settings"),
+};
+
+contextBridge.exposeInMainWorld("shellChromeAPI", shellChromeAPI);

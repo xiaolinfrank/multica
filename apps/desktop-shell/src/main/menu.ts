@@ -1,4 +1,5 @@
 import type { MenuItemConstructorOptions } from "electron";
+import type { DesktopViewId } from "../shared/types";
 
 export interface ApplicationMenuActions {
   openServerSettings: () => void;
@@ -8,18 +9,47 @@ export interface ApplicationMenuActions {
   goForward: () => void;
   copyCurrentUrl: () => void;
   openCurrentPageInBrowser: () => void;
+  selectView?: (view: DesktopViewId) => void;
 }
 
 export interface BuildApplicationMenuOptions {
   platform: NodeJS.Platform;
   appName: string;
+  starEnabled?: boolean;
   actions: ApplicationMenuActions;
 }
 
-function viewMenu(): MenuItemConstructorOptions {
+function viewMenu(
+  actions: ApplicationMenuActions,
+  starEnabled?: boolean,
+): MenuItemConstructorOptions {
+  const viewItems: MenuItemConstructorOptions[] = [];
+  if (actions.selectView) {
+    const select = actions.selectView;
+    viewItems.push(
+      {
+        label: "Star Assistant",
+        accelerator: "CmdOrCtrl+1",
+        enabled: starEnabled !== false,
+        click: () => select("star"),
+      },
+      {
+        label: "Team Space",
+        accelerator: "CmdOrCtrl+2",
+        click: () => select("bayclaw"),
+      },
+      {
+        label: "Local Agents Monitor",
+        accelerator: "CmdOrCtrl+3",
+        click: () => select("monitor"),
+      },
+      { type: "separator" },
+    );
+  }
   return {
     label: "View",
     submenu: [
+      ...viewItems,
       { role: "reload" },
       { role: "forceReload" },
       { role: "toggleDevTools" },
@@ -129,7 +159,7 @@ export function buildApplicationMenuTemplate(
   return [
     appMenu(isMac, appName, actions),
     { role: "editMenu" },
-    viewMenu(),
+    viewMenu(actions, options.starEnabled),
     navigateMenu(isMac, actions),
     { role: "windowMenu" },
   ];

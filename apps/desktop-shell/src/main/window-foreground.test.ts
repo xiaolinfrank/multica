@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   WINDOW_FOREGROUND_CHANNEL,
+  installViewForegroundEvents,
   installWindowForegroundEvents,
   windowForeground,
   type ForegroundWindow,
@@ -143,6 +144,41 @@ describe("installWindowForegroundEvents", () => {
     const win = new FakeWindow();
     const dispose = installWindowForegroundEvents(win);
     dispose();
+    for (const event of ["focus", "blur", "show", "hide", "minimize", "restore"]) {
+      expect(win.listenerCount(event)).toBe(0);
+    }
+  });
+});
+
+describe("installViewForegroundEvents", () => {
+  it("reports true only while the view is active", () => {
+    const win = new FakeWindow();
+    let active = true;
+    const handle = installViewForegroundEvents(win, win.webContents, () => active);
+
+    handle.notify();
+    expect(win.sent).toEqual([
+      { channel: WINDOW_FOREGROUND_CHANNEL, args: [true] },
+    ]);
+
+    active = false;
+    win.emit("focus");
+    expect(win.sent[1]?.args).toEqual([false]);
+
+    active = true;
+    handle.notify();
+    expect(win.sent[2]?.args).toEqual([true]);
+    handle.dispose();
+  });
+
+  it("deduplicates and removes listeners on dispose", () => {
+    const win = new FakeWindow();
+    const handle = installViewForegroundEvents(win, win.webContents, () => true);
+    win.emit("focus");
+    win.emit("show");
+    expect(win.sent).toHaveLength(1);
+
+    handle.dispose();
     for (const event of ["focus", "blur", "show", "hide", "minimize", "restore"]) {
       expect(win.listenerCount(event)).toBe(0);
     }

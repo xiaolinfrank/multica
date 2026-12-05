@@ -152,4 +152,78 @@ describe("buildTrayMenuTemplate", () => {
     expect(actions.openServerSettings).toHaveBeenCalledTimes(1);
     expect(actions.quit).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps the default menu when Star is disabled", () => {
+    const template = buildTrayMenuTemplate({
+      appName: "BayClaw",
+      unreadCount: 0,
+      configured: true,
+      starEnabled: false,
+      actions: createActions(),
+    });
+    expect(
+      template.map((item) => (item.type === "separator" ? "---" : item.label)),
+    ).toEqual([
+      "Open BayClaw",
+      "Open Inbox",
+      "---",
+      "Check for Updates…",
+      "Server Settings…",
+      "---",
+      "Quit BayClaw",
+    ]);
+  });
+
+  it("adds Star, monitor, and restart entries when Star is enabled", () => {
+    const actions = {
+      ...createActions(),
+      openStar: vi.fn(),
+      openMonitor: vi.fn(),
+      restartStar: vi.fn(),
+    };
+    const template = buildTrayMenuTemplate({
+      appName: "BayClaw",
+      unreadCount: 0,
+      configured: true,
+      starEnabled: true,
+      starState: "running",
+      activeAgentCount: 3,
+      actions,
+    });
+
+    expect(
+      template.map((item) => (item.type === "separator" ? "---" : item.label)),
+    ).toEqual([
+      "Open BayClaw",
+      "Open Inbox",
+      "Open Star Assistant",
+      "Local Agents (3 running)",
+      "Restart Star",
+      "---",
+      "Check for Updates…",
+      "Server Settings…",
+      "---",
+      "Quit BayClaw",
+    ]);
+
+    invoke(labelled(template, "Open Star Assistant"));
+    invoke(labelled(template, "Local Agents (3 running)"));
+    invoke(labelled(template, "Restart Star"));
+    expect(actions.openStar).toHaveBeenCalledTimes(1);
+    expect(actions.openMonitor).toHaveBeenCalledTimes(1);
+    expect(actions.restartStar).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables Restart Star while the runtime is starting", () => {
+    const actions = { ...createActions(), restartStar: vi.fn() };
+    const template = buildTrayMenuTemplate({
+      appName: "BayClaw",
+      unreadCount: 0,
+      configured: true,
+      starEnabled: true,
+      starState: "starting",
+      actions,
+    });
+    expect(labelled(template, "Star Starting…").enabled).toBe(false);
+  });
 });

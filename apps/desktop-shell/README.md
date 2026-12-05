@@ -59,6 +59,75 @@ apps/desktop-shell/
   window gets the settings preload; a served page can never rewrite the server
   URL or turn on certificate trust.
 
+## Unified desktop shell (Star / Team Space / Local Agents)
+
+The same window can host up to three destinations, selected from a 52 px rail:
+
+| View | Source | Preload |
+| --- | --- | --- |
+| Star (星舵 / HelixHelm) | Managed local runtime, attached local instance, or a remote HTTPS deployment | `star.js` |
+| Team Space | The configured BayClaw `serverUrl` | `index.js` |
+| Local Agents (本机执行监控) | A local `file://` page fed by Herdr (`hc`) | `monitor.js` |
+
+- The rail, monitor, and Star status screens are local `file://` documents with
+  a strict CSP (`default-src 'none'`), no remote assets, and `textContent`-only
+  rendering.
+- `star` configuration: `enabled`, `mode` (`local` / `attached` / `remote`),
+  `defaultLanding`, optional `instanceDir`, optional `remoteUrl`, and an
+  optional `runtimeManifestPath`.
+- `herdr` configuration: `enabled` and `autoDiscoverAgents`. The bundled `hc`
+  binary is found through the packaged resources or `BAYCLAW_HC_BINARY_PATH`.
+- When the managed runtime is not running, the Star destination shows a local
+  status screen (`未安装` / `正在安装` / `正在启动` / `连接失败` / `已停止`) with
+  one-click install, attach, retry, rollback, and "open Team Space" actions.
+
+### Managed Star runtime layout
+
+```text
+<runtimeRoot>/
+  current.json                      # { schemaVersion: 1, version, runtimeDir, sha256, installedAt, previous… }
+  releases/<version>/
+    runtime-manifest.json           # entry: { node, gateway, workbench }
+    node/ openclaw/ application/
+    bin/openclaw-gateway.mjs
+    bin/workbench.mjs
+```
+
+The layout contains **no symbolic links**, so Windows works without
+Administrator or Developer Mode. Installs verify the SHA-256 (and an optional
+Ed25519 signature) of the archive, reject absolute paths, `..` traversal, and
+symlinks before switching `current.json`; the previous release stays on disk for
+rollback.
+
+### Dual-track update feeds
+
+| Track | Manifest | Artifact |
+| --- | --- | --- |
+| Shell | `/downloads/shell/latest.json` | macOS zip / Windows NSIS |
+| Star runtime | `/downloads/star-runtime/latest.json` | per-platform `tar.gz` / `zip` |
+
+Both feeds are fetched through the same `electron.net` transport, follow at most
+three same-origin redirects, and never trust a cross-origin URL.
+
+### Cross-origin IPC isolation
+
+`star.js` is attached to the Star view and is the only preload that can raise
+Star notifications, set its unread badge, open team links, or start the CLI
+consent login; every call re-checks the sender's exact loopback/remote origin.
+The local status screen uses a separate `star-status.js` preload whose channels
+are accepted only from that exact `file://` view, so a remote or loopback Star
+page never receives install, rollback, or settings capabilities.
+
+### Team CLI profile sync
+
+"Link Star to Team Workspace…" (tray) runs `multica`'s browser consent login
+against the configured server. It non-destructively aligns
+`~/.multica/profiles/helixhelm-<instance>/config.json` with the shell's server
+and enterprise CA while preserving an existing token and workspace, and never
+copies a token from the global `~/.multica/config.json`. The first same-origin
+consent URL opens inside the Team Space view, reusing the user's signed-in
+session.
+
 ## Native notifications, badges, and background keepalive
 
 The web UI calls `window.desktopAPI.showNotification(payload)` for a new inbox

@@ -45,6 +45,8 @@ export interface BundleManifest {
   cli: BundledCliManifest | null;
   skills: BundledSkillManifest[];
   caCert?: BundledCaCertManifest | null;
+  /** Optional bundled `hc` (herdr-core) binary; absent is valid. */
+  herdrCore?: BundledCliManifest | null;
 }
 
 export interface AgentSkillTarget {
@@ -88,6 +90,7 @@ export type PathConfigStatus =
 export interface AgentSeedState {
   pathConfiguredOnce?: boolean;
   lastSeededCliSha256?: string;
+  lastSeededHcSha256?: string;
   lastSeededCaCertSha256?: string;
   seededSkills?: Record<string, string>;
   lastLegacyPromptKey?: string;
@@ -177,6 +180,8 @@ export interface SeedRunReport {
   skills: SeedSkillTargetResult[];
   caCert: SeedCaCertResult | null;
   cliConfig: SeedCliConfigResult | null;
+  /** Seed result for the optional bundled `hc` (herdr-core) binary. */
+  herdrCore?: SeedCliResult | null;
   counts: SeedCounts;
   error?: string;
 }
@@ -782,6 +787,8 @@ export interface ResolveCliInstallPathOptions {
   platform?: NodeJS.Platform;
   homeDir?: string;
   localAppDataDir?: string;
+  /** Executable name without the platform suffix; defaults to `multica`. */
+  binaryName?: string;
 }
 
 export function resolveCliInstallPath(
@@ -789,12 +796,13 @@ export function resolveCliInstallPath(
 ): string {
   const platform = options.platform ?? process.platform;
   const homeDir = options.homeDir ?? os.homedir();
+  const binaryName = options.binaryName ?? "multica";
   if (platform === "win32") {
     const localAppData =
       options.localAppDataDir ?? path.join(homeDir, "AppData", "Local");
-    return path.join(localAppData, "BayClaw", "bin", "multica.exe");
+    return path.join(localAppData, "BayClaw", "bin", `${binaryName}.exe`);
   }
-  return path.join(homeDir, ".local", "bin", "multica");
+  return path.join(homeDir, ".local", "bin", binaryName);
 }
 
 function isBusyError(error: unknown): boolean {
@@ -849,17 +857,23 @@ export interface SeedCliBinaryOptions {
   platform?: NodeJS.Platform;
   homeDir?: string;
   localAppDataDir?: string;
+  /** Executable name without the platform suffix; defaults to `multica`. */
+  binaryName?: string;
+  /** The digest this shell wrote last time; defaults to `state.lastSeededCliSha256`. */
+  previouslySeededSha256?: string;
 }
 
 /**
- * Installs the bundled CLI into the user bin directory. A symlink, a foreign
+ * Installs a bundled binary into the user bin directory. A symlink, a foreign
  * binary, or a changed binary the shell did not write is left untouched unless
  * the caller explicitly forces a replacement.
  */
 export function seedCliBinary(options: SeedCliBinaryOptions): SeedCliResult {
   const platform = options.platform ?? process.platform;
+  const binaryName = options.binaryName ?? "multica";
   const destination = resolveCliInstallPath({
     platform,
+    binaryName,
     ...(options.homeDir ? { homeDir: options.homeDir } : {}),
     ...(options.localAppDataDir
       ? { localAppDataDir: options.localAppDataDir }
@@ -923,7 +937,7 @@ export function seedCliBinary(options: SeedCliBinaryOptions): SeedCliResult {
     fs.mkdirSync(binDir, { recursive: true });
     const tempPath = path.join(
       binDir,
-      `.multica.bayclaw-tmp-${process.pid}-${Date.now()}-${randomSuffix()}`,
+      `.${binaryName}.bayclaw-tmp-${process.pid}-${Date.now()}-${randomSuffix()}`,
     );
     try {
       fs.copyFileSync(options.sourcePath, tempPath);
@@ -934,7 +948,7 @@ export function seedCliBinary(options: SeedCliBinaryOptions): SeedCliResult {
           status: "error",
           targetPath: destination,
           error: renamed.inUse
-            ? `The existing ${path.basename(destination)} appears to be in use. Close running multica processes and retry.`
+            ? `The existing ${path.basename(destination)} appears to be in use. Close running ${binaryName} processes and retry.`
             : renamed.error,
         };
       }
@@ -966,7 +980,11 @@ export function seedCliBinary(options: SeedCliBinaryOptions): SeedCliResult {
     return { status: "up_to_date", targetPath: destination, sha256: bundledSha256 };
   }
 
-  if (existingSha256 === options.state.lastSeededCliSha256 || options.forceReplace) {
+  if (
+    existingSha256 ===
+      (options.previouslySeededSha256 ?? options.state.lastSeededCliSha256) ||
+    options.forceReplace
+  ) {
     return installCopy("updated");
   }
 
@@ -1815,6 +1833,29 @@ export function readBundleManifest(
     };
   }
 
+  let herdrCore: BundledCliManifest | null = null;
+  if (candidate.herdrCore !== null && candidate.herdrCore !== undefined) {
+    const raw = candidate.herdrCore as Partial<BundledCliManifest>;
+    if (
+      typeof raw.relativePath !== "string" ||
+      (raw.sha256 !== undefined && typeof raw.sha256 !== "string") ||
+      !resolveInside(resourcesDir, raw.relativePath)
+    ) {
+      return {
+        manifest: null,
+        error: "Bundle manifest references a path outside the resources directory",
+      };
+    }
+    herdrCore = {
+      relativePath: raw.relativePath,
+      version: typeof raw.version === "string" ? raw.version : "unknown",
+      commit: typeof raw.commit === "string" ? raw.commit : "unknown",
+      ...(typeof raw.sha256 === "string" && raw.sha256 ? { sha256: raw.sha256 } : {}),
+      platform: typeof raw.platform === "string" ? raw.platform : "",
+      arch: typeof raw.arch === "string" ? raw.arch : "",
+    };
+  }
+
   return {
     manifest: {
       schemaVersion: 1,
@@ -1822,6 +1863,7 @@ export function readBundleManifest(
       cli,
       skills: skills as BundledSkillManifest[],
       ...(caCert ? { caCert } : {}),
+      ...(herdrCore ? { herdrCore } : {}),
     },
   };
 }
@@ -1837,6 +1879,9 @@ export function loadSeedState(userDataDir: string): AgentSeedState {
       ...(state.pathConfiguredOnce === true ? { pathConfiguredOnce: true } : {}),
       ...(typeof state.lastSeededCliSha256 === "string"
         ? { lastSeededCliSha256: state.lastSeededCliSha256 }
+        : {}),
+      ...(typeof state.lastSeededHcSha256 === "string"
+        ? { lastSeededHcSha256: state.lastSeededHcSha256 }
         : {}),
       ...(typeof state.lastSeededCaCertSha256 === "string"
         ? { lastSeededCaCertSha256: state.lastSeededCaCertSha256 }
@@ -1952,6 +1997,7 @@ export function seedBundledCliAndSkills(
     skills: [],
     caCert: null,
     cliConfig: null,
+    herdrCore: null,
     counts: emptyCounts(),
     ...(error ? { error } : {}),
   });
@@ -1987,6 +2033,36 @@ export function seedBundledCliAndSkills(
         cli.status === "up_to_date")
     ) {
       state.lastSeededCliSha256 = cli.sha256;
+    }
+  }
+
+  let herdrCore: SeedCliResult | null = null;
+  if (manifest.herdrCore) {
+    const hcSource = resolveInside(options.resourcesDir, manifest.herdrCore.relativePath);
+    if (!hcSource) {
+      return unavailable("Bundle manifest references a path outside the resources directory");
+    }
+    herdrCore = seedCliBinary({
+      sourcePath: hcSource,
+      ...(manifest.herdrCore.sha256 ? { bundledSha256: manifest.herdrCore.sha256 } : {}),
+      state,
+      binaryName: "hc",
+      previouslySeededSha256: state.lastSeededHcSha256,
+      forceReplace: options.forceReplaceCli ?? false,
+      platform,
+      homeDir,
+      ...(options.localAppDataDir
+        ? { localAppDataDir: options.localAppDataDir }
+        : {}),
+    });
+    herdrCore.version = manifest.herdrCore.version;
+    if (
+      herdrCore.sha256 &&
+      (herdrCore.status === "installed" ||
+        herdrCore.status === "updated" ||
+        herdrCore.status === "up_to_date")
+    ) {
+      state.lastSeededHcSha256 = herdrCore.sha256;
     }
   }
 
@@ -2122,6 +2198,7 @@ export function seedBundledCliAndSkills(
     skills: skillResults,
     caCert,
     cliConfig,
+    herdrCore,
     counts,
   };
 }

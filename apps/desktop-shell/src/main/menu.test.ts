@@ -221,3 +221,35 @@ describe("buildApplicationMenuTemplate on Windows and Linux", () => {
     });
   }
 });
+
+describe("view switching menu items", () => {
+  it("adds the three view destinations with accelerators", () => {
+    const selectView = vi.fn();
+    const template = buildApplicationMenuTemplate({
+      platform: "darwin",
+      appName: "BayClaw",
+      starEnabled: true,
+      actions: { ...createActions(), selectView },
+    });
+    const view = findMenu(template, "View");
+
+    expect(findItem(view, "Star Assistant").accelerator).toBe("CmdOrCtrl+1");
+    expect(findItem(view, "Team Space").accelerator).toBe("CmdOrCtrl+2");
+    expect(findItem(view, "Local Agents Monitor").accelerator).toBe("CmdOrCtrl+3");
+
+    invoke(findItem(view, "Star Assistant"));
+    invoke(findItem(view, "Team Space"));
+    invoke(findItem(view, "Local Agents Monitor"));
+    expect(selectView.mock.calls).toEqual([["star"], ["bayclaw"], ["monitor"]]);
+  });
+
+  it("disables Star when Star is not enabled", () => {
+    const template = buildApplicationMenuTemplate({
+      platform: "linux",
+      appName: "BayClaw",
+      starEnabled: false,
+      actions: { ...createActions(), selectView: vi.fn() },
+    });
+    expect(findItem(findMenu(template, "View"), "Star Assistant").enabled).toBe(false);
+  });
+});
