@@ -221,6 +221,32 @@ type AgentToLabel struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
+type AiGatewayUsageLog struct {
+	ID               pgtype.UUID        `json:"id"`
+	UserID           pgtype.UUID        `json:"user_id"`
+	ServiceType      string             `json:"service_type"`
+	Model            string             `json:"model"`
+	PromptTokens     int64              `json:"prompt_tokens"`
+	CompletionTokens int64              `json:"completion_tokens"`
+	TotalTokens      int64              `json:"total_tokens"`
+	SearchCount      int32              `json:"search_count"`
+	StatusCode       int32              `json:"status_code"`
+	LatencyMs        int32              `json:"latency_ms"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+}
+
+type AiGatewayUserPolicy struct {
+	UserID           pgtype.UUID        `json:"user_id"`
+	Enabled          bool               `json:"enabled"`
+	DailyTokenLimit  pgtype.Int8        `json:"daily_token_limit"`
+	DailySearchLimit pgtype.Int4        `json:"daily_search_limit"`
+	AllowedModels    []string           `json:"allowed_models"`
+	Note             string             `json:"note"`
+	UpdatedBy        pgtype.UUID        `json:"updated_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
 type AppActionRequest struct {
 	ID                pgtype.UUID        `json:"id"`
 	WorkspaceID       pgtype.UUID        `json:"workspace_id"`

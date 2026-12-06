@@ -55,6 +55,8 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"agent_builder_draft":                workspaceDelete,
 	"agent_invocation_target":            workspaceDelete,
 	"agent_runtime":                      workspaceDelete,
+	"ai_gateway_usage_log":               workspaceDeleteKeep, // Account-scoped AI gateway usage ledger, not workspace-owned.
+	"ai_gateway_user_policy":             workspaceDeleteKeep, // Account-scoped AI gateway user policy, not workspace-owned.
 	"data_encryption_key":                   workspaceDeleteKeep, // Global data keys, not workspace-owned.
 	"agent_skill":                        workspaceDelete,
 	"agent_task_queue":                   workspaceDelete,

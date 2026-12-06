@@ -154,6 +154,8 @@ var concurrentIndexCleanups = map[string]string{
 	"9179_workspace_join_request_pending_uidx":                  "idx_workspace_join_request_unique_pending",
 	"9180_workspace_join_request_workspace_idx":                 "idx_workspace_join_request_workspace",
 	"9181_workspace_join_request_user_idx":                      "idx_workspace_join_request_user",
+	"9183_ai_gateway_usage_user_created_idx":                    "idx_ai_gateway_usage_user_created",
+	"9184_ai_gateway_usage_created_idx":                         "idx_ai_gateway_usage_created",
 	"9001_cockpit_artifact_id_idx":                              "cockpit_artifact_id_idx",
 	"9002_cockpit_artifact_creation_key_idx":                    "cockpit_artifact_creation_key_idx",
 	"9003_cockpit_artifact_owner_idx":                           "cockpit_artifact_owner_idx",
