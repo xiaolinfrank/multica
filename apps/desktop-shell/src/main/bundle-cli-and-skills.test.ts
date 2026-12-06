@@ -5,7 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { computeDirectorySha256 as runtimeDirectorySha256 } from "./agent-seeder";
+import {
+  computeDirectorySha256 as runtimeDirectorySha256,
+  readBundleManifest,
+} from "./agent-seeder";
 
 const requireFromHere = createRequire(
   path.join(__dirname, "bundle-cli-and-skills.test.ts"),
@@ -67,7 +70,16 @@ const bundler = requireFromHere("../../scripts/bundle-cli-and-skills.cjs") as {
       platform: string;
       arch: string;
     };
+    netd?: {
+      relativePath: string;
+      version: string;
+      commit: string;
+      platform: string;
+      arch: string;
+    };
   }>;
+  netdBinaryNameForPlatform: (platform: string) => string;
+  buildNetdBinary: (options: Record<string, unknown>) => string;
 };
 
 const PACKAGE_ROOT = path.resolve(__dirname, "..", "..");
@@ -533,5 +545,131 @@ describe("bundleCliAndSkills", () => {
       shellRoot: makeTempDir(),
     });
     expect(manifest.herdrCore).toBeUndefined();
+  });
+
+  it("bundles an explicit bayclaw-netd binary into Resources/bin and records it", async () => {
+    const appOutDir = makeTempDir();
+    const netdSource = writeFile(
+      makeTempDir(),
+      "bayclaw-netd",
+      "#!/bin/sh\necho netd\n",
+    );
+    const manifest = await bundler.bundleCliAndSkills(
+      makeContext(appOutDir, "darwin", "arm64"),
+      {
+        env: {
+          BAYCLAW_SKIP_CLI_BUNDLE: "1",
+          BAYCLAW_NETD_BINARY_PATH: netdSource,
+          BAYCLAW_NETD_VERSION: "0.2.0",
+          BAYCLAW_NETD_COMMIT: "netdcafe",
+        },
+        skillSourceDir: REAL_SKILL_DIR,
+        shellRoot: makeTempDir(),
+        execFileSync: vi.fn(),
+      },
+    );
+
+    const resourcesDir = path.join(
+      appOutDir,
+      "BayClaw.app",
+      "Contents",
+      "Resources",
+    );
+    const destNetd = path.join(resourcesDir, "bin", "bayclaw-netd");
+    expect(manifest.netd).toEqual({
+      relativePath: "bin/bayclaw-netd",
+      version: "0.2.0",
+      commit: "netdcafe",
+      platform: "darwin",
+      arch: "arm64",
+    });
+    expect(fs.readFileSync(destNetd, "utf8")).toBe("#!/bin/sh\necho netd\n");
+    expect(fs.statSync(destNetd).mode & 0o777).toBe(0o755);
+
+    const readBack = readBundleManifest(resourcesDir);
+    expect(readBack.error).toBeUndefined();
+    expect(readBack.manifest?.netd).toEqual(manifest.netd);
+  });
+
+  it("compiles apps/desktop-shell/netd/cmd/bayclaw-netd for supported targets and honors BAYCLAW_SKIP_NETD_BUNDLE=1", async () => {
+    const shellRoot = makeTempDir();
+    writeFile(shellRoot, "netd/go.mod", "module example.com/netd\n");
+    writeFile(shellRoot, "netd/cmd/bayclaw-netd/main.go", "package main\n");
+
+    const appOutDir = makeTempDir();
+    const execFileSync = vi.fn((cmd: string, args: string[]) => {
+      if (cmd === "go" && args[0] === "build") {
+        const outIdx = args.indexOf("-o");
+        const outPath = args[outIdx + 1];
+        fs.mkdirSync(path.dirname(outPath), { recursive: true });
+        fs.writeFileSync(outPath, "compiled-netd-exe");
+      }
+      if (cmd === "git") return "abc1234\n";
+      return "";
+    });
+
+    const manifest = await bundler.bundleCliAndSkills(
+      makeContext(appOutDir, "win32", "x64"),
+      {
+        env: { BAYCLAW_SKIP_CLI_BUNDLE: "1" },
+        skillSourceDir: REAL_SKILL_DIR,
+        shellRoot,
+        execFileSync,
+      },
+    );
+
+    expect(manifest.netd).toMatchObject({
+      relativePath: "bin/bayclaw-netd.exe",
+      platform: "win32",
+      arch: "x64",
+    });
+    expect(
+      fs.readFileSync(
+        path.join(appOutDir, "resources", "bin", "bayclaw-netd.exe"),
+        "utf8",
+      ),
+    ).toBe("compiled-netd-exe");
+
+    const skippedDir = makeTempDir();
+    const skippedManifest = await bundler.bundleCliAndSkills(
+      makeContext(skippedDir, "win32", "x64"),
+      {
+        env: {
+          BAYCLAW_SKIP_CLI_BUNDLE: "1",
+          BAYCLAW_SKIP_NETD_BUNDLE: "1",
+        },
+        skillSourceDir: REAL_SKILL_DIR,
+        shellRoot,
+        execFileSync,
+      },
+    );
+    expect(skippedManifest.netd).toBeUndefined();
+    expect(fs.existsSync(path.join(skippedDir, "resources", "bin"))).toBe(false);
+  });
+
+  it("accepts schemaVersion 2 manifests with netd in readBundleManifest", () => {
+    const resourcesDir = makeTempDir();
+    writeFile(
+      resourcesDir,
+      "bundle-manifest.json",
+      JSON.stringify({
+        schemaVersion: 2,
+        appVersion: "0.4.2",
+        cli: null,
+        skills: [],
+        netd: {
+          relativePath: "bin/bayclaw-netd",
+          version: "0.2.0",
+          commit: "deadbeef",
+          platform: "darwin",
+          arch: "arm64",
+        },
+      }),
+    );
+
+    const result = readBundleManifest(resourcesDir);
+    expect(result.error).toBeUndefined();
+    expect(result.manifest?.schemaVersion).toBe(2);
+    expect(result.manifest?.netd?.relativePath).toBe("bin/bayclaw-netd");
   });
 });

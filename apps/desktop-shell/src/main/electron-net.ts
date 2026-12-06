@@ -37,9 +37,28 @@ export type ElectronCertificateVerifyProc = (
   callback: (verificationResult: number) => void,
 ) => void;
 
+export type ElectronNetProxyMode =
+  | "pac_script"
+  | "direct"
+  | "auto_detect"
+  | "fixed_servers"
+  | "system";
+
 /** Narrow view of Electron's `Session` used by the transport. */
 export interface ElectronNetSession {
   setCertificateVerifyProc(proc: ElectronCertificateVerifyProc): void;
+  setProxy?(config: { mode?: ElectronNetProxyMode; pacScript?: string }): Promise<void>;
+}
+
+/** Proxy configuration resolved dynamically for all transport memory partitions. */
+export type ElectronNetProxyConfig =
+  | { mode: "pac_script"; pacScript: string }
+  | { mode: "direct" }
+  | null;
+
+export interface CreateElectronNetTransportOptions {
+  /** Supplies the active PAC or direct proxy setting for all memory partitions. */
+  getProxyConfig?: () => ElectronNetProxyConfig;
 }
 
 /** Narrow view of Electron's `IncomingMessage` used by the transport. */
@@ -129,6 +148,8 @@ export interface ElectronNetTransport {
     options: RequestJsonOptions,
   ) => Promise<RequestJsonResponse>;
   openUpdateStream: UpdateStreamOpener;
+  /** Re-applies the latest proxy/PAC configuration across all transport partitions. */
+  reapplyProxy: (extraInsecureHosts?: readonly string[]) => Promise<void>;
 }
 
 const DEFAULT_SERVER_CONFIG_TIMEOUT_MS = 3000;
@@ -182,8 +203,73 @@ type StreamEvent =
  */
 export function createElectronNetTransport<
   TSession extends ElectronNetSession,
->(electronApi: ElectronNetApi<TSession>): ElectronNetTransport {
+>(
+  electronApi: ElectronNetApi<TSession>,
+  transportOptions: CreateElectronNetTransportOptions = {},
+): ElectronNetTransport {
   const insecurePartitions = new Set<string>();
+  const managedSessions = new Map<string, TSession>();
+
+  function applyProxyToSession(ses: TSession): Promise<void> {
+    const proxyConfig = transportOptions.getProxyConfig?.() ?? null;
+    if (!proxyConfig || typeof ses.setProxy !== "function") {
+      return Promise.resolve();
+    }
+    return Promise.resolve(ses.setProxy(proxyConfig)).catch(() => undefined);
+  }
+
+  function ensureManagedSession(partition: string): TSession {
+    const existing = managedSessions.get(partition);
+    if (existing) return existing;
+    const ses = electronApi.session.fromPartition(partition, { cache: false });
+    managedSessions.set(partition, ses);
+    void applyProxyToSession(ses);
+    return ses;
+  }
+
+  function ensureInsecureSession(expectedHostname: string): TSession {
+    const partition = `${INSECURE_PARTITION_PREFIX}${expectedHostname}`;
+    const ses = ensureManagedSession(partition);
+    if (!insecurePartitions.has(partition)) {
+      insecurePartitions.add(partition);
+      ses.setCertificateVerifyProc((request, callback) => {
+        if (normalizeCertificateHostname(request.hostname) === expectedHostname) {
+          callback(0);
+          return;
+        }
+        callback(-3);
+      });
+    }
+    return ses;
+  }
+
+  async function reapplyProxy(
+    extraInsecureHosts: readonly string[] = [],
+  ): Promise<void> {
+    if (!managedSessions.has(STRICT_PARTITION)) {
+      managedSessions.set(
+        STRICT_PARTITION,
+        electronApi.session.fromPartition(STRICT_PARTITION, { cache: false }),
+      );
+    }
+    for (const host of extraInsecureHosts) {
+      const hostname = extractHostnameFromHost(host);
+      if (hostname) {
+        ensureInsecureSession(hostname);
+      }
+    }
+
+    const proxyConfig = transportOptions.getProxyConfig?.() ?? null;
+    if (!proxyConfig) return;
+
+    await Promise.all(
+      [...managedSessions.values()].map((ses) =>
+        typeof ses.setProxy === "function"
+          ? Promise.resolve(ses.setProxy(proxyConfig)).catch(() => undefined)
+          : Promise.resolve(),
+      ),
+    );
+  }
 
   function selectSession(
     targetUrl: string,
@@ -199,22 +285,10 @@ export function createElectronNetTransport<
       );
 
     if (!insecure) {
-      return electronApi.session.fromPartition(STRICT_PARTITION, { cache: false });
+      return ensureManagedSession(STRICT_PARTITION);
     }
 
-    const partition = `${INSECURE_PARTITION_PREFIX}${expectedHostname}`;
-    const ses = electronApi.session.fromPartition(partition, { cache: false });
-    if (!insecurePartitions.has(partition)) {
-      insecurePartitions.add(partition);
-      ses.setCertificateVerifyProc((request, callback) => {
-        if (normalizeCertificateHostname(request.hostname) === expectedHostname) {
-          callback(0);
-          return;
-        }
-        callback(-3);
-      });
-    }
-    return ses;
+    return ensureInsecureSession(expectedHostname);
   }
 
   function createRequest(
@@ -665,5 +739,11 @@ export function createElectronNetTransport<
     });
   }
 
-  return { fetchText, fetchServerConfig, requestJson, openUpdateStream };
+  return {
+    fetchText,
+    fetchServerConfig,
+    requestJson,
+    openUpdateStream,
+    reapplyProxy,
+  };
 }

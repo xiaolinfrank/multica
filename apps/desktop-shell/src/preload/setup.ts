@@ -1,7 +1,10 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
   DetectedHelixHelm,
+  ManagedCapabilitiesSnapshot,
+  NetworkTransportSnapshot,
   ShellConfig,
+  StarCapabilitiesConfig,
   StarRuntimeInstallProgress,
   UnifiedAuthSnapshot,
 } from "../shared/types";
@@ -33,6 +36,8 @@ export interface StarRuntimeActionResult {
 
 const STAR_PROGRESS_CHANNEL = "shell:star-install-progress";
 const UNIFIED_AUTH_CHANGED_CHANNEL = "shell:unified-auth-changed";
+const MANAGED_CAPABILITIES_CHANGED_CHANNEL = "shell:managed-capabilities-changed";
+const NETWORK_STATUS_CHANGED_CHANNEL = "shell:network-status-changed";
 
 /**
  * Attached ONLY to the local settings BrowserWindow. The remote web window
@@ -59,6 +64,44 @@ const shellSetupAPI = {
     ipcRenderer.invoke("setup:unlink-unified-auth"),
   openTeamLogin: (): Promise<void> =>
     ipcRenderer.invoke("setup:open-team-login"),
+  getManagedCapabilities: (): Promise<ManagedCapabilitiesSnapshot> =>
+    ipcRenderer.invoke("setup:get-managed-capabilities"),
+  refreshManagedCapabilities: (): Promise<ManagedCapabilitiesSnapshot> =>
+    ipcRenderer.invoke("setup:refresh-managed-capabilities"),
+  setManagedCapabilities: (
+    patch: Partial<StarCapabilitiesConfig>,
+  ): Promise<ManagedCapabilitiesSnapshot> =>
+    ipcRenderer.invoke("setup:set-managed-capabilities", patch),
+  getNetworkStatus: (): Promise<NetworkTransportSnapshot> =>
+    ipcRenderer.invoke("setup:get-network-status"),
+  probeNetwork: (): Promise<NetworkTransportSnapshot> =>
+    ipcRenderer.invoke("setup:probe-network"),
+  onNetworkStatusChanged: (
+    callback: (snapshot: NetworkTransportSnapshot) => void,
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: unknown): void => {
+      if (snapshot && typeof snapshot === "object") {
+        callback(snapshot as NetworkTransportSnapshot);
+      }
+    };
+    ipcRenderer.on(NETWORK_STATUS_CHANGED_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(NETWORK_STATUS_CHANGED_CHANNEL, handler);
+    };
+  },
+  onManagedCapabilitiesChanged: (
+    callback: (snapshot: ManagedCapabilitiesSnapshot) => void,
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: unknown): void => {
+      if (snapshot && typeof snapshot === "object") {
+        callback(snapshot as ManagedCapabilitiesSnapshot);
+      }
+    };
+    ipcRenderer.on(MANAGED_CAPABILITIES_CHANGED_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(MANAGED_CAPABILITIES_CHANGED_CHANNEL, handler);
+    };
+  },
   onUnifiedAuthChanged: (
     callback: (snapshot: UnifiedAuthSnapshot) => void,
   ): (() => void) => {

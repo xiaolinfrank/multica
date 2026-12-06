@@ -1,7 +1,21 @@
 import { execFile } from "node:child_process";
 import { realpath as fsRealpath, stat as fsStat } from "node:fs/promises";
 import { posix as posixPath, win32 as win32Path } from "node:path";
-import type { OpenLocalPathResult, OpenPathSource } from "../shared/types";
+import type {
+  NetworkTransportState,
+  OpenLocalPathResult,
+  OpenPathSource,
+} from "../shared/types";
+
+/** User-facing guidance when an SMB share is unmounted over an external tunnel. */
+export const EXTERNAL_TUNNEL_NAS_UNAVAILABLE_MESSAGE =
+  "当前处于外网隧道模式，未挂载公司内网共享盘；请返回办公网访问，或在团队空间网页端直接下载附件";
+
+export function isExternalTunnelNetworkState(
+  state?: NetworkTransportState | null,
+): boolean {
+  return state === "tsnet_p2p" || state === "tsnet_derp";
+}
 
 /** Matches the server's collab_path ceiling; a longer string is not a path a human typed. */
 const MAX_PATH_BYTES = 1024;
@@ -91,6 +105,8 @@ export interface OpenNasPathOptions {
   trustedHost: string;
   /** `ipc` from the authenticated UI, `protocol` from an external deep link. */
   source: OpenPathSource;
+  /** Current network transport state; unmounted SMB shares degrade cleanly off-site. */
+  networkState?: NetworkTransportState;
 }
 
 type TargetKind = "volumes" | "unc" | "windows" | "posix";
@@ -402,6 +418,7 @@ async function openOnDarwin(
   target: ParsedTarget,
   trustedHost: string,
   deps: NasPathDeps,
+  externalTunnel: boolean,
 ): Promise<OpenLocalPathResult> {
   if (target.kind === "posix") return finishOpen(target.path, deps);
   if (target.kind === "windows") return { ok: false, reason: "invalid" };
@@ -416,6 +433,15 @@ async function openOnDarwin(
   );
   if (existingRoot) {
     return finishOpen(posixPath.join(existingRoot.mountPoint, ...subSegments), deps);
+  }
+
+  // Off-site via tsnet tunnel: do not hang attempting an unreachable SMB mount.
+  if (externalTunnel && (target.kind === "unc" || trustedHost !== "")) {
+    return {
+      ok: false,
+      reason: "not_found",
+      error: EXTERNAL_TUNNEL_NAS_UNAVAILABLE_MESSAGE,
+    };
   }
 
   // An empty host means this path is local to the machine (the workspace keeps
@@ -449,6 +475,7 @@ async function openOnWindows(
   target: ParsedTarget,
   trustedHost: string,
   deps: NasPathDeps,
+  externalTunnel: boolean,
 ): Promise<OpenLocalPathResult> {
   if (target.kind === "windows") {
     return finishOpen(win32Path.normalize(target.path), deps);
@@ -456,12 +483,28 @@ async function openOnWindows(
   if (target.kind === "volumes") {
     if (!trustedHost) return { ok: false, reason: "untrusted_host" };
     const root = `\\\\${trustedHost}\\${target.share ?? ""}`;
-    return finishOpen(win32Path.join(root, ...target.subSegments), deps);
+    const result = await finishOpen(win32Path.join(root, ...target.subSegments), deps);
+    if (!result.ok && externalTunnel && (result.reason === "not_found" || result.reason === "error")) {
+      return {
+        ok: false,
+        reason: "not_found",
+        error: EXTERNAL_TUNNEL_NAS_UNAVAILABLE_MESSAGE,
+      };
+    }
+    return result;
   }
   if (target.kind === "unc") {
     if (!target.host || !target.share) return { ok: false, reason: "invalid" };
     const root = `\\\\${target.host}\\${target.share}`;
-    return finishOpen(win32Path.join(root, ...target.subSegments), deps);
+    const result = await finishOpen(win32Path.join(root, ...target.subSegments), deps);
+    if (!result.ok && externalTunnel && (result.reason === "not_found" || result.reason === "error")) {
+      return {
+        ok: false,
+        reason: "not_found",
+        error: EXTERNAL_TUNNEL_NAS_UNAVAILABLE_MESSAGE,
+      };
+    }
+    return result;
   }
   return { ok: false, reason: "invalid" };
 }
@@ -511,7 +554,12 @@ export async function openNasPathSafely(
     if (platform === "win32") return { ok: false, reason: "invalid" };
   }
 
-  if (platform === "darwin") return openOnDarwin(target, trustedHost, deps);
-  if (platform === "win32") return openOnWindows(target, trustedHost, deps);
+  const externalTunnel = isExternalTunnelNetworkState(options?.networkState);
+  if (platform === "darwin") {
+    return openOnDarwin(target, trustedHost, deps, externalTunnel);
+  }
+  if (platform === "win32") {
+    return openOnWindows(target, trustedHost, deps, externalTunnel);
+  }
   return { ok: false, reason: "unsupported" };
 }

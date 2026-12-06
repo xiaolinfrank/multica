@@ -7,10 +7,17 @@ import type { ShellConfig } from "../shared/types";
 import {
   coerceHerdrConfig,
   coerceShellConfig,
+  coerceStarCapabilities,
   coerceStarConfig,
+  coerceTunnelConfig,
+  defaultStarCapabilities,
+  defaultTunnelConfig,
+  isValidCanonicalHost,
   isValidCollabHost,
+  isValidLanAddr,
   isValidRuntimeManifestPath,
   loadShellConfig,
+  resolveTunnelConfig,
   saveShellConfig,
   validateShellConfigPayload,
 } from "./config";
@@ -557,6 +564,74 @@ describe("ShellConfig v2 — star and herdr", () => {
     ).toBe(false);
   });
 
+  it("parses, normalizes, and validates optional star.capabilities", async () => {
+    expect(defaultStarCapabilities()).toEqual({
+      llm: "managed",
+      embedding: "managed",
+      webSearch: "managed",
+    });
+    expect(coerceStarCapabilities({ llm: "byok", embedding: "invalid" })).toEqual({
+      llm: "byok",
+      embedding: "managed",
+      webSearch: "managed",
+    });
+
+    const coerced = coerceStarConfig({
+      enabled: true,
+      capabilities: { webSearch: "byok" },
+    });
+    expect(coerced?.capabilities).toEqual({
+      llm: "managed",
+      embedding: "managed",
+      webSearch: "byok",
+    });
+
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        star: { enabled: true, capabilities: { llm: "byok", webSearch: "managed" } },
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        star: { enabled: true, capabilities: { llm: "unknown" } },
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        star: { enabled: true, capabilities: "managed" },
+      }).ok,
+    ).toBe(false);
+
+    const saved = await saveShellConfig(userConfigPath(), {
+      serverUrl: "https://bayclaw.example.com",
+      allowSelfSignedCert: false,
+      star: {
+        enabled: true,
+        mode: "local",
+        defaultLanding: "star",
+        capabilities: { llm: "managed", embedding: "byok", webSearch: "managed" },
+      },
+    });
+    expect(saved.star?.capabilities).toEqual({
+      llm: "managed",
+      embedding: "byok",
+      webSearch: "managed",
+    });
+    const loaded = await loadShellConfig({
+      userConfigPath: userConfigPath(),
+      env: {},
+      argv: [],
+    });
+    expect(loaded.config?.star?.capabilities).toEqual({
+      llm: "managed",
+      embedding: "byok",
+      webSearch: "managed",
+    });
+  });
+
   it("persists star and herdr with schemaVersion 2", async () => {
     const saved = await saveShellConfig(userConfigPath(), {
       serverUrl: "https://bayclaw.example.com",
@@ -632,6 +707,110 @@ describe("ShellConfig v2 — star and herdr", () => {
       enabled: true,
       mode: "attached",
       defaultLanding: "star",
+    });
+  });
+
+  it("normalizes, validates, persists, and defaults tunnel configuration", async () => {
+    expect(defaultTunnelConfig()).toEqual({ enabled: false });
+    expect(resolveTunnelConfig(baseConfigForV1())).toEqual({ enabled: false });
+
+    expect(isValidCanonicalHost("bayclaw.example.com")).toBe(true);
+    expect(isValidCanonicalHost("bayclaw.example.com:443")).toBe(false);
+    expect(isValidCanonicalHost("https://bayclaw.example.com")).toBe(false);
+
+    expect(isValidLanAddr("10.0.0.10:13000")).toBe(true);
+    expect(isValidLanAddr("[::1]:13000")).toBe(true);
+    expect(isValidLanAddr("10.0.0.10")).toBe(false);
+    expect(isValidLanAddr("10.0.0.10:99999")).toBe(false);
+
+    expect(
+      coerceTunnelConfig({
+        enabled: true,
+        canonicalHost: "  BayClaw.Example.COM ",
+        lanAddr: " 10.0.0.10:13000 ",
+        bootstrapAuthUrl: "https://auth.example.com/",
+      }),
+    ).toEqual({
+      enabled: true,
+      canonicalHost: "bayclaw.example.com",
+      lanAddr: "10.0.0.10:13000",
+      bootstrapAuthUrl: "https://auth.example.com",
+    });
+
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        tunnel: {
+          enabled: true,
+          canonicalHost: "bayclaw.example.com",
+          lanAddr: "10.0.0.10:13000",
+          bootstrapAuthUrl: "https://auth.example.com",
+        },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        tunnel: { enabled: true, canonicalHost: "https://bad.example.com" },
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        tunnel: { enabled: true, lanAddr: "not-a-host-port" },
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        tunnel: { enabled: true, bootstrapAuthUrl: "http://remote.example.com" },
+      }).ok,
+    ).toBe(false);
+
+    const saved = await saveShellConfig(userConfigPath(), {
+      serverUrl: "https://bayclaw.example.com",
+      allowSelfSignedCert: false,
+      tunnel: {
+        enabled: true,
+        canonicalHost: "BayClaw.Example.com",
+        lanAddr: "10.0.0.10:13000",
+        bootstrapAuthUrl: "https://auth.example.com/",
+      },
+    });
+    expect(saved.schemaVersion).toBe(2);
+    expect(saved.tunnel).toEqual({
+      enabled: true,
+      canonicalHost: "bayclaw.example.com",
+      lanAddr: "10.0.0.10:13000",
+      bootstrapAuthUrl: "https://auth.example.com",
+    });
+
+    const loaded = await loadShellConfig({
+      userConfigPath: userConfigPath(),
+      env: {},
+      argv: [],
+    });
+    expect(loaded.config?.tunnel).toEqual(saved.tunnel);
+
+    const cliLoaded = await loadShellConfig({
+      userConfigPath: userConfigPath(),
+      env: {
+        BAYCLAW_SHELL_URL: "https://bayclaw.example.com",
+        BAYCLAW_TUNNEL_ENABLED: "1",
+        BAYCLAW_TUNNEL_CANONICAL_HOST: "bayclaw.example.com",
+        BAYCLAW_TUNNEL_LAN_ADDR: "10.0.0.10:13000",
+        BAYCLAW_TUNNEL_BOOTSTRAP_AUTH_URL: "https://auth.example.com/",
+      },
+      argv: [],
+    });
+    expect(cliLoaded.config?.tunnel).toEqual({
+      enabled: true,
+      canonicalHost: "bayclaw.example.com",
+      lanAddr: "10.0.0.10:13000",
+      bootstrapAuthUrl: "https://auth.example.com",
     });
   });
 });

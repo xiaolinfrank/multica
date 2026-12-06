@@ -360,12 +360,14 @@ func (h *Handler) UnlinkDesktopSession(w http.ResponseWriter, r *http.Request) {
 	userUUID := parseUUID(userID)
 	revokedCount := 0
 	var revokedHashes []string
+	var revokedPATIDs []pgtype.UUID
 
 	if req.TokenID != "" {
 		tokenUUID, ok := parseUUIDOrBadRequest(w, req.TokenID, "token_id")
 		if !ok {
 			return
 		}
+		revokedPATIDs = append(revokedPATIDs, tokenUUID)
 		hash, err := h.Queries.RevokePersonalAccessToken(ctx, db.RevokePersonalAccessTokenParams{
 			ID:     tokenUUID,
 			UserID: userUUID,
@@ -407,12 +409,17 @@ func (h *Handler) UnlinkDesktopSession(w http.ResponseWriter, r *http.Request) {
 			}
 			revokedCount++
 			revokedHashes = append(revokedHashes, hash)
+			revokedPATIDs = append(revokedPATIDs, pat.ID)
 		}
 	}
 
 	for _, hash := range revokedHashes {
 		h.PATCache.Invalidate(ctx, hash)
 	}
+
+	// Best-effort cleanup of desktop tunnel nodes associated with the revoked
+	// PAT(s) or user. Control-plane errors are logged and never block unlink.
+	h.cleanupDesktopTunnelNodesForUnlink(ctx, userUUID, revokedPATIDs, deviceName, revokedCount > 0)
 
 	writeJSON(w, http.StatusOK, DesktopSessionUnlinkResponse{RevokedCount: revokedCount})
 }

@@ -1,0 +1,110 @@
+package aigateway
+
+import (
+	"testing"
+)
+
+func TestLoadConfig_Defaults(t *testing.T) {
+	cfg, err := LoadConfig(func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Enabled {
+		t.Fatal("expected Enabled=false by default")
+	}
+	if cfg.DefaultDailyTokens != DefaultDailyTokens {
+		t.Fatalf("DefaultDailyTokens = %d, want %d", cfg.DefaultDailyTokens, DefaultDailyTokens)
+	}
+	if cfg.DefaultDailySearches != DefaultDailySearches {
+		t.Fatalf("DefaultDailySearches = %d, want %d", cfg.DefaultDailySearches, DefaultDailySearches)
+	}
+	if cfg.SearchWorkspace != DefaultSearchWorkspace {
+		t.Fatalf("SearchWorkspace = %q, want %q", cfg.SearchWorkspace, DefaultSearchWorkspace)
+	}
+	if cfg.SearchServiceID != DefaultSearchServiceID {
+		t.Fatalf("SearchServiceID = %q, want %q", cfg.SearchServiceID, DefaultSearchServiceID)
+	}
+	if cfg.SearchContentType != DefaultSearchContent {
+		t.Fatalf("SearchContentType = %q, want %q", cfg.SearchContentType, DefaultSearchContent)
+	}
+	if cfg.SearchWay != DefaultSearchWay {
+		t.Fatalf("SearchWay = %q, want %q", cfg.SearchWay, DefaultSearchWay)
+	}
+	if cfg.IsAdminEmail("anyone@example.com") {
+		t.Fatal("empty admin emails must fail closed")
+	}
+	if cfg.LLMEnabled() || cfg.EmbeddingEnabled() || cfg.WebSearchEnabled() {
+		t.Fatal("capabilities must be disabled when AI_GATEWAY_ENABLED=false")
+	}
+}
+
+func TestLoadConfig_FullAndFallbacks(t *testing.T) {
+	env := map[string]string{
+		"AI_GATEWAY_ENABLED":                "true",
+		"AI_GATEWAY_LLM_BASE_URL":           "http://127.0.0.1:3425/v1/",
+		"AI_GATEWAY_LLM_API_KEY":            "upstream-llm-key",
+		"AI_GATEWAY_LLM_MODELS_JSON":        `[{"id":"group/star-chat","name":"Star Chat","api":"openai-completions","contextWindow":200000,"reasoning":true,"input":["text","image"],"default":true}]`,
+		"AI_GATEWAY_EMBEDDING_MODEL":        "vendor/text-embedding-4b",
+		"AI_GATEWAY_EMBEDDING_DIMENSIONS":   "2560",
+		"AI_GATEWAY_SEARCH_PROVIDER":        "aliyun-opensearch",
+		"AI_GATEWAY_SEARCH_ENDPOINT":        "https://search.example.test/",
+		"AI_GATEWAY_SEARCH_API_KEY":         "search-key",
+		"AI_GATEWAY_SEARCH_WORKSPACE":       "custom-ws",
+		"AI_GATEWAY_SEARCH_SERVICE_ID":      "ops-custom-001",
+		"AI_GATEWAY_SEARCH_CONTENT_TYPE":    "mainText",
+		"AI_GATEWAY_SEARCH_WAY":             "lite",
+		"AI_GATEWAY_DEFAULT_DAILY_TOKENS":   "0",
+		"AI_GATEWAY_DEFAULT_DAILY_SEARCHES": "50",
+		"AI_GATEWAY_ADMIN_EMAILS":           "Admin@Example.com, ops@example.com ",
+	}
+
+	cfg, err := LoadConfig(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.Enabled || !cfg.LLMEnabled() || !cfg.EmbeddingEnabled() || !cfg.WebSearchEnabled() {
+		t.Fatalf("expected all capabilities enabled: %+v", cfg)
+	}
+	if cfg.EffectiveEmbeddingBaseURL() != "http://127.0.0.1:3425/v1" {
+		t.Fatalf("EffectiveEmbeddingBaseURL = %q", cfg.EffectiveEmbeddingBaseURL())
+	}
+	if cfg.EffectiveEmbeddingAPIKey() != "upstream-llm-key" {
+		t.Fatalf("EffectiveEmbeddingAPIKey = %q", cfg.EffectiveEmbeddingAPIKey())
+	}
+	if cfg.EmbeddingDimensions != 2560 {
+		t.Fatalf("EmbeddingDimensions = %d, want 2560", cfg.EmbeddingDimensions)
+	}
+	if cfg.DefaultDailyTokens != 0 {
+		t.Fatalf("DefaultDailyTokens = %d, want 0 (unlimited)", cfg.DefaultDailyTokens)
+	}
+	if cfg.DefaultDailySearches != 50 {
+		t.Fatalf("DefaultDailySearches = %d, want 50", cfg.DefaultDailySearches)
+	}
+	if !cfg.IsAdminEmail("admin@example.com") || !cfg.IsAdminEmail("OPS@EXAMPLE.COM") {
+		t.Fatal("expected case-insensitive admin email match")
+	}
+	if cfg.IsAdminEmail("user@example.com") {
+		t.Fatal("non-admin email should not match")
+	}
+}
+
+func TestLoadConfig_ValidationErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+	}{
+		{"invalid models json", map[string]string{"AI_GATEWAY_LLM_MODELS_JSON": `{bad`}},
+		{"negative dimensions", map[string]string{"AI_GATEWAY_EMBEDDING_DIMENSIONS": "-1"}},
+		{"negative daily tokens", map[string]string{"AI_GATEWAY_DEFAULT_DAILY_TOKENS": "-10"}},
+		{"negative daily searches", map[string]string{"AI_GATEWAY_DEFAULT_DAILY_SEARCHES": "-5"}},
+		{"unsupported search provider", map[string]string{"AI_GATEWAY_SEARCH_PROVIDER": "unknown-provider"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadConfig(func(k string) string { return tc.env[k] })
+			if err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}

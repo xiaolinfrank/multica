@@ -4,9 +4,12 @@ import { isIP } from "node:net";
 import type {
   HerdrConfig,
   ShellConfig,
+  StarCapabilitiesConfig,
+  StarCapabilityMode,
   StarConfig,
   StarLandingPreference,
   StarMode,
+  TunnelConfig,
 } from "../shared/types";
 import { normalizeServerUrl } from "../shared/url-protocol";
 
@@ -50,6 +53,7 @@ const HOST_LABEL = /^[A-Za-z0-9_-]+$/;
 
 const STAR_MODES: readonly StarMode[] = ["local", "attached", "remote"];
 const STAR_LANDINGS: readonly StarLandingPreference[] = ["star", "bayclaw", "last"];
+const STAR_CAPABILITY_MODES: readonly StarCapabilityMode[] = ["managed", "byok"];
 
 function isStarMode(value: unknown): value is StarMode {
   return typeof value === "string" && STAR_MODES.includes(value as StarMode);
@@ -60,6 +64,33 @@ function isStarLanding(value: unknown): value is StarLandingPreference {
     typeof value === "string" &&
     STAR_LANDINGS.includes(value as StarLandingPreference)
   );
+}
+
+function isStarCapabilityMode(value: unknown): value is StarCapabilityMode {
+  return (
+    typeof value === "string" &&
+    STAR_CAPABILITY_MODES.includes(value as StarCapabilityMode)
+  );
+}
+
+/** Returns the default all-managed Star capability routing config. */
+export function defaultStarCapabilities(): StarCapabilitiesConfig {
+  return { llm: "managed", embedding: "managed", webSearch: "managed" };
+}
+
+/**
+ * Normalizes a partial or untrusted capabilities object; any missing or
+ * unrecognized entry falls back to `"managed"`.
+ */
+export function coerceStarCapabilities(
+  value: unknown,
+): StarCapabilitiesConfig {
+  if (!isPlainRecord(value)) return defaultStarCapabilities();
+  return {
+    llm: isStarCapabilityMode(value.llm) ? value.llm : "managed",
+    embedding: isStarCapabilityMode(value.embedding) ? value.embedding : "managed",
+    webSearch: isStarCapabilityMode(value.webSearch) ? value.webSearch : "managed",
+  };
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -109,6 +140,9 @@ export function coerceStarConfig(value: unknown): StarConfig | null {
   if (typeof value.autoUpdate === "boolean") {
     star.autoUpdate = value.autoUpdate;
   }
+  if (isPlainRecord(value.capabilities)) {
+    star.capabilities = coerceStarCapabilities(value.capabilities);
+  }
   return star;
 }
 
@@ -119,6 +153,91 @@ export function coerceHerdrConfig(value: unknown): HerdrConfig | null {
     enabled: value.enabled === false ? false : true,
     autoDiscoverAgents: value.autoDiscoverAgents === false ? false : true,
   };
+}
+
+/** Returns the default disabled tunnel configuration. */
+export function defaultTunnelConfig(): TunnelConfig {
+  return { enabled: false };
+}
+
+/** Resolves a shell config's tunnel settings, defaulting to `{ enabled: false }`. */
+export function resolveTunnelConfig(
+  config: Pick<ShellConfig, "tunnel"> | null | undefined,
+): TunnelConfig {
+  return config?.tunnel ? { ...config.tunnel } : defaultTunnelConfig();
+}
+
+/**
+ * Validates a canonical hostname (hostname or IP literal without scheme, port,
+ * or path) used for app-scoped PAC routing and CONNECT tunneling.
+ */
+export function isValidCanonicalHost(host: string): boolean {
+  if (typeof host !== "string") return false;
+  const trimmed = host.trim();
+  if (!trimmed || trimmed !== host) return false;
+  return isValidCollabHost(trimmed);
+}
+
+/**
+ * Validates an office LAN direct `host:port` address (e.g. `10.0.0.10:13000`
+ * or `[::1]:13000`), rejecting schemes, paths, whitespace, and invalid ports.
+ */
+export function isValidLanAddr(addr: string): boolean {
+  if (typeof addr !== "string") return false;
+  const trimmed = addr.trim();
+  if (!trimmed || trimmed !== addr) return false;
+  if (trimmed.length > MAX_HOST_LENGTH + 8) return false;
+  if (CONTROL_CHARACTERS.test(trimmed)) return false;
+  if (/[\s/@\\?#]/.test(trimmed)) return false;
+
+  let hostPart = "";
+  let portPart = "";
+  if (trimmed.startsWith("[")) {
+    const closeIdx = trimmed.indexOf("]");
+    if (closeIdx <= 1 || trimmed[closeIdx + 1] !== ":") return false;
+    hostPart = trimmed.slice(0, closeIdx + 1);
+    portPart = trimmed.slice(closeIdx + 2);
+  } else {
+    const colonIdx = trimmed.lastIndexOf(":");
+    if (colonIdx <= 0 || trimmed.indexOf(":") !== colonIdx) return false;
+    hostPart = trimmed.slice(0, colonIdx);
+    portPart = trimmed.slice(colonIdx + 1);
+  }
+
+  if (!/^\d{1,5}$/.test(portPart)) return false;
+  const port = Number(portPart);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  return isValidCollabHost(hostPart);
+}
+
+/**
+ * Coerces untrusted tunnel config. Malformed optional endpoints are dropped
+ * while valid values are trimmed and normalized.
+ */
+export function coerceTunnelConfig(value: unknown): TunnelConfig | null {
+  if (!isPlainRecord(value)) return null;
+  const tunnel: TunnelConfig = {
+    enabled: value.enabled === true,
+  };
+  if (typeof value.canonicalHost === "string") {
+    const canonicalHost = value.canonicalHost.trim().toLowerCase();
+    if (canonicalHost && isValidCanonicalHost(canonicalHost)) {
+      tunnel.canonicalHost = canonicalHost;
+    }
+  }
+  if (typeof value.lanAddr === "string") {
+    const lanAddr = value.lanAddr.trim();
+    if (lanAddr && isValidLanAddr(lanAddr)) {
+      tunnel.lanAddr = lanAddr;
+    }
+  }
+  if (typeof value.bootstrapAuthUrl === "string") {
+    const bootstrapAuthUrl = normalizeServerUrl(value.bootstrapAuthUrl);
+    if (bootstrapAuthUrl) {
+      tunnel.bootstrapAuthUrl = bootstrapAuthUrl;
+    }
+  }
+  return tunnel;
 }
 
 /**
@@ -203,6 +322,13 @@ export function coerceShellConfig(value: unknown): ShellConfig | null {
       config.schemaVersion = 2;
     }
   }
+  if (record.tunnel !== undefined && record.tunnel !== null) {
+    const tunnel = coerceTunnelConfig(record.tunnel);
+    if (tunnel) {
+      config.tunnel = tunnel;
+      config.schemaVersion = 2;
+    }
+  }
   return config;
 }
 
@@ -257,6 +383,9 @@ export function validateShellConfigPayload(
   const herdrResult = validateHerdrPayload(rawPayload?.herdr);
   if (!herdrResult.ok) return herdrResult;
 
+  const tunnelResult = validateTunnelPayload(rawPayload?.tunnel, candidate.tunnel);
+  if (!tunnelResult.ok) return tunnelResult;
+
   return { ok: true, config: candidate };
 }
 
@@ -305,6 +434,27 @@ function validateStarPayload(
       ok: false,
       error: "Invalid Star remote URL: use https:// for a remote host, or http://localhost only.",
     };
+  }
+
+  if (
+    rawStar.capabilities !== undefined &&
+    rawStar.capabilities !== null
+  ) {
+    if (!isPlainRecord(rawStar.capabilities)) {
+      return {
+        ok: false,
+        error: "Invalid Star configuration: capabilities must be an object.",
+      };
+    }
+    for (const key of ["llm", "embedding", "webSearch"] as const) {
+      const mode = rawStar.capabilities[key];
+      if (mode !== undefined && !isStarCapabilityMode(mode)) {
+        return {
+          ok: false,
+          error: `Invalid Star capability mode for ${key}: expected "managed" or "byok".`,
+        };
+      }
+    }
   }
 
   const effective = star ?? coerceStarConfig(rawStar);
@@ -359,6 +509,91 @@ function validateHerdrPayload(rawHerdr: unknown): PayloadValidation {
   return { ok: true };
 }
 
+function validateTunnelPayload(
+  rawTunnel: unknown,
+  tunnel: TunnelConfig | undefined,
+): PayloadValidation {
+  if (rawTunnel === undefined || rawTunnel === null) {
+    return { ok: true };
+  }
+  if (!isPlainRecord(rawTunnel)) {
+    return { ok: false, error: "Invalid tunnel configuration: expected an object." };
+  }
+  if (rawTunnel.enabled !== undefined && typeof rawTunnel.enabled !== "boolean") {
+    return { ok: false, error: "Invalid tunnel configuration: enabled must be a boolean." };
+  }
+  if (
+    rawTunnel.canonicalHost !== undefined &&
+    rawTunnel.canonicalHost !== null &&
+    typeof rawTunnel.canonicalHost !== "string"
+  ) {
+    return {
+      ok: false,
+      error: "Invalid tunnel canonicalHost: expected a hostname without scheme or port.",
+    };
+  }
+  if (
+    rawTunnel.lanAddr !== undefined &&
+    rawTunnel.lanAddr !== null &&
+    typeof rawTunnel.lanAddr !== "string"
+  ) {
+    return {
+      ok: false,
+      error: "Invalid tunnel lanAddr: expected host:port.",
+    };
+  }
+  if (
+    rawTunnel.bootstrapAuthUrl !== undefined &&
+    rawTunnel.bootstrapAuthUrl !== null &&
+    typeof rawTunnel.bootstrapAuthUrl !== "string"
+  ) {
+    return {
+      ok: false,
+      error:
+        "Invalid tunnel bootstrapAuthUrl: use https:// for a remote host, or http://localhost only.",
+    };
+  }
+
+  const effective = tunnel ?? coerceTunnelConfig(rawTunnel);
+  if (!effective) {
+    return { ok: false, error: "Invalid tunnel configuration: expected an object." };
+  }
+
+  if (
+    typeof rawTunnel.canonicalHost === "string" &&
+    rawTunnel.canonicalHost.trim() !== "" &&
+    !effective.canonicalHost
+  ) {
+    return {
+      ok: false,
+      error: "Invalid tunnel canonicalHost: expected a hostname without scheme or port.",
+    };
+  }
+  if (
+    typeof rawTunnel.lanAddr === "string" &&
+    rawTunnel.lanAddr.trim() !== "" &&
+    !effective.lanAddr
+  ) {
+    return {
+      ok: false,
+      error: "Invalid tunnel lanAddr: expected host:port.",
+    };
+  }
+  if (
+    typeof rawTunnel.bootstrapAuthUrl === "string" &&
+    rawTunnel.bootstrapAuthUrl.trim() !== "" &&
+    !effective.bootstrapAuthUrl
+  ) {
+    return {
+      ok: false,
+      error:
+        "Invalid tunnel bootstrapAuthUrl: use https:// for a remote host, or http://localhost only.",
+    };
+  }
+
+  return { ok: true };
+}
+
 async function readConfigFile(
   path: string,
   io: ShellConfigIo,
@@ -398,6 +633,27 @@ function readCliStarConfig(
   return star;
 }
 
+function readCliTunnelConfig(
+  env: Record<string, string | undefined>,
+): TunnelConfig | undefined {
+  if (!isTruthyEnv(env.BAYCLAW_TUNNEL_ENABLED)) return undefined;
+  const tunnel: TunnelConfig = { enabled: true };
+  const canonicalHost = (env.BAYCLAW_TUNNEL_CANONICAL_HOST ?? "").trim().toLowerCase();
+  if (canonicalHost && isValidCanonicalHost(canonicalHost)) {
+    tunnel.canonicalHost = canonicalHost;
+  }
+  const lanAddr = (env.BAYCLAW_TUNNEL_LAN_ADDR ?? "").trim();
+  if (lanAddr && isValidLanAddr(lanAddr)) {
+    tunnel.lanAddr = lanAddr;
+  }
+  const bootstrapAuthUrl = (env.BAYCLAW_TUNNEL_BOOTSTRAP_AUTH_URL ?? "").trim();
+  if (bootstrapAuthUrl) {
+    const normalized = normalizeServerUrl(bootstrapAuthUrl);
+    if (normalized) tunnel.bootstrapAuthUrl = normalized;
+  }
+  return tunnel;
+}
+
 /**
  * Resolution priority: CLI flag / environment, then the user's persisted
  * config, then an IT-provided bundled default, then first-run setup.
@@ -428,6 +684,8 @@ export async function loadShellConfig(
       }
       const star = readCliStarConfig(env);
       if (star) config.star = star;
+      const tunnel = readCliTunnelConfig(env);
+      if (tunnel) config.tunnel = tunnel;
       return { config, source: "cli" };
     }
   }
@@ -493,6 +751,20 @@ export async function saveShellConfig(
     const herdr = coerceHerdrConfig(config.herdr);
     if (herdr) {
       normalized.herdr = herdr;
+      normalized.schemaVersion = 2;
+    }
+  }
+  if (config.tunnel !== undefined) {
+    const tunnelValidation = validateTunnelPayload(
+      config.tunnel,
+      coerceTunnelConfig(config.tunnel) ?? undefined,
+    );
+    if (!tunnelValidation.ok) {
+      throw new Error(tunnelValidation.error);
+    }
+    const tunnel = coerceTunnelConfig(config.tunnel);
+    if (tunnel) {
+      normalized.tunnel = tunnel;
       normalized.schemaVersion = 2;
     }
   }

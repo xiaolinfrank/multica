@@ -22,16 +22,21 @@ export function renderRailPageHtml(): string {
     <style>
       :root {
         color-scheme: dark;
-        --rail-bg: #0f141c;
-        --rail-border: #202a37;
-        --icon: #8b9bb0;
-        --icon-active: #e8eef7;
-        --star: #ff9f6e;
-        --bayclaw: #5aa9ff;
-        --monitor: #57d6a4;
-        --danger: #ffb357;
-        --auth-ok: #57d6a4;
-        --auth-amber: #ffb357;
+        --rail-bg: #122e32;
+        --rail-border: #254347;
+        --icon: #9cb5b2;
+        --icon-active: #edefe7;
+        --star: #f4ad82;
+        --bayclaw: #7cc4fa;
+        --monitor: #87d8cd;
+        --danger: #f4ad82;
+        --auth-ok: #87d8cd;
+        --auth-amber: #f4ad82;
+        --net-lan: #34d399;
+        --net-p2p: #5aa9ff;
+        --net-derp: #f59e0b;
+        --net-offline: #64748b;
+        --net-error: #ff7a7a;
       }
       * { box-sizing: border-box; }
       html, body {
@@ -79,13 +84,13 @@ export function renderRailPageHtml(): string {
         cursor: pointer;
         -webkit-app-region: no-drag;
       }
-      .rail-button:hover { background: #17202b; color: var(--icon-active); }
+      .rail-button:hover { background: #1d3c40; color: var(--icon-active); }
       .rail-button:focus-visible {
-        outline: 2px solid var(--bayclaw);
+        outline: 2px solid var(--star);
         outline-offset: 1px;
       }
       .rail-button[aria-current="true"] {
-        background: #1a2430;
+        background: #24474b;
         color: var(--icon-active);
       }
       .rail-button.star[aria-current="true"] { color: var(--star); }
@@ -108,10 +113,11 @@ export function renderRailPageHtml(): string {
         width: 6px;
         height: 6px;
         border-radius: 50%;
-        background: var(--star);
+        background: var(--monitor);
       }
+      .dot[data-tone="live"] { background: var(--monitor); }
       .dot[data-tone="danger"] { background: var(--danger); }
-      .dot[data-tone="idle"] { background: #334155; }
+      .dot[data-tone="idle"] { background: #35555a; }
       .badge {
         position: absolute;
         right: 3px;
@@ -120,8 +126,8 @@ export function renderRailPageHtml(): string {
         height: 14px;
         padding: 0 4px;
         border-radius: 7px;
-        background: #2b3a4d;
-        color: #e8eef7;
+        background: #24474b;
+        color: #edefe7;
         font-size: 9px;
         line-height: 14px;
         text-align: center;
@@ -158,6 +164,37 @@ export function renderRailPageHtml(): string {
         background: var(--auth-amber);
       }
       .account-dot[data-tone="ok"] { background: var(--auth-ok); }
+      .network-indicator {
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        -webkit-app-region: no-drag;
+      }
+      .network-indicator[hidden] { display: none; }
+      .network-indicator:hover { background: #17202b; }
+      .network-indicator:focus-visible {
+        outline: 2px solid var(--bayclaw);
+        outline-offset: 1px;
+      }
+      .network-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--net-offline);
+      }
+      .network-dot[data-state="lan"] { background: var(--net-lan); }
+      .network-dot[data-state="tsnet_p2p"] { background: var(--net-p2p); }
+      .network-dot[data-state="tsnet_derp"] { background: var(--net-derp); }
+      .network-dot[data-state="offline"] { background: var(--net-offline); }
+      .network-dot[data-state="starting"] { background: var(--net-offline); }
+      .network-dot[data-state="error"] { background: var(--net-error); }
       .sr-only {
         position: absolute;
         width: 1px;
@@ -249,6 +286,16 @@ export function renderRailPageHtml(): string {
             <path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6" />
           </svg>
         </button>
+        <button
+          class="network-indicator"
+          id="network-indicator"
+          type="button"
+          aria-label="网络状态：当前离线"
+          title="当前离线"
+          hidden
+        >
+          <span class="network-dot" id="network-dot" data-state="offline"></span>
+        </button>
       </div>
       <p class="sr-only" id="bridge-status" role="status"></p>
     </nav>
@@ -271,6 +318,49 @@ export function renderRailPageHtml(): string {
         var accountSilhouette = document.getElementById("account-silhouette");
         var accountDot = document.getElementById("account-dot");
         var accountButton = document.getElementById("account-button");
+        var networkIndicator = document.getElementById("network-indicator");
+        var networkDot = document.getElementById("network-dot");
+
+        function formatNetworkTooltip(net) {
+          var mode = net && typeof net.state === "string" ? net.state : "offline";
+          var rtt = net && typeof net.rttMs === "number" && isFinite(net.rttMs)
+            ? Math.round(net.rttMs)
+            : null;
+          var relay = net && typeof net.relay === "string" && net.relay.trim()
+            ? net.relay.trim()
+            : "";
+          var summary = "当前离线";
+          if (mode === "lan") {
+            summary = rtt !== null ? "内网直连（" + rtt + "ms）" : "内网直连";
+          } else if (mode === "tsnet_p2p") {
+            summary = rtt !== null ? "P2P 隧道直连（" + rtt + "ms）" : "P2P 隧道直连";
+          } else if (mode === "tsnet_derp") {
+            summary = relay ? "加密中继隧道（" + relay + "）" : "加密中继隧道";
+          } else if (mode === "starting") {
+            summary = "正在检测网络连接…";
+          } else if (mode === "error") {
+            summary = net && net.error ? "网络隧道异常：" + String(net.error) : "网络隧道异常";
+          }
+          if (net && net.lanBlockedByOSPermission === true) {
+            summary += "\\n本地网络权限未开启，请在系统设置 → 隐私与安全性 → 本地网络中允许 BayClaw";
+          }
+          return summary;
+        }
+
+        function applyNetwork(state) {
+          if (!networkIndicator || !networkDot) return;
+          var enabled = state.tunnelEnabled === true;
+          networkIndicator.hidden = !enabled;
+          if (!enabled) return;
+          var net = state.networkTransport && typeof state.networkTransport === "object"
+            ? state.networkTransport
+            : null;
+          var mode = net && typeof net.state === "string" ? net.state : "offline";
+          networkDot.setAttribute("data-state", mode);
+          var tip = formatNetworkTooltip(net);
+          networkIndicator.setAttribute("title", tip);
+          networkIndicator.setAttribute("aria-label", tip);
+        }
 
         function initialsFor(name) {
           var parts = String(name || "").trim().split(/\\s+/).filter(Boolean);
@@ -327,22 +417,31 @@ export function renderRailPageHtml(): string {
         function applyState(state) {
           if (!state || typeof state !== "object") return;
           setActive(state.activeView);
-          setBadge(starBadge, state.starUnread);
+          var starUnread = typeof state.starUnread === "number" && state.starUnread > 0 ? state.starUnread : 0;
+          var activeAgents = typeof state.activeAgentCount === "number" && state.activeAgentCount > 0 ? state.activeAgentCount : 0;
+          var blockedAgents = typeof state.blockedAgentCount === "number" && state.blockedAgentCount > 0 ? state.blockedAgentCount : 0;
+          var starBadgeCount = state.starEnabled === true ? starUnread + activeAgents : starUnread;
+          setBadge(starBadge, starBadgeCount);
           setBadge(bayclawBadge, state.bayclawUnread);
-          setBadge(monitorBadge, state.activeAgentCount);
+          setBadge(monitorBadge, activeAgents);
 
           if (starDot) {
             var starState = state.starState;
-            starDot.hidden = !(starState === "running" || starState === "starting" || starState === "error");
-            starDot.setAttribute("data-tone", starState === "error" ? "danger" : "live");
+            var starAlert = starState === "error" || (state.starEnabled === true && blockedAgents > 0);
+            starDot.hidden = !(starState === "running" || starState === "starting" || starAlert);
+            starDot.setAttribute("data-tone", starAlert ? "danger" : "live");
           }
           if (monitorAlert) {
-            monitorAlert.hidden = !(state.blockedAgentCount > 0);
+            monitorAlert.hidden = !(blockedAgents > 0);
           }
           if (buttons.star) {
             buttons.star.hidden = state.starEnabled === false;
           }
+          if (buttons.monitor) {
+            buttons.monitor.hidden = state.starEnabled === true;
+          }
           applyAccount(state);
+          applyNetwork(state);
         }
 
         Object.keys(buttons).forEach(function (key) {
@@ -358,6 +457,14 @@ export function renderRailPageHtml(): string {
         var settings = document.getElementById("settings-button");
         if (settings) {
           settings.addEventListener("click", function () {
+            if (api && typeof api.openSettings === "function") {
+              api.openSettings();
+            }
+          });
+        }
+
+        if (networkIndicator) {
+          networkIndicator.addEventListener("click", function () {
             if (api && typeof api.openSettings === "function") {
               api.openSettings();
             }

@@ -1082,6 +1082,16 @@ export interface UnifiedAuthManagerOptions {
     identity: StarOwnerIdentity,
   ) => Promise<UnifiedAuthOwnerIdentityResult>;
   onChanged?: (snapshot: UnifiedAuthSnapshot) => void;
+  /**
+   * Main-process-only hook notified on login, renewal, sign-out, or unlink.
+   * Never forward this value to any renderer or snapshot.
+   */
+  onAuthTokenChanged?: (pat: string | null) => void;
+  /**
+   * Returns true when the device is completely offline so transient missing
+   * browser session cookies do not wipe a valid historical unified-auth cache.
+   */
+  isOffline?: () => boolean;
   fs?: Partial<UnifiedAuthFs>;
   now?: () => Date;
   expiresInDays?: number;
@@ -1126,6 +1136,8 @@ export class UnifiedAuthManager {
   private readonly io: UnifiedAuthFs;
   private readonly now: () => Date;
   private snapshot: UnifiedAuthSnapshot;
+  private activePat: string | null = null;
+  private initialized = false;
   private chain: Promise<unknown> = Promise.resolve();
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
@@ -1141,8 +1153,31 @@ export class UnifiedAuthManager {
     return copySnapshot(this.snapshot);
   }
 
+  /**
+   * Main-process-only accessor for the currently active PAT (from memory or the
+   * linked CLI profile). Never placed into `UnifiedAuthSnapshot`.
+   */
+  async getActivePat(): Promise<string | null> {
+    if (this.disposed) return null;
+    if (this.activePat) return this.activePat;
+    if (
+      this.snapshot.status === "unlinked" ||
+      (this.initialized && this.snapshot.status === "signed_out")
+    ) {
+      return null;
+    }
+    const state = await readUnifiedAuthState(this.options.userDataDir, this.io);
+    if (!state || state.serverUrl !== this.options.serverUrl || !state.user) {
+      return null;
+    }
+    const token = await this.readProfileToken();
+    if (token) this.activePat = token;
+    return token;
+  }
+
   /** Loads the persisted metadata so Settings shows the last known account. */
   async initialize(): Promise<UnifiedAuthSnapshot> {
+    this.initialized = true;
     const state = await readUnifiedAuthState(this.options.userDataDir, this.io);
     if (state && state.serverUrl === this.options.serverUrl && state.user) {
       const token = await readUnifiedProfileToken({
@@ -1150,6 +1185,7 @@ export class UnifiedAuthManager {
         ...(this.options.homeDir ? { homeDir: this.options.homeDir } : {}),
         fs: this.io,
       });
+      this.updateActivePat(token, { forceNotify: Boolean(token) });
       this.set({
         status: token ? "signed_in" : "signed_out",
         user: state.user,
@@ -1160,12 +1196,15 @@ export class UnifiedAuthManager {
         lastSyncedAt: state.lastSyncedAt,
         serverUrl: state.serverUrl,
       });
+    } else {
+      this.updateActivePat(null);
     }
     return this.getSnapshot();
   }
 
   dispose(): void {
     this.disposed = true;
+    this.activePat = null;
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -1209,6 +1248,7 @@ export class UnifiedAuthManager {
         return this.performSync(false);
       }
       if (!this.tokenNeedsRenewal(state.tokenExpiresAt)) {
+        this.updateActivePat(token);
         this.set({ status: "signed_in", profileLinked: true });
         return this.getSnapshot();
       }
@@ -1248,6 +1288,21 @@ export class UnifiedAuthManager {
       // A broken observer must not break credential maintenance.
     }
     return copySnapshot(next);
+  }
+
+  private updateActivePat(
+    pat: string | null,
+    options: { forceNotify?: boolean } = {},
+  ): void {
+    const normalized = typeof pat === "string" && pat.trim() ? pat.trim() : null;
+    const changed = normalized !== this.activePat;
+    this.activePat = normalized;
+    if (!changed && !options.forceNotify) return;
+    try {
+      this.options.onAuthTokenChanged?.(normalized);
+    } catch {
+      // A broken observer must not break credential maintenance.
+    }
   }
 
   private async readCookies(): Promise<SessionCookie[]> {
@@ -1317,6 +1372,7 @@ export class UnifiedAuthManager {
           this.io,
         ).catch(() => undefined);
       }
+      this.updateActivePat(token, { forceNotify: true });
       this.set({
         status: "signed_in",
         profileLinked: true,
@@ -1354,6 +1410,7 @@ export class UnifiedAuthManager {
 
   private async performSync(force: boolean): Promise<UnifiedAuthSnapshot> {
     if (this.disposed) return this.getSnapshot();
+    this.initialized = true;
     const state = await readUnifiedAuthState(
       this.options.userDataDir,
       this.io,
@@ -1362,7 +1419,27 @@ export class UnifiedAuthManager {
     const session = extractBayClawSessionCookies(cookies);
 
     if (!session) {
+      if (
+        state?.user &&
+        state.serverUrl === this.options.serverUrl &&
+        this.options.isOffline?.() === true
+      ) {
+        const token = await this.readProfileToken();
+        this.updateActivePat(token);
+        this.set({
+          status: "signed_in",
+          user: state.user,
+          workspaces: state.workspaces,
+          activeWorkspaceId: state.activeWorkspaceId,
+          profileLinked: token !== null,
+          tokenExpiresAt: state.tokenExpiresAt,
+          lastSyncedAt: state.lastSyncedAt,
+          serverUrl: state.serverUrl,
+        });
+        return this.getSnapshot();
+      }
       if (state?.user) return this.performClear("signed_out");
+      this.updateActivePat(null);
       this.set({
         status: "signed_out",
         user: null,
@@ -1384,12 +1461,14 @@ export class UnifiedAuthManager {
       }
       if (sessionUser.kind === "error") {
         // A transient failure must not rotate a working credential.
+        const token = await this.readProfileToken();
+        this.updateActivePat(token);
         this.set({
           status: "signed_in",
           user: state.user,
           workspaces: state.workspaces,
           activeWorkspaceId: state.activeWorkspaceId,
-          profileLinked: (await this.readProfileToken()) !== null,
+          profileLinked: token !== null,
           tokenExpiresAt: state.tokenExpiresAt,
           lastSyncedAt: state.lastSyncedAt,
           serverUrl: state.serverUrl,
@@ -1400,6 +1479,7 @@ export class UnifiedAuthManager {
       if (sessionUser.user.id === state.user.id) {
         const token = await this.readProfileToken();
         if (token && !this.tokenNeedsRenewal(state.tokenExpiresAt)) {
+          this.updateActivePat(token);
           const starHandshake = await this.pushOwnerIdentity(state.user);
           this.set({
             status: "signed_in",
@@ -1485,6 +1565,7 @@ export class UnifiedAuthManager {
 
     const starHandshake = await this.pushOwnerIdentity(link.user);
 
+    this.updateActivePat(link.token, { forceNotify: true });
     this.set({
       status: "signed_in",
       user: link.user,
@@ -1505,6 +1586,8 @@ export class UnifiedAuthManager {
     status: Extract<UnifiedAuthStatus, "signed_out" | "unlinked">,
   ): Promise<UnifiedAuthSnapshot> {
     if (this.disposed) return this.getSnapshot();
+    this.initialized = true;
+    this.updateActivePat(null, { forceNotify: true });
     const state = await readUnifiedAuthState(
       this.options.userDataDir,
       this.io,

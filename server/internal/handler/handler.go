@@ -47,6 +47,8 @@ import (
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/seatcapacity"
 	"github.com/multica-ai/multica/server/internal/service"
+	"github.com/multica-ai/multica/server/internal/service/aigateway"
+	"github.com/multica-ai/multica/server/internal/service/tunnel"
 	"github.com/multica-ai/multica/server/internal/storage"
 	"github.com/multica-ai/multica/server/internal/themestore"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -519,6 +521,14 @@ type Handler struct {
 	// so the feature degrades cleanly on deployments without a private key.
 	// Wired in cmd/server/router.go after New.
 	PRRefresh *ghsnapshot.Manager
+	// AIGateway backs the optional managed AI control plane (LLM/embedding proxy,
+	// managed web search, per-user quotas, and managed desktop config). Nil or
+	// disabled keeps upstream deployments untouched.
+	AIGateway *aigateway.Service
+	// DesktopTunnel backs the optional desktop tailnet tunnel discovery,
+	// enrollment, and revocation endpoints. Nil or disabled keeps upstream
+	// deployments untouched.
+	DesktopTunnel *tunnel.Service
 	cfg       Config
 }
 

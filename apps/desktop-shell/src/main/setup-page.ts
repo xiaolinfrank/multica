@@ -186,6 +186,84 @@ export function renderSetupPageHtml(): string {
         padding: 8px 10px;
         font-size: 13px;
       }
+      .managed {
+        margin: 0 0 22px;
+        padding: 14px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: #0d131a;
+      }
+      .managed-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+      .managed-badge {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--muted);
+      }
+      .managed-badge[data-tone="ok"] { color: var(--ok); }
+      .managed-badge[data-tone="warn"] { color: #f6c85f; }
+      .managed-badge[data-tone="danger"] { color: var(--danger); }
+      .quota-list { margin: 0 0 12px; }
+      .quota-item { margin-bottom: 8px; }
+      .quota-meta {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+      .quota-bar {
+        overflow: hidden;
+        height: 5px;
+        border-radius: 999px;
+        background: #1a2430;
+      }
+      .quota-bar > span {
+        display: block;
+        height: 100%;
+        width: 0;
+        border-radius: inherit;
+        background: var(--accent);
+        transition: width 160ms ease-out;
+      }
+      .managed-grid {
+        display: grid;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+      .managed-grid label { margin-bottom: 0; }
+      .managed-grid .label-text { font-size: 12px; margin-bottom: 4px; }
+      .managed-warn {
+        margin: 0 0 12px;
+        padding: 9px 11px;
+        border: 1px solid #6b541c;
+        border-radius: 8px;
+        background: #2b2310;
+        color: #f6c85f;
+        font-size: 12px;
+      }
+      .managed-actions {
+        display: flex;
+        justify-content: flex-end;
+        margin-bottom: 10px;
+      }
+      .managed-actions button {
+        width: auto;
+        padding: 7px 12px;
+        font-size: 12px;
+      }
+      .managed-privacy {
+        margin: 0;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.45;
+      }
       .footer { margin: 18px 0 0; color: var(--muted); font-size: 12px; }
       [hidden] { display: none !important; }
     </style>
@@ -229,6 +307,64 @@ export function renderSetupPageHtml(): string {
             解除本机关联 · Unlink
           </button>
         </div>
+      </section>
+
+      <section id="managed-capabilities" class="managed" aria-labelledby="managed-title">
+        <div class="managed-head">
+          <h2 id="managed-title" class="account-title">星舵托管能力与个人密钥</h2>
+          <span id="managed-status" class="managed-badge" data-tone="idle">未登录</span>
+        </div>
+
+        <div id="managed-quota" class="quota-list">
+          <div class="quota-item">
+            <div class="quota-meta">
+              <span>今日 Token 用量</span>
+              <span id="managed-token-usage">-- / --</span>
+            </div>
+            <div class="quota-bar"><span id="managed-token-bar"></span></div>
+          </div>
+          <div class="quota-item">
+            <div class="quota-meta">
+              <span>今日联网搜索用量</span>
+              <span id="managed-search-usage">-- / --</span>
+            </div>
+            <div class="quota-bar"><span id="managed-search-bar"></span></div>
+          </div>
+        </div>
+
+        <p id="managed-embedding-notice" class="managed-warn" hidden></p>
+
+        <div class="managed-grid">
+          <label for="cap-llm">
+            <span class="label-text">大模型推理（LLM）</span>
+            <select id="cap-llm" name="capLlm">
+              <option value="managed">团队托管（默认，免配密钥）</option>
+              <option value="byok">个人密钥（BYOK）</option>
+            </select>
+          </label>
+          <label for="cap-embedding">
+            <span class="label-text">记忆向量（Embedding）</span>
+            <select id="cap-embedding" name="capEmbedding">
+              <option value="managed">团队托管（默认，免配密钥）</option>
+              <option value="byok">个人密钥（BYOK）</option>
+            </select>
+          </label>
+          <label for="cap-web-search">
+            <span class="label-text">联网搜索（Web Search）</span>
+            <select id="cap-web-search" name="capWebSearch">
+              <option value="managed">团队托管（默认，免配密钥）</option>
+              <option value="byok">个人密钥（BYOK）</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="managed-actions">
+          <button id="managed-refresh" class="secondary" type="button">刷新配置</button>
+        </div>
+
+        <p class="managed-privacy">
+          托管模式下请求经团队受管网关转发，服务端仅统计用量、不留存对话与搜索正文，可随时按项切换为个人密钥。
+        </p>
       </section>
 
       <form id="setup-form" novalidate>
@@ -360,6 +496,95 @@ export function renderSetupPageHtml(): string {
           </label>
         </div>
 
+        <div class="divider"></div>
+
+        <h2 class="section-title">无感内外网切换（App 内加密隧道）</h2>
+        <p class="section-note">
+          办公网内自动直连服务端，离开办公网后自动经应用内加密隧道连接，不修改系统代理或全局路由。
+        </p>
+
+        <section id="tunnel-status-panel" class="account" aria-labelledby="tunnel-status-title">
+          <div class="managed-head">
+            <h3 id="tunnel-status-title" class="account-title">当前网络通道状态</h3>
+            <span id="tunnel-status-badge" class="managed-badge" data-tone="idle">未启用</span>
+          </div>
+          <dl class="account-grid">
+            <div class="account-row">
+              <dt>连接模式</dt>
+              <dd id="tunnel-mode-value">未启用</dd>
+            </div>
+            <div class="account-row">
+              <dt>入网状态</dt>
+              <dd id="tunnel-enrolled-value">未入网</dd>
+            </div>
+            <div class="account-row">
+              <dt>网络延迟</dt>
+              <dd id="tunnel-rtt-value">--</dd>
+            </div>
+          </dl>
+          <p id="tunnel-lnp-warning" class="managed-warn" hidden></p>
+          <p id="tunnel-error-note" class="managed-warn" hidden></p>
+          <div class="account-actions">
+            <button id="tunnel-probe" class="secondary" type="button">
+              重新探测网络
+            </button>
+          </div>
+        </section>
+
+        <div class="checkbox">
+          <input id="tunnel-enabled" name="tunnelEnabled" type="checkbox" />
+          <label for="tunnel-enabled">
+            <span class="label-text">启用 App 内无感内外网切换</span>
+            <span>仅代理统一访问域名，其他网站与本地工具均保持直连。</span>
+          </label>
+        </div>
+
+        <label for="tunnel-canonical-host">
+          <span class="label-text">统一访问域名（Canonical Host）</span>
+          <span class="label-hint">
+            填写用于内网直连与隧道转发的规范主机名（不含协议与端口）。
+          </span>
+          <input
+            id="tunnel-canonical-host"
+            name="tunnelCanonicalHost"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="bayclaw.example.com"
+          />
+        </label>
+
+        <label for="tunnel-lan-addr">
+          <span class="label-text">办公内网直连地址（LAN Addr）</span>
+          <span class="label-hint">
+            填写办公局域网内服务端的 host:port，在办公网内优先直连。
+          </span>
+          <input
+            id="tunnel-lan-addr"
+            name="tunnelLanAddr"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="10.0.0.10:13000"
+          />
+        </label>
+
+        <label for="tunnel-bootstrap-url">
+          <span class="label-text">外网首登引导地址（Bootstrap Auth URL，可选）</span>
+          <span class="label-hint">
+            首次在非办公网登录时用于签发设备入网凭据的 HTTPS 入口地址。
+          </span>
+          <input
+            id="tunnel-bootstrap-url"
+            name="tunnelBootstrapAuthUrl"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://auth.example.com"
+          />
+        </label>
+
         <button id="submit" type="submit">Save &amp; Connect</button>
       </form>
 
@@ -380,6 +605,18 @@ export function renderSetupPageHtml(): string {
         var starRemoteInput = document.getElementById("star-remote-url");
         var starLandingInput = document.getElementById("star-landing");
         var herdrEnabledInput = document.getElementById("herdr-enabled");
+        var tunnelEnabledInput = document.getElementById("tunnel-enabled");
+        var tunnelCanonicalHostInput = document.getElementById("tunnel-canonical-host");
+        var tunnelLanAddrInput = document.getElementById("tunnel-lan-addr");
+        var tunnelBootstrapUrlInput = document.getElementById("tunnel-bootstrap-url");
+        var tunnelStatusBadge = document.getElementById("tunnel-status-badge");
+        var tunnelModeValue = document.getElementById("tunnel-mode-value");
+        var tunnelEnrolledValue = document.getElementById("tunnel-enrolled-value");
+        var tunnelRttValue = document.getElementById("tunnel-rtt-value");
+        var tunnelLnpWarning = document.getElementById("tunnel-lnp-warning");
+        var tunnelErrorNote = document.getElementById("tunnel-error-note");
+        var tunnelProbeButton = document.getElementById("tunnel-probe");
+        var tunnelBusy = false;
         var starDetected = document.getElementById("star-detected");
         var errorBox = document.getElementById("error");
         var submit = document.getElementById("submit");
@@ -399,6 +636,18 @@ export function renderSetupPageHtml(): string {
         var unifiedSignIn = document.getElementById("unified-sign-in");
         var unifiedUnlink = document.getElementById("unified-unlink");
         var unifiedBusy = false;
+
+        var managedStatus = document.getElementById("managed-status");
+        var managedTokenUsage = document.getElementById("managed-token-usage");
+        var managedTokenBar = document.getElementById("managed-token-bar");
+        var managedSearchUsage = document.getElementById("managed-search-usage");
+        var managedSearchBar = document.getElementById("managed-search-bar");
+        var managedEmbeddingNotice = document.getElementById("managed-embedding-notice");
+        var capLlm = document.getElementById("cap-llm");
+        var capEmbedding = document.getElementById("cap-embedding");
+        var capWebSearch = document.getElementById("cap-web-search");
+        var managedRefresh = document.getElementById("managed-refresh");
+        var managedBusy = false;
 
         function setAccountStatus(element, text, tone) {
           if (!element) return;
@@ -526,6 +775,303 @@ export function renderSetupPageHtml(): string {
           typeof window.shellSetupAPI.onUnifiedAuthChanged === "function"
         ) {
           window.shellSetupAPI.onUnifiedAuthChanged(renderUnifiedAuth);
+        }
+
+        function formatQuotaNumber(value) {
+          if (typeof value !== "number" || !isFinite(value)) return "--";
+          return Math.max(0, Math.floor(value)).toLocaleString();
+        }
+
+        function setQuotaProgress(textEl, barEl, used, limit) {
+          if (!textEl || !barEl) return;
+          if (typeof used !== "number" || typeof limit !== "number") {
+            textEl.textContent = "-- / --";
+            barEl.style.width = "0%";
+            return;
+          }
+          var limitLabel = limit > 0 ? formatQuotaNumber(limit) : "不限";
+          textEl.textContent = formatQuotaNumber(used) + " / " + limitLabel;
+          var pct = limit > 0 ? Math.max(0, Math.min(100, Math.round((used / limit) * 100))) : 0;
+          barEl.style.width = pct + "%";
+        }
+
+        function renderManagedCapabilities(snapshot) {
+          var info = snapshot && typeof snapshot === "object" ? snapshot : {};
+          var status = info.status || "signed_out";
+          if (managedStatus) {
+            if (status === "ready") {
+              managedStatus.textContent = "已连接";
+              managedStatus.setAttribute("data-tone", "ok");
+            } else if (status === "disabled") {
+              managedStatus.textContent = "服务端未启用";
+              managedStatus.setAttribute("data-tone", "idle");
+            } else if (status === "offline") {
+              managedStatus.textContent = "离线";
+              managedStatus.setAttribute("data-tone", "warn");
+            } else if (status === "error") {
+              managedStatus.textContent = info.error ? "异常：" + String(info.error) : "异常";
+              managedStatus.setAttribute("data-tone", "danger");
+            } else {
+              managedStatus.textContent = "未登录";
+              managedStatus.setAttribute("data-tone", "warn");
+            }
+          }
+
+          var quota =
+            info.server && info.server.quota && typeof info.server.quota === "object"
+              ? info.server.quota
+              : null;
+          setQuotaProgress(
+            managedTokenUsage,
+            managedTokenBar,
+            quota ? quota.usedTokensToday : null,
+            quota ? quota.dailyTokenLimit : null
+          );
+          setQuotaProgress(
+            managedSearchUsage,
+            managedSearchBar,
+            quota ? quota.usedSearchesToday : null,
+            quota ? quota.dailySearchLimit : null
+          );
+
+          var modes = info.modes && typeof info.modes === "object" ? info.modes : {};
+          if (capLlm && (modes.llm === "managed" || modes.llm === "byok")) {
+            capLlm.value = modes.llm;
+          }
+          if (capEmbedding && (modes.embedding === "managed" || modes.embedding === "byok")) {
+            capEmbedding.value = modes.embedding;
+          }
+          if (capWebSearch && (modes.webSearch === "managed" || modes.webSearch === "byok")) {
+            capWebSearch.value = modes.webSearch;
+          }
+
+          if (managedEmbeddingNotice) {
+            var notice =
+              typeof info.embeddingReindexNotice === "string" && info.embeddingReindexNotice.trim()
+                ? info.embeddingReindexNotice.trim()
+                : "";
+            managedEmbeddingNotice.textContent = notice;
+            managedEmbeddingNotice.hidden = !notice;
+          }
+
+          if (managedRefresh) managedRefresh.disabled = managedBusy;
+          if (capLlm) capLlm.disabled = managedBusy;
+          if (capEmbedding) capEmbedding.disabled = managedBusy;
+          if (capWebSearch) capWebSearch.disabled = managedBusy;
+        }
+
+        async function loadManagedCapabilities() {
+          if (
+            !window.shellSetupAPI ||
+            typeof window.shellSetupAPI.getManagedCapabilities !== "function"
+          ) {
+            return;
+          }
+          try {
+            renderManagedCapabilities(await window.shellSetupAPI.getManagedCapabilities());
+          } catch (error) {
+            showError(String(error));
+          }
+        }
+
+        async function updateManagedCapability(patch) {
+          if (
+            !window.shellSetupAPI ||
+            typeof window.shellSetupAPI.setManagedCapabilities !== "function" ||
+            managedBusy
+          ) {
+            return;
+          }
+          showError("");
+          managedBusy = true;
+          if (managedRefresh) managedRefresh.disabled = true;
+          try {
+            var snapshot = await window.shellSetupAPI.setManagedCapabilities(patch);
+            renderManagedCapabilities(snapshot);
+          } catch (error) {
+            showError(String(error));
+            await loadManagedCapabilities();
+          } finally {
+            managedBusy = false;
+            if (managedRefresh) managedRefresh.disabled = false;
+            if (capLlm) capLlm.disabled = false;
+            if (capEmbedding) capEmbedding.disabled = false;
+            if (capWebSearch) capWebSearch.disabled = false;
+          }
+        }
+
+        async function refreshManagedCapabilities() {
+          if (
+            !window.shellSetupAPI ||
+            typeof window.shellSetupAPI.refreshManagedCapabilities !== "function" ||
+            managedBusy
+          ) {
+            return;
+          }
+          showError("");
+          managedBusy = true;
+          if (managedRefresh) managedRefresh.disabled = true;
+          try {
+            var snapshot = await window.shellSetupAPI.refreshManagedCapabilities();
+            renderManagedCapabilities(snapshot);
+          } catch (error) {
+            showError(String(error));
+            await loadManagedCapabilities();
+          } finally {
+            managedBusy = false;
+            if (managedRefresh) managedRefresh.disabled = false;
+            if (capLlm) capLlm.disabled = false;
+            if (capEmbedding) capEmbedding.disabled = false;
+            if (capWebSearch) capWebSearch.disabled = false;
+          }
+        }
+
+        if (capLlm) {
+          capLlm.addEventListener("change", function () {
+            void updateManagedCapability({ llm: capLlm.value });
+          });
+        }
+        if (capEmbedding) {
+          capEmbedding.addEventListener("change", function () {
+            void updateManagedCapability({ embedding: capEmbedding.value });
+          });
+        }
+        if (capWebSearch) {
+          capWebSearch.addEventListener("change", function () {
+            void updateManagedCapability({ webSearch: capWebSearch.value });
+          });
+        }
+        if (managedRefresh) {
+          managedRefresh.addEventListener("click", function () {
+            void refreshManagedCapabilities();
+          });
+        }
+        if (
+          window.shellSetupAPI &&
+          typeof window.shellSetupAPI.onManagedCapabilitiesChanged === "function"
+        ) {
+          window.shellSetupAPI.onManagedCapabilitiesChanged(renderManagedCapabilities);
+        }
+
+        function renderNetworkStatus(snapshot) {
+          var info = snapshot && typeof snapshot === "object" ? snapshot : {};
+          var state = typeof info.state === "string" ? info.state : "disabled";
+          var relay =
+            typeof info.relay === "string" && info.relay.trim()
+              ? info.relay.trim()
+              : "";
+          var modeLabel = "未启用";
+          var badgeTone = "idle";
+          if (state === "lan") {
+            modeLabel = "内网直连";
+            badgeTone = "ok";
+          } else if (state === "tsnet_p2p") {
+            modeLabel = "P2P 隧道直连";
+            badgeTone = "ok";
+          } else if (state === "tsnet_derp") {
+            modeLabel = relay ? "加密中继隧道（" + relay + "）" : "加密中继隧道";
+            badgeTone = "warn";
+          } else if (state === "starting") {
+            modeLabel = "正在检测网络连接…";
+            badgeTone = "idle";
+          } else if (state === "offline") {
+            modeLabel = "当前离线";
+            badgeTone = "warn";
+          } else if (state === "error") {
+            modeLabel = "异常";
+            badgeTone = "danger";
+          }
+
+          if (tunnelStatusBadge) {
+            tunnelStatusBadge.textContent = modeLabel;
+            tunnelStatusBadge.setAttribute("data-tone", badgeTone);
+          }
+          if (tunnelModeValue) {
+            tunnelModeValue.textContent = modeLabel;
+          }
+          if (tunnelEnrolledValue) {
+            if (info.enrolled === true && info.tunnelReady === true) {
+              tunnelEnrolledValue.textContent = "已入网（隧道就绪）";
+            } else if (info.enrolled === true) {
+              tunnelEnrolledValue.textContent = "已入网（隧道准备中）";
+            } else {
+              tunnelEnrolledValue.textContent = "未入网";
+            }
+          }
+          if (tunnelRttValue) {
+            var rtt =
+              typeof info.rttMs === "number" && isFinite(info.rttMs)
+                ? Math.round(info.rttMs) + " ms"
+                : "--";
+            tunnelRttValue.textContent = rtt;
+          }
+          if (tunnelLnpWarning) {
+            if (info.lanBlockedByOSPermission === true) {
+              tunnelLnpWarning.textContent =
+                "本地网络权限未开启，请在系统设置 → 隐私与安全性 → 本地网络中允许 BayClaw。";
+              tunnelLnpWarning.hidden = false;
+            } else {
+              tunnelLnpWarning.textContent = "";
+              tunnelLnpWarning.hidden = true;
+            }
+          }
+          if (tunnelErrorNote) {
+            var errText =
+              typeof info.error === "string" && info.error.trim()
+                ? info.error.trim()
+                : "";
+            tunnelErrorNote.textContent = errText;
+            tunnelErrorNote.hidden = !errText;
+          }
+          if (tunnelProbeButton) {
+            tunnelProbeButton.disabled = tunnelBusy || state === "disabled";
+          }
+        }
+
+        async function loadNetworkStatus() {
+          if (
+            !window.shellSetupAPI ||
+            typeof window.shellSetupAPI.getNetworkStatus !== "function"
+          ) {
+            return;
+          }
+          try {
+            renderNetworkStatus(await window.shellSetupAPI.getNetworkStatus());
+          } catch (error) {
+            showError(String(error));
+          }
+        }
+
+        async function probeNetworkNow() {
+          if (
+            !window.shellSetupAPI ||
+            typeof window.shellSetupAPI.probeNetwork !== "function" ||
+            tunnelBusy
+          ) {
+            return;
+          }
+          tunnelBusy = true;
+          if (tunnelProbeButton) tunnelProbeButton.disabled = true;
+          try {
+            renderNetworkStatus(await window.shellSetupAPI.probeNetwork());
+          } catch (error) {
+            showError(String(error));
+          } finally {
+            tunnelBusy = false;
+            await loadNetworkStatus();
+          }
+        }
+
+        if (tunnelProbeButton) {
+          tunnelProbeButton.addEventListener("click", function () {
+            void probeNetworkNow();
+          });
+        }
+        if (
+          window.shellSetupAPI &&
+          typeof window.shellSetupAPI.onNetworkStatusChanged === "function"
+        ) {
+          window.shellSetupAPI.onNetworkStatusChanged(renderNetworkStatus);
         }
 
         function showError(message) {
@@ -765,6 +1311,17 @@ export function renderSetupPageHtml(): string {
               }
               var herdr = config.herdr;
               if (herdr) herdrEnabledInput.checked = herdr.enabled !== false;
+              var tunnel = config.tunnel;
+              if (tunnel) {
+                if (tunnelEnabledInput) tunnelEnabledInput.checked = tunnel.enabled === true;
+                if (tunnelCanonicalHostInput) {
+                  tunnelCanonicalHostInput.value = tunnel.canonicalHost || "";
+                }
+                if (tunnelLanAddrInput) tunnelLanAddrInput.value = tunnel.lanAddr || "";
+                if (tunnelBootstrapUrlInput) {
+                  tunnelBootstrapUrlInput.value = tunnel.bootstrapAuthUrl || "";
+                }
+              }
             }
             syncRemoteField();
             syncRuntimeVisibility();
@@ -779,6 +1336,12 @@ export function renderSetupPageHtml(): string {
           showError("");
           setBusy(true);
           try {
+            var tunnelPayload = {
+              enabled: tunnelEnabledInput ? tunnelEnabledInput.checked : false,
+              canonicalHost: tunnelCanonicalHostInput ? tunnelCanonicalHostInput.value : "",
+              lanAddr: tunnelLanAddrInput ? tunnelLanAddrInput.value : "",
+              bootstrapAuthUrl: tunnelBootstrapUrlInput ? tunnelBootstrapUrlInput.value : ""
+            };
             var result = await window.shellSetupAPI.saveConfig({
               serverUrl: urlInput.value,
               allowSelfSignedCert: certInput.checked,
@@ -792,7 +1355,8 @@ export function renderSetupPageHtml(): string {
               herdr: {
                 enabled: herdrEnabledInput.checked,
                 autoDiscoverAgents: true
-              }
+              },
+              tunnel: tunnelPayload
             });
             if (!result || !result.ok) {
               showError((result && result.error) || "Could not save the configuration.");
@@ -806,6 +1370,8 @@ export function renderSetupPageHtml(): string {
 
         loadConfig();
         loadUnifiedAuth();
+        loadManagedCapabilities();
+        loadNetworkStatus();
       })();
     </script>
   </body>

@@ -6,6 +6,19 @@ const STATE_CHANGED_CHANNEL = "chrome:state-changed";
 function isBadgeSummary(value: unknown): value is ShellViewBadgeSummary {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Record<string, unknown>;
+  if (
+    candidate.tunnelEnabled !== undefined &&
+    typeof candidate.tunnelEnabled !== "boolean"
+  ) {
+    return false;
+  }
+  if (
+    candidate.networkTransport !== undefined &&
+    (candidate.networkTransport === null ||
+      typeof candidate.networkTransport !== "object")
+  ) {
+    return false;
+  }
   return (
     typeof candidate.activeView === "string" &&
     typeof candidate.starEnabled === "boolean" &&

@@ -50,6 +50,11 @@ func TestRequestTimeout_LongLivedRequestsExempt(t *testing.T) {
 		{"attachment download", http.MethodGet, "/api/attachments/123/download", nil},
 		{"attachment signed download", http.MethodGet, "/api/attachments/123/signed-download", nil},
 		{"file upload", http.MethodPost, "/api/upload-file", nil},
+		{"ai gateway chat completions", http.MethodPost, "/api/ai/v1/chat/completions", nil},
+		{"ai gateway responses", http.MethodPost, "/api/ai/v1/responses", nil},
+		{"ai gateway messages", http.MethodPost, "/api/ai/v1/messages", nil},
+		{"ai gateway embeddings", http.MethodPost, "/api/ai/v1/embeddings", nil},
+		{"ai gateway models", http.MethodGet, "/api/ai/v1/models", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -79,14 +84,24 @@ func TestRequestTimeout_LongLivedRequestsExempt(t *testing.T) {
 func TestRequestTimeout_HealthCheckExemptFromDeadlineLeak(t *testing.T) {
 	// /healthz etc. should get a deadline too (they hit the DB for readiness),
 	// proving the middleware applies broadly and the exempt set is narrow.
-	var gotDeadline bool
-	h := RequestTimeout(5 * time.Second)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, gotDeadline = r.Context().Deadline()
-	}))
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	h.ServeHTTP(httptest.NewRecorder(), req)
-	if !gotDeadline {
-		t.Fatal("/healthz should receive a deadline")
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/healthz"},
+		{http.MethodPost, "/api/ai/search"},
+		{http.MethodGet, "/api/ai/usage/me"},
+		{http.MethodGet, "/api/desktop/managed-config"},
+	} {
+		var gotDeadline bool
+		h := RequestTimeout(5 * time.Second)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, gotDeadline = r.Context().Deadline()
+		}))
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		if !gotDeadline {
+			t.Fatalf("%s %s should receive a deadline", tc.method, tc.path)
+		}
 	}
 }
 

@@ -65,6 +65,11 @@ func isLongLivedRequest(r *http.Request) bool {
 	// route from the deadline does not open an unbounded body.
 	case p == "/api/upload-file":
 		return true
+	// Managed AI gateway streaming LLM / embedding proxy endpoints. Long-thinking
+	// SSE responses legitimately outlive the 30s synchronous API timeout; the
+	// handler enforces its own upstream dial timeout and 10-minute total cap.
+	case strings.HasPrefix(p, "/api/ai/v1/"):
+		return true
 	}
 	return false
 }

@@ -20,20 +20,40 @@ import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
 import type {
+  ActivityBarSnapshot,
+  ClosePaneRequest,
+  CloseTabRequest,
   DesktopViewId,
+  HerdrAgentStatus,
+  HerdrTerminalSummary,
+  HerdrWorkspaceDoc,
   InboxOpenPayload,
   LocalAgentRegistryFile,
+  LocalRunSpecResult,
+  ManagedCapabilitiesSnapshot,
+  ManualDispatchRequest,
   MonitorSnapshot,
+  MonitorTerminalView,
   NativeNotificationPayload,
+  NetworkTransportSnapshot,
+  NetworkTransportState,
   OpenLocalPathOptions,
   OpenLocalPathResult,
+  PtyAttachRequest,
+  PtyAttachResult,
+  RenameSpaceRequest,
+  RenameTabRequest,
   ShellConfig,
   ShellInfo,
   ShellViewBadgeSummary,
+  StarCapabilitiesConfig,
   StarInstallSnapshot,
+  StarLocalAgentCardSummary,
   StarOwnerIdentity,
   StarRuntimeStatus,
   StarStatusSnapshot,
+  StartInteractiveSessionRequest,
+  StartInteractiveSessionResult,
   UnifiedAuthSnapshot,
 } from "../shared/types";
 import {
@@ -62,7 +82,20 @@ import {
   windowForeground,
   type ViewForegroundHandle,
 } from "./window-foreground";
-import { HerdrBridge } from "./herdr-bridge";
+import { HerdrBridge, resolveHcBinary } from "./herdr-bridge";
+import {
+  HERDR_PTY_MAX_WRITE_BYTES,
+  HerdrPtyClient,
+  isValidHerdrAddress,
+} from "./herdr-pty-client";
+import {
+  closePane,
+  closeTab,
+  fetchAggregatedWorkspaceDoc,
+  renameSpace,
+  renameTab,
+  startInteractiveSession,
+} from "./herdr-workspace-doc";
 import {
   StarSupervisor,
   decideStarNavigation,
@@ -88,17 +121,63 @@ import {
   resolveStarProfileName,
   startStarCliConsentLogin,
 } from "./star-cli-link";
-import { UnifiedAuthManager } from "./unified-auth";
+import {
+  UnifiedAuthManager,
+  extractBayClawSessionCookies,
+  linkDesktopSessionWithServer,
+  readUnifiedAuthState,
+} from "./unified-auth";
+import { LocalAiProxy, type LocalAiProxyUpstreamConfig } from "./local-ai-proxy";
+import { ManagedCapabilitiesController } from "./managed-capabilities";
+import {
+  NetdSupervisor,
+  buildCanonicalServerUrl,
+  defaultNetworkTransportSnapshot,
+  resolveEffectiveCanonicalHost,
+  shouldAllowOfflineStarAccess,
+  shouldSkipBackgroundLargeDownload,
+  shouldUseBootstrapAuth,
+} from "./netd-supervisor";
+import {
+  buildEnableStarConfig,
+  formatStarUpgradePrompt,
+  hasPriorSeedState,
+  shouldPromptEnableStarAfterUpgrade,
+} from "./star-upgrade-prompt";
 import { writeStarStatusPageFile } from "./star-status-page";
 import {
+  buildExplicitAgentArgv,
   discoverLocalAgents,
   resolveLocalAgentRegistryPath,
   writeLocalAgentRegistry,
 } from "./agent-registry";
 import { writeRailPageFile } from "./rail-page";
 import { writeMonitorPageFile } from "./monitor-page";
-import { computeViewBounds, resolveInitialView, shouldShowRail } from "./view-manager";
+import { writeActivityBarPageFile } from "./activity-bar-page";
+import { writeDrawerPageFile } from "./drawer-page";
 import {
+  isPathWithinRunsRoot,
+  isValidRunId,
+  readLocalRunSpec,
+  resolveRunDir,
+} from "./local-run-reader";
+import { extractLatestOutputLine } from "./ansi-renderer";
+import {
+  extractLocalAgentRunIdFromUrl,
+  matchCardTerminal,
+  renderStarChatCardBootstrapScript,
+} from "./star-chat-cards";
+import {
+  RECENT_COMPLETED_WINDOW_MS,
+  computeActivityBarSignature,
+  computeViewBounds,
+  resolveInitialView,
+  shouldGateDesktopOnBayClawLogin,
+  shouldShowActivityBar,
+  shouldShowRail,
+} from "./view-manager";
+import {
+  coerceStarCapabilities,
   loadShellConfig,
   saveShellConfig,
   validateShellConfigPayload,
@@ -106,7 +185,10 @@ import {
 import { installContextMenu } from "./context-menu";
 import { downloadUrlSafely, installDownloadHandler } from "./downloads";
 import { buildApplicationMenuTemplate } from "./menu";
-import { openNasPathSafely } from "./nas-path";
+import {
+  EXTERNAL_TUNNEL_NAS_UNAVAILABLE_MESSAGE,
+  openNasPathSafely,
+} from "./nas-path";
 import { installSessionPermissionHandlers } from "./permissions";
 import { fetchCollabSpaceHost } from "./server-config";
 import {
@@ -171,11 +253,29 @@ let railView: WebContentsView | null = null;
 let starView: WebContentsView | null = null;
 let starStatusView: WebContentsView | null = null;
 let monitorView: WebContentsView | null = null;
+let activityBarView: WebContentsView | null = null;
+let drawerView: WebContentsView | null = null;
 let activeView: DesktopViewId = "bayclaw";
 let railVisible = false;
+let drawerOpen = false;
+let drawerAddress: string | null = null;
+let pendingMonitorSelectAddress: string | null = null;
+let activityBarDismissedKey: string | null = null;
+const recentCompletedMap = new Map<string, number>();
+let recentCompletedExpireTimer: ReturnType<typeof setTimeout> | null = null;
+const latestOutputCache = new Map<string, string>();
+let latestOutputPollTimer: ReturnType<typeof setInterval> | null = null;
+let latestOutputPollInFlight = false;
+const managedTerminalStates = new Map<string, HerdrAgentStatus>();
+let activeManagedAddresses = new Set<string>();
+let bayclawAuthUnlocked = false;
+let starServicesStarted = false;
 let bayclawForeground: ViewForegroundHandle | null = null;
 let starSupervisor: StarSupervisor | null = null;
 let herdrBridge: HerdrBridge | null = null;
+let herdrPtyClient: HerdrPtyClient | null = null;
+let workspaceDocPushInFlight = false;
+let workspaceDocPushPending = false;
 let localAgents: LocalAgentRegistryFile | null = null;
 let starStatus: StarRuntimeStatus = {
   state: "stopped",
@@ -191,6 +291,18 @@ let starInstallInProgress = false;
 let starAvailableVersion: string | null = null;
 let unifiedAuth: UnifiedAuthManager | null = null;
 let unifiedAuthRenewTimer: ReturnType<typeof setInterval> | null = null;
+let localAiProxy: LocalAiProxy | null = null;
+let localAiProxyStartPromise: Promise<number | null> | null = null;
+let lastLocalAiProxyUpstream: LocalAiProxyUpstreamConfig | null = null;
+let managedCapabilities: ManagedCapabilitiesController | null = null;
+let netdSupervisor: NetdSupervisor | null = null;
+let currentPacScript: string | null = null;
+let netdEverConfiguredProxy = false;
+let activeBootstrapAuthUrl: string | null = null;
+let bootstrapEnrollInFlight = false;
+let lastOnlineFlag: boolean | null = null;
+let networkOnlineWatchTimer: ReturnType<typeof setInterval> | null = null;
+const NETWORK_ONLINE_POLL_INTERVAL_MS = 5000;
 const UNIFIED_AUTH_COOKIE_NAMES = new Set([
   "multica_auth",
   "multica_csrf",
@@ -199,13 +311,20 @@ const UNIFIED_AUTH_COOKIE_NAMES = new Set([
 const UNIFIED_AUTH_RENEW_INTERVAL_MS = 6 * 60 * 60 * 1000;
 let startupViewResolved = false;
 let lastDesktopView: DesktopViewId | null = null;
-let herdrBlockedAddresses = new Set<string>();
 let setupWindow: BrowserWindow | null = null;
 let windowStateFile = "";
 let ipcRegistered = false;
 let checkInProgress = false;
 let updateInProgress = false;
 let updatePromptOpen = false;
+let starUpgradePromptOpen = false;
+let hadPriorUserDataAtBoot: boolean | null = null;
+let pendingStarUpgradePrompt: {
+  currentAppVersion: string;
+  previousAppVersion: string | null;
+  appVersionChanged: boolean;
+  upgradedFromLegacyVersion: boolean;
+} | null = null;
 let seedInProgress = false;
 let startupSeedScheduled = false;
 let startupSeedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -226,6 +345,10 @@ const updateScheduler = new UpdateCheckScheduler({
 });
 const onSystemResume = (): void => {
   updateScheduler.onSystemResume();
+  void netdSupervisor?.probeNow().catch(() => undefined);
+};
+const onScreenUnlock = (): void => {
+  void netdSupervisor?.probeNow().catch(() => undefined);
 };
 /** Close hides instead of destroying until a real quit is under way. */
 let isQuitting = false;
@@ -261,9 +384,304 @@ let mainNetTransport: ElectronNetTransport | null = null;
  */
 function getMainNetTransport(): ElectronNetTransport {
   if (!mainNetTransport) {
-    mainNetTransport = createElectronNetTransport({ net, session });
+    mainNetTransport = createElectronNetTransport(
+      { net, session },
+      {
+        getProxyConfig: () => {
+          if (currentPacScript) {
+            return { mode: "pac_script", pacScript: currentPacScript };
+          }
+          if (netdEverConfiguredProxy) {
+            return { mode: "direct" };
+          }
+          return null;
+        },
+      },
+    );
   }
   return mainNetTransport;
+}
+
+function currentNetworkTransportSnapshot(): NetworkTransportSnapshot {
+  return (
+    netdSupervisor?.getSnapshot() ??
+    defaultNetworkTransportSnapshot({ state: "disabled" })
+  );
+}
+
+function currentNetworkTransportState(): NetworkTransportState {
+  return currentNetworkTransportSnapshot().state;
+}
+
+function broadcastNetworkStatus(): void {
+  const snapshot = currentNetworkTransportSnapshot();
+  if (setupWindow && !setupWindow.isDestroyed()) {
+    setupWindow.webContents.send("shell:network-status-changed", snapshot);
+  }
+  broadcastBadgeSummary();
+}
+
+function applyLocalAiProxyUpstream(
+  upstream: LocalAiProxyUpstreamConfig | null,
+): void {
+  lastLocalAiProxyUpstream = upstream;
+  if (!upstream) {
+    localAiProxy?.setUpstreamConfig(null);
+    return;
+  }
+  const createConnection = netdSupervisor?.getCreateConnectionForServerUrl(
+    upstream.serverUrl,
+  );
+  localAiProxy?.setUpstreamConfig({
+    ...upstream,
+    ...(createConnection ? { createConnection } : {}),
+  });
+}
+
+async function applyProxyAcrossAllSessions(
+  pacScript: string | null,
+  config: ShellConfig | null,
+): Promise<void> {
+  currentPacScript = pacScript;
+  if (pacScript) {
+    netdEverConfiguredProxy = true;
+  }
+
+  const bayclawSes = getBayClawSession();
+  if (pacScript) {
+    await bayclawSes
+      .setProxy({ mode: "pac_script", pacScript })
+      .catch((error: unknown) => {
+        console.warn("[desktop-shell] Failed to apply PAC to persist:bayclaw:", error);
+      });
+  } else if (netdEverConfiguredProxy) {
+    await bayclawSes.setProxy({ mode: "system" }).catch(() => undefined);
+  }
+
+  const insecureHosts =
+    config?.allowSelfSignedCert === true && serverHostOf(config.serverUrl)
+      ? [serverHostOf(config.serverUrl)]
+      : [];
+  await getMainNetTransport()
+    .reapplyProxy(insecureHosts)
+    .catch((error) => {
+      console.warn("[desktop-shell] Failed to reapply PAC across net partitions:", error);
+    });
+
+  if (lastLocalAiProxyUpstream) {
+    applyLocalAiProxyUpstream(lastLocalAiProxyUpstream);
+  }
+}
+
+function stopNetworkOnlineWatcher(): void {
+  if (networkOnlineWatchTimer) {
+    clearInterval(networkOnlineWatchTimer);
+    networkOnlineWatchTimer = null;
+  }
+  lastOnlineFlag = null;
+}
+
+function startNetworkOnlineWatcher(): void {
+  stopNetworkOnlineWatcher();
+  lastOnlineFlag = net.isOnline();
+  networkOnlineWatchTimer = setInterval(() => {
+    const nextOnline = net.isOnline();
+    if (lastOnlineFlag !== null && nextOnline !== lastOnlineFlag) {
+      lastOnlineFlag = nextOnline;
+      void netdSupervisor?.probeNow().catch(() => undefined);
+    } else {
+      lastOnlineFlag = nextOnline;
+    }
+  }, NETWORK_ONLINE_POLL_INTERVAL_MS);
+  networkOnlineWatchTimer.unref?.();
+}
+
+async function stopNetd(): Promise<void> {
+  stopNetworkOnlineWatcher();
+  activeBootstrapAuthUrl = null;
+  bootstrapEnrollInFlight = false;
+  const supervisor = netdSupervisor;
+  netdSupervisor = null;
+  if (supervisor) {
+    await supervisor.stop().catch(() => undefined);
+  }
+  if (currentPacScript !== null || netdEverConfiguredProxy) {
+    await applyProxyAcrossAllSessions(null, currentConfig);
+  }
+  broadcastNetworkStatus();
+}
+
+async function triggerAutoTunnelEnroll(
+  pat: string | null,
+  overrideServerUrl?: string,
+): Promise<boolean> {
+  const config = currentConfig;
+  if (!config || config.tunnel?.enabled !== true || !netdSupervisor) {
+    return false;
+  }
+  const token = typeof pat === "string" ? pat.trim() : "";
+  if (!token) return false;
+
+  const targetServerUrl = overrideServerUrl ?? config.serverUrl;
+  const allowSelfSignedCert = overrideServerUrl ? false : config.allowSelfSignedCert;
+  const result = await netdSupervisor.enrollIfNeeded({
+    serverUrl: targetServerUrl,
+    pat: token,
+    deviceName: os.hostname(),
+    allowSelfSignedCert,
+    requestJson: (url, options) => getMainNetTransport().requestJson(url, options),
+  });
+  return result.enrolled;
+}
+
+async function revokeTunnelBestEffort(pat: string | null): Promise<void> {
+  if (!netdSupervisor) return;
+  const config = currentConfig;
+  await netdSupervisor
+    .revokeAndReset({
+      serverUrl: config?.serverUrl ?? null,
+      pat,
+      allowSelfSignedCert: config?.allowSelfSignedCert === true,
+      requestJson: (url, options) => getMainNetTransport().requestJson(url, options),
+    })
+    .catch(() => undefined);
+}
+
+function maybeUnlockOfflineStarFromCache(config: ShellConfig): void {
+  if (bayclawAuthUnlocked || !shouldGateDesktopOnBayClawLogin(config)) return;
+  void readUnifiedAuthState(app.getPath("userData"))
+    .then((cached) => {
+      const allowed = shouldAllowOfflineStarAccess({
+        config,
+        hasAuthCookie: false,
+        networkState: currentNetworkTransportState(),
+        cachedAuth: cached
+          ? {
+              serverUrl: cached.serverUrl,
+              hasUser: cached.user !== null,
+              tokenExpiresAt: cached.tokenExpiresAt,
+            }
+          : null,
+      });
+      if (allowed) {
+        updateBayClawAuthGate(true);
+        if (config.star?.enabled === true) {
+          setActiveView("star");
+        }
+      }
+    })
+    .catch(() => undefined);
+}
+
+function handleNetworkStatusTransition(snapshot: NetworkTransportSnapshot): void {
+  const config = currentConfig;
+  if (!config) return;
+  if (snapshot.state === "offline" && !bayclawAuthUnlocked) {
+    maybeUnlockOfflineStarFromCache(config);
+    const bootstrapUrl = shouldUseBootstrapAuth({
+      tunnel: config.tunnel,
+      networkSnapshot: snapshot,
+      isSignedIn: bayclawAuthUnlocked,
+    });
+    if (bootstrapUrl && activeBootstrapAuthUrl !== bootstrapUrl) {
+      activeBootstrapAuthUrl = bootstrapUrl;
+      const contents = bayclawContents();
+      if (contents && !contents.isDestroyed()) {
+        void contents.loadURL(bootstrapUrl).catch(() => undefined);
+      }
+    }
+  }
+}
+
+async function handleBootstrapLoginComplete(bootstrapUrl: string): Promise<void> {
+  if (bootstrapEnrollInFlight) return;
+  const config = currentConfig;
+  if (!config || !netdSupervisor || activeBootstrapAuthUrl !== bootstrapUrl) return;
+
+  bootstrapEnrollInFlight = true;
+  try {
+    const cookies = await getBayClawSession().cookies.get({ url: bootstrapUrl });
+    const sessionCookies = extractBayClawSessionCookies(
+      cookies.map((c) => ({ name: c.name, value: c.value })),
+    );
+    if (!sessionCookies) return;
+
+    const link = await linkDesktopSessionWithServer({
+      serverUrl: bootstrapUrl,
+      cookieHeader: sessionCookies.cookieHeader,
+      csrfToken: sessionCookies.csrfToken,
+      deviceName: os.hostname(),
+      profileName: starProfileName(),
+      allowSelfSignedCert: false,
+      expectedHost: serverHostOf(bootstrapUrl),
+      requestJson: (url, options) => getMainNetTransport().requestJson(url, options),
+    });
+    if (link.kind !== "linked") return;
+
+    const enrolled = await netdSupervisor.enrollIfNeeded({
+      serverUrl: bootstrapUrl,
+      pat: link.token,
+      patId: link.tokenId,
+      deviceName: os.hostname(),
+      allowSelfSignedCert: false,
+      requestJson: (url, options) => getMainNetTransport().requestJson(url, options),
+    });
+    if (!enrolled.enrolled) return;
+
+    await netdSupervisor.probeNow().catch(() => undefined);
+    activeBootstrapAuthUrl = null;
+    const pacScript = netdSupervisor.getPacScript();
+    if (pacScript) {
+      await applyProxyAcrossAllSessions(pacScript, config);
+    }
+
+    const canonicalUrl = buildCanonicalServerUrl(config);
+    const contents = bayclawContents();
+    if (contents && !contents.isDestroyed()) {
+      await contents.loadURL(canonicalUrl).catch(() => undefined);
+    }
+    unifiedAuth?.scheduleSync();
+  } catch (error) {
+    console.warn("[desktop-shell] Off-site bootstrap tunnel enrollment failed:", error);
+  } finally {
+    bootstrapEnrollInFlight = false;
+  }
+}
+
+async function startOrReconcileNetd(config: ShellConfig): Promise<void> {
+  if (config.tunnel?.enabled !== true) {
+    await stopNetd();
+    return;
+  }
+
+  await stopNetd();
+  const supervisor = new NetdSupervisor({
+    userDataDir: app.getPath("userData"),
+    resourcesDir: process.resourcesPath,
+    env: process.env,
+    platform: process.platform,
+    onProxyReady: ({ pacScript }) => {
+      void applyProxyAcrossAllSessions(pacScript, currentConfig).catch(() => undefined);
+    },
+    onStatusChange: (snapshot) => {
+      broadcastNetworkStatus();
+      handleNetworkStatusTransition(snapshot);
+    },
+  });
+  netdSupervisor = supervisor;
+
+  await supervisor.start(config.tunnel, {
+    fallbackCanonicalHost: resolveEffectiveCanonicalHost(config),
+  });
+  const pacScript = supervisor.getPacScript();
+  if (pacScript) {
+    await applyProxyAcrossAllSessions(pacScript, config);
+  }
+  if (supervisor.getSnapshot().state === "starting") {
+    await supervisor.probeNow().catch(() => undefined);
+  }
+  startNetworkOnlineWatcher();
+  broadcastNetworkStatus();
 }
 
 /** The configured server's `host[:port]`, or "" when the URL is unparsable. */
@@ -394,6 +812,24 @@ function isTrustedStarSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMa
   return origins.length > 0 && isTrustedStarOrigin(frameUrl, origins);
 }
 
+/**
+ * True only when the IPC came from a trusted loopback Star workbench/gateway
+ * origin (`http://127.0.0.1:<port>`). Remote Star origins and BayClaw remote
+ * web views can never invoke local-agent execution IPCs.
+ */
+function isTrustedStarLocalAgentsSender(
+  event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent,
+): boolean {
+  if (!isTrustedStarSender(event)) return false;
+  const frameUrl = event.senderFrame?.url ?? "";
+  try {
+    const parsed = new URL(frameUrl);
+    return parsed.protocol === "http:" && parsed.hostname === "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
+
 /** True only for the local `file://` Star status view. */
 function isTrustedStarStatusSender(
   event: Electron.IpcMainInvokeEvent,
@@ -475,6 +911,18 @@ function starEnabled(): boolean {
   return currentConfig?.star?.enabled === true;
 }
 
+/**
+ * True when Star is enabled and running locally/attached so its native
+ * `helixhelm-local-agents` plugin owns the in-Star local-execution UI.
+ */
+function isStarNativeUiActive(): boolean {
+  return (
+    starEnabled() &&
+    starStatus.state === "running" &&
+    starStatus.mode !== "remote"
+  );
+}
+
 /** Writes `Set-Cookie` strings from the Star handshake into `persist:star`. */
 async function applyStarHandshakeCookies(
   setCookies: readonly string[],
@@ -517,20 +965,68 @@ async function applyStarOwnerIdentity(
   return { ok: true, setCookies: result.setCookies };
 }
 
-function readBayClawSessionCookies(): Promise<
-  Array<{ name: string; value: string }>
-> {
+const BAYCLAW_SESSION_PARTITION = "persist:bayclaw";
+
+function getBayClawSession(): Electron.Session {
   const contents = bayclawView?.webContents;
-  const config = currentConfig;
-  if (!contents || contents.isDestroyed() || !config) {
+  if (contents && !contents.isDestroyed()) return contents.session;
+  return session.fromPartition(BAYCLAW_SESSION_PARTITION);
+}
+
+function readBayClawSessionCookies(
+  configOverride?: ShellConfig,
+): Promise<Array<{ name: string; value: string }>> {
+  const config = configOverride ?? currentConfig;
+  if (!config) {
     return Promise.resolve([]);
   }
-  return contents.session.cookies
-    .get({ url: config.serverUrl })
+  return getBayClawSession()
+    .cookies.get({ url: config.serverUrl })
     .then((cookies) =>
       cookies.map((cookie) => ({ name: cookie.name, value: cookie.value })),
     )
     .catch(() => []);
+}
+
+/**
+ * Copies BayClaw session cookies from pre-0.4.0 `session.defaultSession` into
+ * `persist:bayclaw` once when `persist:bayclaw` does not yet hold `multica_auth`.
+ * Keeps upgrading users seamlessly signed in across the session-partition move.
+ */
+async function migrateLegacyDefaultSessionCookies(
+  config: ShellConfig,
+): Promise<void> {
+  try {
+    const targetSession = session.fromPartition(BAYCLAW_SESSION_PARTITION);
+    const existing = await targetSession.cookies.get({ url: config.serverUrl });
+    if (hasBayClawAuthCookie(existing)) return;
+    const legacy = await session.defaultSession.cookies.get({
+      url: config.serverUrl,
+    });
+    if (!hasBayClawAuthCookie(legacy)) return;
+    for (const cookie of legacy) {
+      const details: Electron.CookiesSetDetails = {
+        url: config.serverUrl,
+        name: cookie.name,
+        value: cookie.value,
+        path: cookie.path ?? "/",
+        secure: Boolean(cookie.secure),
+        httpOnly: Boolean(cookie.httpOnly),
+        ...(cookie.hostOnly === false && cookie.domain
+          ? { domain: cookie.domain }
+          : {}),
+        ...(typeof cookie.expirationDate === "number"
+          ? { expirationDate: cookie.expirationDate }
+          : {}),
+        ...(cookie.sameSite && cookie.sameSite !== "unspecified"
+          ? { sameSite: cookie.sameSite }
+          : {}),
+      };
+      await targetSession.cookies.set(details).catch(() => undefined);
+    }
+  } catch {
+    // Best effort: never block startup if the legacy cookie jar is unreadable.
+  }
 }
 
 function emptyUnifiedAuthSnapshot(): UnifiedAuthSnapshot {
@@ -610,6 +1106,11 @@ function createUnifiedAuthManager(): UnifiedAuthManager | null {
       ? { applyOwnerIdentity: (identity: StarOwnerIdentity) => applyStarOwnerIdentity(identity) }
       : {}),
     onChanged: (snapshot) => {
+      if (snapshot.status === "signed_in") {
+        updateBayClawAuthGate(true);
+      } else if (snapshot.status === "signed_out") {
+        updateBayClawAuthGate(false);
+      }
       broadcastBadgeSummary();
       refreshTray();
       void broadcastStarStatus();
@@ -617,7 +1118,145 @@ function createUnifiedAuthManager(): UnifiedAuthManager | null {
         setupWindow.webContents.send("shell:unified-auth-changed", snapshot);
       }
     },
+    onAuthTokenChanged: (pat) => {
+      localAiProxy?.setAuthToken(pat);
+      void managedCapabilities?.handleAuthChanged(pat).catch(() => undefined);
+      if (pat) {
+        void triggerAutoTunnelEnroll(pat).catch(() => undefined);
+      }
+    },
+    isOffline: () => currentNetworkTransportState() === "offline" || !net.isOnline(),
   });
+}
+
+function defaultBayClawCaCertPath(): string {
+  return path.join(os.homedir(), ".multica", "certs", "bayclaw-ca.pem");
+}
+
+function ensureLocalAiProxyStarted(): Promise<number | null> {
+  if (!localAiProxy) {
+    localAiProxy = new LocalAiProxy({
+      caCertPath: defaultBayClawCaCertPath(),
+    });
+  }
+  const existingPort = localAiProxy.getPort();
+  if (existingPort !== null) return Promise.resolve(existingPort);
+  if (!localAiProxyStartPromise) {
+    const proxy = localAiProxy;
+    localAiProxyStartPromise = proxy
+      .start()
+      .then((port) => port)
+      .catch((error) => {
+        console.warn("[desktop-shell] Failed to start local AI proxy:", error);
+        return null;
+      })
+      .finally(() => {
+        localAiProxyStartPromise = null;
+      });
+  }
+  return localAiProxyStartPromise;
+}
+
+async function stopLocalAiProxy(): Promise<void> {
+  const proxy = localAiProxy;
+  localAiProxy = null;
+  localAiProxyStartPromise = null;
+  if (!proxy) return;
+  await proxy.stop().catch(() => undefined);
+}
+
+function emptyManagedCapabilitiesSnapshot(): ManagedCapabilitiesSnapshot {
+  return {
+    status: "signed_out",
+    localProxyUrl: localAiProxy?.getBaseUrl() ?? null,
+    modes: coerceStarCapabilities(currentConfig?.star?.capabilities),
+    server: null,
+    lastSyncedAt: null,
+    embeddingReindexNotice: null,
+  };
+}
+
+function managedCapabilitiesSnapshot(): ManagedCapabilitiesSnapshot {
+  return managedCapabilities?.getSnapshot() ?? emptyManagedCapabilitiesSnapshot();
+}
+
+function stopManagedCapabilities(): void {
+  managedCapabilities?.dispose();
+  managedCapabilities = null;
+}
+
+function startManagedCapabilities(): void {
+  stopManagedCapabilities();
+  const config = currentConfig;
+  if (!config) return;
+  const caCertPath = defaultBayClawCaCertPath();
+  applyLocalAiProxyUpstream({
+    serverUrl: config.serverUrl,
+    allowSelfSignedCert: config.allowSelfSignedCert,
+    caCertPath,
+  });
+  const homeDir = os.homedir();
+  const starDataDir = resolveManagedStarDataDir({
+    platform: process.platform,
+    homeDir,
+    ...(config.star?.instanceDir ? { instanceDir: config.star.instanceDir } : {}),
+  });
+  const controller = new ManagedCapabilitiesController({
+    serverUrl: config.serverUrl,
+    allowSelfSignedCert: config.allowSelfSignedCert,
+    caCertPath,
+    userDataDir: app.getPath("userData"),
+    starDataDir,
+    initialModes: coerceStarCapabilities(config.star?.capabilities),
+    getPat: () => unifiedAuth?.getActivePat() ?? Promise.resolve(null),
+    getLocalProxyInfo: () => ({
+      port: localAiProxy?.getPort() ?? null,
+      token: localAiProxy?.getLocalToken() ?? null,
+      baseUrl: localAiProxy?.getBaseUrl() ?? null,
+    }),
+    onUpdateProxyUpstream: (upstream) => {
+      applyLocalAiProxyUpstream(upstream);
+    },
+    onUpdateProxyAuthToken: (pat) => {
+      localAiProxy?.setAuthToken(pat);
+    },
+    requestJson: (url, options) =>
+      getMainNetTransport().requestJson(url, options),
+    persistModes: async (modes) => {
+      const active = currentConfig;
+      if (!active) return;
+      const nextStar = active.star
+        ? { ...active.star, capabilities: { ...modes } }
+        : {
+            enabled: false,
+            mode: "local" as const,
+            defaultLanding: "bayclaw" as const,
+            capabilities: { ...modes },
+          };
+      const saved = await saveShellConfig(configPath(), {
+        ...active,
+        star: nextStar,
+      });
+      currentConfig = saved;
+    },
+    onOpenClawConfigChanged: ({ changed }) => {
+      if (
+        changed &&
+        starSupervisor &&
+        starStatus.mode === "local" &&
+        starStatus.state === "running"
+      ) {
+        void restartStar().catch(() => undefined);
+      }
+    },
+    onChanged: (snapshot) => {
+      if (setupWindow && !setupWindow.isDestroyed()) {
+        setupWindow.webContents.send("shell:managed-capabilities-changed", snapshot);
+      }
+    },
+  });
+  managedCapabilities = controller;
+  void controller.initialize().catch(() => undefined);
 }
 
 /** Instantiates the manager and schedules the 6-hour PAT renewal. */
@@ -785,18 +1424,93 @@ function openInboxFromTray(): void {
 
 function activeAgentCount(): number {
   return (herdrBridge?.getTerminals() ?? []).filter(
-    (terminal) => terminal.alive && terminal.status === "working",
+    (terminal) =>
+      terminal.managedByBayclaw && terminal.alive && terminal.status === "working",
   ).length;
 }
 
 function blockedAgentCount(): number {
   return (herdrBridge?.getTerminals() ?? []).filter(
-    (terminal) => terminal.alive && terminal.status === "blocked",
+    (terminal) =>
+      terminal.managedByBayclaw && terminal.alive && terminal.status === "blocked",
   ).length;
+}
+
+function pruneRecentCompleted(nowMs = Date.now()): void {
+  for (const [address, completedAt] of recentCompletedMap.entries()) {
+    if (nowMs - completedAt > RECENT_COMPLETED_WINDOW_MS || nowMs < completedAt) {
+      recentCompletedMap.delete(address);
+    }
+  }
+}
+
+function clearExecutionTimers(): void {
+  if (recentCompletedExpireTimer) {
+    clearTimeout(recentCompletedExpireTimer);
+    recentCompletedExpireTimer = null;
+  }
+  if (latestOutputPollTimer) {
+    clearInterval(latestOutputPollTimer);
+    latestOutputPollTimer = null;
+  }
+  latestOutputPollInFlight = false;
+}
+
+function scheduleRecentCompletedExpiry(): void {
+  if (recentCompletedExpireTimer) {
+    clearTimeout(recentCompletedExpireTimer);
+    recentCompletedExpireTimer = null;
+  }
+  const nowMs = Date.now();
+  pruneRecentCompleted(nowMs);
+  if (recentCompletedMap.size === 0) return;
+
+  let earliestExpiry = Number.POSITIVE_INFINITY;
+  for (const completedAt of recentCompletedMap.values()) {
+    const remaining = RECENT_COMPLETED_WINDOW_MS - (nowMs - completedAt);
+    if (remaining < earliestExpiry) earliestExpiry = remaining;
+  }
+  if (!Number.isFinite(earliestExpiry)) return;
+
+  recentCompletedExpireTimer = setTimeout(() => {
+    recentCompletedExpireTimer = null;
+    pruneRecentCompleted();
+    layoutViews();
+    pushAllExecutionViews();
+    scheduleRecentCompletedExpiry();
+  }, Math.max(50, earliestExpiry + 50));
+}
+
+function toMonitorTerminalView(terminal: HerdrTerminalSummary): MonitorTerminalView {
+  return {
+    address: terminal.address,
+    name: terminal.name,
+    status: terminal.status,
+    cwd: terminal.cwd,
+    command: terminal.command,
+    ...(terminal.agentId ? { agentId: terminal.agentId } : {}),
+    alive: terminal.alive,
+    managedByBayclaw: terminal.managedByBayclaw,
+    ...(terminal.title ? { title: terminal.title } : {}),
+    ...(terminal.runId ? { runId: terminal.runId } : {}),
+    ...(terminal.source ? { source: terminal.source } : {}),
+    ...(terminal.parent ? { parent: terminal.parent } : {}),
+    ...(terminal.turn !== undefined ? { turn: terminal.turn } : {}),
+    ...(terminal.exitCode !== undefined ? { exitCode: terminal.exitCode } : {}),
+    ...(terminal.reason ? { reason: terminal.reason } : {}),
+    ...(terminal.where ? { where: terminal.where } : {}),
+    ...(terminal.createdAt ? { createdAt: terminal.createdAt } : {}),
+    updatedAt: terminal.updatedAt,
+    ...(terminal.finishedAt ? { finishedAt: terminal.finishedAt } : {}),
+    ...(terminal.labels ? { labels: { ...terminal.labels } } : {}),
+    ...(terminal.machine ? { machine: terminal.machine } : {}),
+    ...(terminal.keep !== undefined ? { keep: terminal.keep } : {}),
+  };
 }
 
 function badgeSummary(): ShellViewBadgeSummary {
   const auth = unifiedAuth?.getSnapshot();
+  const tunnelEnabled = currentConfig?.tunnel?.enabled === true;
   return {
     activeView,
     starEnabled: currentConfig?.star?.enabled === true,
@@ -812,6 +1526,10 @@ function badgeSummary(): ShellViewBadgeSummary {
           unifiedUserEmail: auth.user?.email ?? null,
         }
       : {}),
+    tunnelEnabled,
+    ...(tunnelEnabled
+      ? { networkTransport: currentNetworkTransportSnapshot() }
+      : {}),
   };
 }
 
@@ -824,32 +1542,250 @@ function broadcastBadgeSummary(): void {
 }
 
 function buildMonitorSnapshot(): MonitorSnapshot {
+  const nowMs = Date.now();
+  pruneRecentCompleted(nowMs);
   const terminals = herdrBridge?.getTerminals() ?? [];
   return {
     herdrAvailable: herdrBridge?.isAvailable() === true,
     herdrAppAvailable: localAgents?.herdrAppAvailable === true,
+    hcBinary: localAgents?.hcBinary ?? herdrBridge?.getHcBinary() ?? null,
+    hcVersion: herdrBridge?.getHcVersion() ?? null,
+    managedActiveCount: activeAgentCount(),
+    managedBlockedCount: blockedAgentCount(),
+    recentCompletedCount: recentCompletedMap.size,
+    drawerOpen,
+    drawerAddress,
     agents: (localAgents?.agents ?? []).map((agent) => ({
       id: agent.id,
       label: agent.label,
       available: agent.available,
+      binaryPath: agent.binaryPath,
+      capabilities: [...agent.capabilities],
       ...(agent.hint ? { hint: agent.hint } : {}),
     })),
-    terminals: terminals.map((terminal) => ({
-      address: terminal.address,
-      name: terminal.name,
-      status: terminal.status,
-      cwd: terminal.cwd,
-      command: terminal.command,
-      ...(terminal.agentId ? { agentId: terminal.agentId } : {}),
-      alive: terminal.alive,
-      managedByBayclaw: terminal.managedByBayclaw,
-    })),
+    terminals: terminals.map(toMonitorTerminalView),
   };
+}
+
+function buildActivityBarSnapshot(): ActivityBarSnapshot {
+  const nowMs = Date.now();
+  pruneRecentCompleted(nowMs);
+  const terminals = herdrBridge?.getTerminals() ?? [];
+  const managedActive = terminals.filter(
+    (terminal) =>
+      terminal.managedByBayclaw &&
+      terminal.alive &&
+      (terminal.status === "working" || terminal.status === "blocked"),
+  );
+  const managedBlocked = managedActive.filter((terminal) => terminal.status === "blocked");
+  const managedWorking = managedActive.filter((terminal) => terminal.status === "working");
+  const recentCompleted = terminals
+    .filter(
+      (terminal) =>
+        terminal.managedByBayclaw &&
+        !terminal.alive &&
+        recentCompletedMap.has(terminal.address),
+    )
+    .sort(
+      (a, b) =>
+        (recentCompletedMap.get(b.address) ?? 0) -
+        (recentCompletedMap.get(a.address) ?? 0),
+    );
+
+  const ordered = [...managedBlocked, ...managedWorking, ...recentCompleted];
+  const primary = ordered[0] ?? null;
+  const visible = shouldShowActivityBar({
+    bayclawAuthUnlocked,
+    railVisible,
+    activeView,
+    terminals,
+    recentCompletedAddresses: recentCompletedMap,
+    nowMs,
+    drawerOpen,
+    dismissedKey: activityBarDismissedKey,
+    starNativeUiActive: isStarNativeUiActive(),
+  });
+
+  return {
+    visible,
+    drawerOpen,
+    drawerAddress,
+    activeCount: managedWorking.length,
+    blockedCount: managedBlocked.length,
+    recentCompletedCount: recentCompleted.length,
+    primaryTask: primary ? toMonitorTerminalView(primary) : null,
+    tasks: ordered.map(toMonitorTerminalView),
+    latestLine: primary ? (latestOutputCache.get(primary.address) ?? "") : "",
+  };
+}
+
+function buildStarLocalAgentCards(): StarLocalAgentCardSummary[] {
+  const terminals = herdrBridge?.getTerminals() ?? [];
+  return terminals.map((terminal) => ({
+    address: terminal.address,
+    name: terminal.name,
+    ...(terminal.title ? { title: terminal.title } : {}),
+    ...(terminal.runId ? { runId: terminal.runId } : {}),
+    ...(terminal.agentId ? { agentId: terminal.agentId } : {}),
+    ...(terminal.source ? { source: terminal.source } : {}),
+    status: terminal.status,
+    alive: terminal.alive,
+    managedByBayclaw: terminal.managedByBayclaw,
+    ...(terminal.exitCode !== undefined ? { exitCode: terminal.exitCode } : {}),
+    ...(terminal.turn !== undefined ? { turn: terminal.turn } : {}),
+    ...(terminal.createdAt ? { createdAt: terminal.createdAt } : {}),
+    updatedAt: terminal.updatedAt,
+    ...(terminal.finishedAt ? { finishedAt: terminal.finishedAt } : {}),
+  }));
 }
 
 function pushMonitorSnapshot(): void {
   if (!monitorView || monitorView.webContents.isDestroyed()) return;
   monitorView.webContents.send("monitor:snapshot-changed", buildMonitorSnapshot());
+}
+
+function pushActivityBarSnapshot(): void {
+  if (!activityBarView || activityBarView.webContents.isDestroyed()) return;
+  activityBarView.webContents.send(
+    "activity-bar:snapshot-changed",
+    buildActivityBarSnapshot(),
+  );
+}
+
+function pushDrawerSnapshot(): void {
+  if (!drawerView || drawerView.webContents.isDestroyed()) return;
+  drawerView.webContents.send("drawer:snapshot-changed", buildMonitorSnapshot());
+}
+
+function pushStarLocalAgentCards(): void {
+  if (!starView || starView.webContents.isDestroyed()) return;
+  starView.webContents.send(
+    "star:local-agent-cards-changed",
+    buildStarLocalAgentCards(),
+  );
+}
+
+function emptyWorkspaceDoc(): HerdrWorkspaceDoc {
+  return { version: 0, spaces: [], machines: [] };
+}
+
+function ensureHerdrPtyClient(): HerdrPtyClient {
+  const resolvedHc =
+    localAgents?.hcBinary ??
+    herdrBridge?.getHcBinary() ??
+    resolveHcBinary({
+      resourcesPath: process.resourcesPath,
+      env: process.env,
+    });
+  if (!herdrPtyClient) {
+    herdrPtyClient = new HerdrPtyClient({
+      hcBinary: resolvedHc,
+      env: process.env,
+    });
+    herdrPtyClient.onData((payload) => {
+      if (!starView || starView.webContents.isDestroyed()) return;
+      starView.webContents.send("star:local-agents-pty-data", payload);
+    });
+    herdrPtyClient.onClosed((payload) => {
+      if (!starView || starView.webContents.isDestroyed()) return;
+      starView.webContents.send("star:local-agents-pty-closed", payload);
+    });
+  } else if (resolvedHc && !herdrPtyClient.getHcBinary()) {
+    herdrPtyClient.setHcBinary(resolvedHc);
+  }
+  return herdrPtyClient;
+}
+
+async function pushStarWorkspaceDocChanged(): Promise<void> {
+  if (!starView || starView.webContents.isDestroyed()) return;
+  if (workspaceDocPushInFlight) {
+    workspaceDocPushPending = true;
+    return;
+  }
+  workspaceDocPushInFlight = true;
+  try {
+    const client = ensureHerdrPtyClient();
+    if (!client.getHcBinary()) return;
+    const doc = await fetchAggregatedWorkspaceDoc(client);
+    if (!starView || starView.webContents.isDestroyed()) return;
+    starView.webContents.send("star:local-agents-workspace-changed", doc);
+  } catch {
+    // Best-effort push; hc may not be running yet.
+  } finally {
+    workspaceDocPushInFlight = false;
+    if (workspaceDocPushPending) {
+      workspaceDocPushPending = false;
+      void pushStarWorkspaceDocChanged();
+    }
+  }
+}
+
+function pushStarLocalAgentsSnapshot(): void {
+  if (!starView || starView.webContents.isDestroyed()) return;
+  starView.webContents.send(
+    "star:local-agents-snapshot-changed",
+    buildMonitorSnapshot(),
+  );
+}
+
+function pushAllExecutionViews(): void {
+  pushMonitorSnapshot();
+  pushActivityBarSnapshot();
+  pushDrawerSnapshot();
+  pushStarLocalAgentCards();
+  pushStarLocalAgentsSnapshot();
+}
+
+async function pollPrimaryLatestOutput(): Promise<void> {
+  if (latestOutputPollInFlight || !herdrBridge?.isAvailable()) return;
+  const snapshot = buildActivityBarSnapshot();
+  const primary = snapshot.primaryTask;
+  if (
+    !primary ||
+    primary.alive === false ||
+    (primary.status !== "working" && primary.status !== "blocked")
+  ) {
+    return;
+  }
+  latestOutputPollInFlight = true;
+  try {
+    const raw = await herdrBridge.readTerminal(primary.address, {
+      lines: 20,
+      maxChars: 8192,
+    });
+    const line = extractLatestOutputLine(raw, 120);
+    if (latestOutputCache.get(primary.address) !== line) {
+      latestOutputCache.set(primary.address, line);
+      pushActivityBarSnapshot();
+    }
+  } catch {
+    // Polling is best-effort; ignore transient RPC failures.
+  } finally {
+    latestOutputPollInFlight = false;
+  }
+}
+
+function syncLatestOutputPolling(): void {
+  const terminals = herdrBridge?.getTerminals() ?? [];
+  const hasActiveManaged = terminals.some(
+    (terminal) =>
+      terminal.managedByBayclaw &&
+      terminal.alive &&
+      (terminal.status === "working" || terminal.status === "blocked"),
+  );
+  if (!hasActiveManaged || !herdrBridge?.isAvailable()) {
+    if (latestOutputPollTimer) {
+      clearInterval(latestOutputPollTimer);
+      latestOutputPollTimer = null;
+    }
+    return;
+  }
+  if (!latestOutputPollTimer) {
+    void pollPrimaryLatestOutput();
+    latestOutputPollTimer = setInterval(() => {
+      void pollPrimaryLatestOutput();
+    }, 2000);
+  }
 }
 
 function refreshTray(): void {
@@ -885,7 +1821,7 @@ function refreshTray(): void {
           ...(starEnabled
             ? {
                 openStar: () => setActiveView("star"),
-                openMonitor: () => setActiveView("monitor"),
+                openMonitor: () => openMonitorForTask(),
                 restartStar: () => {
                   void restartStar();
                 },
@@ -1095,17 +2031,27 @@ function attachNavigationGuards(
   win: BrowserWindow,
   contents: WebContents = win.webContents,
 ): void {
-  contents.on("will-navigate", (event, targetUrl) => {
+  const decideWithBootstrap = (targetUrl: string): "allow" | "external" | "block" => {
     const config = currentConfig;
-    const decision = config ? decideNavigation(targetUrl, config.serverUrl) : "block";
+    if (!config) return "block";
+    if (
+      activeBootstrapAuthUrl &&
+      isTrustedWebOrigin(targetUrl, activeBootstrapAuthUrl)
+    ) {
+      return "allow";
+    }
+    return decideNavigation(targetUrl, config.serverUrl);
+  };
+
+  contents.on("will-navigate", (event, targetUrl) => {
+    const decision = decideWithBootstrap(targetUrl);
     if (decision === "allow") return;
     event.preventDefault();
     if (decision === "external") void openExternalSafely(targetUrl);
   });
 
   contents.setWindowOpenHandler(({ url }) => {
-    const config = currentConfig;
-    const decision = config ? decideNavigation(url, config.serverUrl) : "block";
+    const decision = decideWithBootstrap(url);
     if (decision === "allow") {
       createChildWindow(url);
     } else if (decision === "external") {
@@ -1213,6 +2159,19 @@ function loadServerIntoWindow(
   let showingLoadError = false;
   let handledByDidFailLoad = false;
 
+  const bootstrapUrl = shouldUseBootstrapAuth({
+    tunnel: config.tunnel,
+    networkSnapshot: currentNetworkTransportSnapshot(),
+    isSignedIn: bayclawAuthUnlocked,
+  });
+  activeBootstrapAuthUrl = bootstrapUrl;
+  const initialUrl = bootstrapUrl ?? config.serverUrl;
+
+  const shouldDeferToOfflineStar = (): boolean =>
+    bayclawAuthUnlocked &&
+    config.star?.enabled === true &&
+    (currentNetworkTransportState() === "offline" || !net.isOnline());
+
   contents.on(
     "did-fail-load",
     (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -1220,6 +2179,10 @@ function loadServerIntoWindow(
       // ERR_ABORTED routinely fires on redirects and rapid navigation.
       if (errorCode === -3) return;
       if (win.isDestroyed() || showingLoadError) return;
+      if (shouldDeferToOfflineStar()) {
+        setActiveView("star");
+        return;
+      }
       handledByDidFailLoad = true;
       showingLoadError = true;
       showLoadFailure(win, config, validatedURL, errorDescription, () => {
@@ -1228,12 +2191,16 @@ function loadServerIntoWindow(
     },
   );
 
-  void contents.loadURL(config.serverUrl).catch((error: unknown) => {
+  void contents.loadURL(initialUrl).catch((error: unknown) => {
     if (win.isDestroyed() || handledByDidFailLoad || showingLoadError) return;
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes("ERR_ABORTED")) return;
+    if (shouldDeferToOfflineStar()) {
+      setActiveView("star");
+      return;
+    }
     showingLoadError = true;
-    showLoadFailure(win, config, config.serverUrl, message, () => {
+    showLoadFailure(win, config, initialUrl, message, () => {
       showingLoadError = false;
     });
   });
@@ -1249,9 +2216,35 @@ function layoutViews(): void {
   const win = mainWindow;
   if (!win || win.isDestroyed()) return;
   const [width, height] = win.getContentSize();
+  const terminals = herdrBridge?.getTerminals() ?? [];
+  const nowMs = Date.now();
+  pruneRecentCompleted(nowMs);
+  const starNativeUiActive = isStarNativeUiActive();
+  const showActivityBar = shouldShowActivityBar({
+    bayclawAuthUnlocked,
+    railVisible,
+    activeView,
+    terminals,
+    recentCompletedAddresses: recentCompletedMap,
+    nowMs,
+    drawerOpen,
+    dismissedKey: activityBarDismissedKey,
+    starNativeUiActive,
+  });
+  const showDrawer =
+    bayclawAuthUnlocked &&
+    railVisible &&
+    activeView !== "monitor" &&
+    !(starNativeUiActive && activeView === "star") &&
+    drawerOpen;
+
+  if (showActivityBar) ensureActivityBarView(win);
+  if (showDrawer) ensureDrawerView(win);
+
   const bounds = computeViewBounds(
     { width, height },
     railVisible && railView !== null,
+    { showActivityBar, showDrawer },
   );
   if (railView) {
     if (bounds.rail) {
@@ -1284,6 +2277,23 @@ function layoutViews(): void {
     starStatusView.setBounds(bounds.content);
     starStatusView.setVisible(starDestination && !showLiveStar);
   }
+
+  if (activityBarView && !activityBarView.webContents.isDestroyed()) {
+    if (bounds.activityBar) {
+      activityBarView.setBounds(bounds.activityBar);
+      activityBarView.setVisible(true);
+    } else {
+      activityBarView.setVisible(false);
+    }
+  }
+  if (drawerView && !drawerView.webContents.isDestroyed()) {
+    if (bounds.drawer) {
+      drawerView.setBounds(bounds.drawer);
+      drawerView.setVisible(true);
+    } else {
+      drawerView.setVisible(false);
+    }
+  }
 }
 
 function ensureMonitorView(): void {
@@ -1294,13 +2304,143 @@ function ensureMonitorView(): void {
   });
   mainWindow.contentView.addChildView(monitorView);
   monitorView.setVisible(false);
+  monitorView.webContents.on("will-navigate", (event) => event.preventDefault());
+  monitorView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   monitorView.webContents.once("did-finish-load", () => {
     pushMonitorSnapshot();
     monitorView?.webContents.send("chrome:state-changed", badgeSummary());
+    if (pendingMonitorSelectAddress) {
+      const target = pendingMonitorSelectAddress;
+      pendingMonitorSelectAddress = null;
+      monitorView?.webContents.send("monitor:select-task", target);
+    }
   });
   void writeMonitorPageFile(app.getPath("userData"))
     .then((pagePath) => monitorView?.webContents.loadFile(pagePath))
     .catch(() => undefined);
+}
+
+function ensureActivityBarView(win: BrowserWindow): void {
+  if (activityBarView && !activityBarView.webContents.isDestroyed()) return;
+  activityBarView = new WebContentsView({
+    webPreferences: secureWebPreferences("activity-bar.js"),
+  });
+  win.contentView.addChildView(activityBarView);
+  activityBarView.setVisible(false);
+  activityBarView.webContents.on("will-navigate", (event) => event.preventDefault());
+  activityBarView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  activityBarView.webContents.once("did-finish-load", () => {
+    pushActivityBarSnapshot();
+  });
+  void writeActivityBarPageFile(app.getPath("userData"))
+    .then((pagePath) => activityBarView?.webContents.loadFile(pagePath))
+    .catch(() => undefined);
+}
+
+function ensureDrawerView(win: BrowserWindow): void {
+  if (drawerView && !drawerView.webContents.isDestroyed()) return;
+  drawerView = new WebContentsView({
+    webPreferences: secureWebPreferences("drawer.js"),
+  });
+  win.contentView.addChildView(drawerView);
+  drawerView.setVisible(false);
+  drawerView.webContents.on("will-navigate", (event) => event.preventDefault());
+  drawerView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  drawerView.webContents.once("did-finish-load", () => {
+    pushDrawerSnapshot();
+    if (drawerAddress) {
+      drawerView?.webContents.send("drawer:select-task", drawerAddress);
+    }
+  });
+  void writeDrawerPageFile(app.getPath("userData"))
+    .then((pagePath) => drawerView?.webContents.loadFile(pagePath))
+    .catch(() => undefined);
+}
+
+function resolveTerminalAddress(addressOrRunId?: string): string | null {
+  const cards = buildStarLocalAgentCards();
+  if (typeof addressOrRunId === "string" && addressOrRunId.trim()) {
+    const matched = matchCardTerminal(addressOrRunId.trim(), cards);
+    return matched ? matched.address : addressOrRunId.trim();
+  }
+  const primary = buildActivityBarSnapshot().primaryTask;
+  if (primary) return primary.address;
+  return cards[0]?.address ?? null;
+}
+
+function openDrawerForTask(addressOrRunId?: string): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  if (!bayclawAuthUnlocked || !railVisible) return;
+  const resolved = resolveTerminalAddress(addressOrRunId);
+  activityBarDismissedKey = null;
+
+  if (isStarNativeUiActive() && starView && !starView.webContents.isDestroyed()) {
+    drawerOpen = false;
+    if (resolved) drawerAddress = resolved;
+    if (activeView !== "star") {
+      setActiveView("star");
+    } else {
+      layoutViews();
+    }
+    pushAllExecutionViews();
+    starView.webContents.send("star:local-agents-open-drawer", resolved ?? "");
+    return;
+  }
+
+  if (activeView === "monitor") {
+    if (resolved) {
+      pendingMonitorSelectAddress = resolved;
+      if (monitorView && !monitorView.webContents.isDestroyed()) {
+        monitorView.webContents.send("monitor:select-task", resolved);
+      }
+    }
+    return;
+  }
+
+  drawerOpen = true;
+  if (resolved) drawerAddress = resolved;
+  ensureDrawerView(win);
+  layoutViews();
+  pushAllExecutionViews();
+  if (drawerAddress && drawerView && !drawerView.webContents.isDestroyed()) {
+    drawerView.webContents.send("drawer:select-task", drawerAddress);
+  }
+}
+
+function toggleDrawer(address?: string): void {
+  const resolved = typeof address === "string" && address.trim()
+    ? resolveTerminalAddress(address)
+    : null;
+  if (drawerOpen && (!resolved || resolved === drawerAddress)) {
+    drawerOpen = false;
+    layoutViews();
+    pushAllExecutionViews();
+    return;
+  }
+  openDrawerForTask(resolved ?? undefined);
+}
+
+function openMonitorForTask(address?: string): void {
+  const resolved = resolveTerminalAddress(address);
+  drawerOpen = false;
+  if (isStarNativeUiActive() && starView && !starView.webContents.isDestroyed()) {
+    if (resolved) drawerAddress = resolved;
+    if (activeView !== "star") {
+      setActiveView("star");
+    } else {
+      layoutViews();
+    }
+    pushAllExecutionViews();
+    starView.webContents.send("star:local-agents-open-page", resolved ?? undefined);
+    return;
+  }
+  if (resolved) pendingMonitorSelectAddress = resolved;
+  setActiveView("monitor");
+  if (resolved && monitorView && !monitorView.webContents.isDestroyed()) {
+    monitorView.webContents.send("monitor:select-task", resolved);
+  }
+  pushAllExecutionViews();
 }
 
 function ensureStarStatusView(): void {
@@ -1322,11 +2462,113 @@ function ensureStarStatusView(): void {
     .catch(() => undefined);
 }
 
+function ensureRailView(win: BrowserWindow): void {
+  if (railView && !railView.webContents.isDestroyed()) return;
+  railView = new WebContentsView({
+    webPreferences: secureWebPreferences("rail.js"),
+  });
+  win.contentView.addChildView(railView);
+  railView.setVisible(false);
+  void writeRailPageFile(app.getPath("userData"))
+    .then((pagePath) => railView?.webContents.loadFile(pagePath))
+    .then(() => broadcastBadgeSummary())
+    .catch(() => undefined);
+}
+
+/**
+ * Enforces a single login door: while BayClaw is signed out, Star and the
+ * navigation rail remain hidden regardless of Star mode (local/attached/remote)
+ * so users never see two competing login screens. Signing into BayClaw unlocks
+ * the rail, starts Star/Herdr if needed, and enters the configured landing view.
+ */
+function updateBayClawAuthGate(unlocked: boolean): void {
+  const config = currentConfig;
+  const win = mainWindow;
+  if (!config || !win || win.isDestroyed()) return;
+  if (!shouldGateDesktopOnBayClawLogin(config)) {
+    bayclawAuthUnlocked = unlocked;
+    return;
+  }
+  if (bayclawAuthUnlocked === unlocked) return;
+  bayclawAuthUnlocked = unlocked;
+
+  if (unlocked) {
+    railVisible = shouldShowRail(config, true, true);
+    if (railVisible) {
+      ensureRailView(win);
+      ensureMonitorView();
+    }
+    if (config.star?.enabled === true) {
+      createStarView(win, config);
+    }
+    if (!starServicesStarted) {
+      starServicesStarted = true;
+      void startLocalAgents(config);
+    }
+    const landing = resolveInitialView(config, null, true);
+    setActiveView(landing);
+    return;
+  }
+
+  railVisible = false;
+  drawerOpen = false;
+  drawerAddress = null;
+  activeView = "bayclaw";
+  layoutViews();
+  bayclawForeground?.notify();
+  broadcastBadgeSummary();
+  refreshTray();
+}
+
+function hasBayClawAuthCookie(
+  cookies: ReadonlyArray<{ name: string; value: string }>,
+): boolean {
+  return cookies.some(
+    (cookie) => cookie.name === "multica_auth" && cookie.value.trim().length > 0,
+  );
+}
+
+async function probeInitialBayClawAuth(config: ShellConfig): Promise<boolean> {
+  await migrateLegacyDefaultSessionCookies(config);
+  if (!shouldGateDesktopOnBayClawLogin(config)) return true;
+  let hasCookie = false;
+  try {
+    const cookies = await readBayClawSessionCookies(config);
+    hasCookie = hasBayClawAuthCookie(cookies);
+  } catch {
+    hasCookie = false;
+  }
+  if (hasCookie) return true;
+
+  const cachedState = await readUnifiedAuthState(app.getPath("userData")).catch(
+    () => null,
+  );
+  const effectiveNetworkState: NetworkTransportState =
+    currentNetworkTransportState() === "offline" || !net.isOnline()
+      ? "offline"
+      : currentNetworkTransportState();
+  return shouldAllowOfflineStarAccess({
+    config,
+    hasAuthCookie: false,
+    networkState: effectiveNetworkState,
+    cachedAuth: cachedState
+      ? {
+          serverUrl: cachedState.serverUrl,
+          hasUser: cachedState.user !== null,
+          tokenExpiresAt: cachedState.tokenExpiresAt,
+        }
+      : null,
+  });
+}
+
 function setActiveView(viewId: DesktopViewId): void {
   const config = currentConfig;
   if (!config || !mainWindow || mainWindow.isDestroyed()) return;
 
   let target = viewId;
+  if (shouldGateDesktopOnBayClawLogin(config) && !bayclawAuthUnlocked) {
+    target = "bayclaw";
+  }
   if (target === "star" && config.star?.enabled !== true) target = "bayclaw";
   if (target === "star") {
     ensureStarStatusView();
@@ -1354,6 +2596,11 @@ function showStarStatusPage(status: StarRuntimeStatus): void {
 }
 
 function handleStarNavigation(targetUrl: string): boolean {
+  const localRunId = extractLocalAgentRunIdFromUrl(targetUrl);
+  if (localRunId) {
+    openDrawerForTask(localRunId);
+    return false;
+  }
   const config = currentConfig;
   const supervisorOptions = starSupervisor?.getNavigationOptions() ?? {
     starOrigins: [],
@@ -1384,6 +2631,10 @@ async function startStar(config: ShellConfig): Promise<void> {
         layoutViews();
         void broadcastStarStatus();
         if (status.state === "error") notifyStarError(status);
+      },
+      beforeStartManagedRuntime: async () => {
+        await ensureLocalAiProxyStarted();
+        await managedCapabilities?.syncOpenClawBeforeStarStart().catch(() => undefined);
       },
     });
   }
@@ -1422,6 +2673,7 @@ async function startStar(config: ShellConfig): Promise<void> {
       if (handshake.ok) {
         await applyStarHandshakeCookies(handshake.setCookies, workbenchOrigin);
         entryUrl = handshake.browserUrl;
+        if (!ownerIdentity) unifiedAuth?.scheduleSync();
       }
     }
     try {
@@ -1470,6 +2722,24 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
     return { action: "deny" };
   });
   starView.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  starView.webContents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument) {
+      void herdrPtyClient?.detachAllForOwner("star");
+    }
+  });
+  starView.webContents.on("destroyed", () => {
+    void herdrPtyClient?.detachAllForOwner("star");
+  });
+  starView.webContents.on("did-finish-load", () => {
+    if (!starView || starView.webContents.isDestroyed()) return;
+    void starView.webContents
+      .executeJavaScript(renderStarChatCardBootstrapScript())
+      .then(() => {
+        pushStarLocalAgentCards();
+        pushStarLocalAgentsSnapshot();
+      })
+      .catch(() => undefined);
+  });
 
   void startStar(config);
 }
@@ -1621,6 +2891,13 @@ async function autoCheckAndUpdateStarRuntime(
   if (!config || config.star?.enabled !== true) return;
   if ((config.star.mode ?? "local") !== "local") return;
   if (starInstallInProgress) return;
+  const transportState = currentNetworkTransportState();
+  if (shouldSkipBackgroundLargeDownload(transportState)) {
+    console.log(
+      `[desktop-shell] Star runtime background auto-update (${reason}) skipped while connected via DERP relay.`,
+    );
+    return;
+  }
 
   const runtimeRoot = starRuntimeRoot();
   try {
@@ -1647,6 +2924,7 @@ async function autoCheckAndUpdateStarRuntime(
         currentlyInstalled: true,
         checkStatus: check.status,
         installInProgress: starInstallInProgress,
+        networkState: currentNetworkTransportState(),
       }) ||
       check.status !== "update-available"
     ) {
@@ -1808,23 +3086,13 @@ async function linkStarToTeamWorkspace(): Promise<void> {
   });
 }
 
-function handleTerminalChanges(): void {
-  const terminals = herdrBridge?.getTerminals() ?? [];
-  const blocked = new Set(
-    terminals
-      .filter((terminal) => terminal.alive && terminal.status === "blocked")
-      .map((terminal) => terminal.address),
-  );
-  const newlyBlocked = [...blocked].filter((address) => !herdrBlockedAddresses.has(address));
-  herdrBlockedAddresses = blocked;
-  pushMonitorSnapshot();
-  broadcastBadgeSummary();
-  refreshTray();
-  if (newlyBlocked.length === 0 || !Notification.isSupported()) return;
-  const notification = new Notification({
-    title: "本机 Agent 需要确认",
-    body: `${newlyBlocked.length} 个任务正在等待确认。`,
-  });
+function notifyLocalAgentEvent(
+  title: string,
+  body: string,
+  address: string,
+): void {
+  if (!Notification.isSupported()) return;
+  const notification = new Notification({ title, body });
   const release = (): void => {
     activeNotifications.delete(notification);
   };
@@ -1833,10 +3101,93 @@ function handleTerminalChanges(): void {
   notification.on("click", () => {
     release();
     focusMainWindow();
-    setActiveView("monitor");
+    openDrawerForTask(address);
   });
   rememberActiveNotification(notification);
   notification.show();
+}
+
+function handleTerminalChanges(): void {
+  const terminals = herdrBridge?.getTerminals() ?? [];
+  const nowMs = Date.now();
+  pruneRecentCompleted(nowMs);
+
+  const managed = terminals.filter((terminal) => terminal.managedByBayclaw);
+  const nextActiveManaged = new Set<string>();
+  const newlyBlocked: HerdrTerminalSummary[] = [];
+  const newlyCompleted: HerdrTerminalSummary[] = [];
+  let hasNewStartedTask = false;
+
+  for (const terminal of managed) {
+    const prevStatus = managedTerminalStates.get(terminal.address);
+    const isWorkingOrBlocked =
+      terminal.alive &&
+      (terminal.status === "working" || terminal.status === "blocked");
+    if (isWorkingOrBlocked) {
+      nextActiveManaged.add(terminal.address);
+      if (!activeManagedAddresses.has(terminal.address)) {
+        hasNewStartedTask = true;
+      }
+    }
+    if (terminal.alive && terminal.status === "blocked" && prevStatus !== "blocked") {
+      newlyBlocked.push(terminal);
+    }
+    const wasActive = prevStatus === "working" || prevStatus === "blocked";
+    const isCompletedNow =
+      !terminal.alive || terminal.status === "done" || terminal.status === "exited";
+    if (wasActive && isCompletedNow) {
+      recentCompletedMap.set(terminal.address, nowMs);
+      newlyCompleted.push(terminal);
+    }
+    managedTerminalStates.set(terminal.address, terminal.status);
+  }
+
+  const currentManagedAddresses = new Set(managed.map((t) => t.address));
+  for (const existingAddress of [...managedTerminalStates.keys()]) {
+    if (!currentManagedAddresses.has(existingAddress)) {
+      managedTerminalStates.delete(existingAddress);
+      latestOutputCache.delete(existingAddress);
+    }
+  }
+  activeManagedAddresses = nextActiveManaged;
+
+  if (hasNewStartedTask || newlyBlocked.length > 0) {
+    activityBarDismissedKey = null;
+  }
+
+  if (newlyCompleted.length > 0) {
+    scheduleRecentCompletedExpiry();
+  }
+
+  layoutViews();
+  pushAllExecutionViews();
+  broadcastBadgeSummary();
+  refreshTray();
+  syncLatestOutputPolling();
+
+  for (const terminal of newlyBlocked) {
+    const label = terminal.title || terminal.name || terminal.address;
+    notifyLocalAgentEvent(
+      "本机 Agent 需要确认",
+      `${label} 正在等待你的确认`,
+      terminal.address,
+    );
+  }
+
+  const windowFocused = Boolean(
+    mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused(),
+  );
+  if (!windowFocused) {
+    for (const terminal of newlyCompleted) {
+      const label = terminal.title || terminal.name || terminal.address;
+      const failed = typeof terminal.exitCode === "number" && terminal.exitCode !== 0;
+      notifyLocalAgentEvent(
+        failed ? "任务异常退出" : "本机 Agent 任务已完成",
+        failed ? `${label}（退出码 ${terminal.exitCode}）` : label,
+        terminal.address,
+      );
+    }
+  }
 }
 
 function notifyStarError(status: StarRuntimeStatus): void {
@@ -1876,8 +3227,12 @@ async function startLocalAgents(config: ShellConfig): Promise<void> {
       resourcesPath: process.resourcesPath,
       env: process.env,
       onTerminalsChanged: () => handleTerminalChanges(),
+      onWorkspaceDocChange: () => {
+        void pushStarWorkspaceDocChanged();
+      },
     });
   }
+  ensureHerdrPtyClient();
   void herdrBridge
     .start()
     .then(() => {
@@ -1888,6 +3243,11 @@ async function startLocalAgents(config: ShellConfig): Promise<void> {
 
 /** Stops the Star supervisor and Herdr bridge, bounded so quit never hangs. */
 async function stopStarAndHerdr(): Promise<void> {
+  clearExecutionTimers();
+  if (herdrPtyClient) {
+    herdrPtyClient.dispose();
+    herdrPtyClient = null;
+  }
   const tasks: Array<Promise<unknown>> = [];
   if (starSupervisor) tasks.push(starSupervisor.stop({ timeoutMs: 2500 }));
   if (herdrBridge) tasks.push(herdrBridge.stop());
@@ -1898,7 +3258,10 @@ async function stopStarAndHerdr(): Promise<void> {
   ]);
 }
 
-function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = windowStateFile ? loadWindowState(windowStateFile) : {};
+function createMainWindow(
+  config: ShellConfig,
+  initialAuthUnlocked = true,
+): BrowserWindow {  const saved = windowStateFile ? loadWindowState(windowStateFile) : {};
   const displays = screen.getAllDisplays().map((display) => display.workArea);
   const primaryWorkArea = screen.getPrimaryDisplay().workArea;
   const resolved = resolveWindowOptions(saved, displays, primaryWorkArea);
@@ -1913,18 +3276,26 @@ function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = w
     minHeight: MIN_WINDOW_HEIGHT,
     show: false,
     title: APP_NAME,
-    backgroundColor: "#0b0f14",
+    backgroundColor: "#122e32",
     // The empty window hosts WebContentsView children; it holds no content.
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
 
   mainWindow = win;
-  railVisible = shouldShowRail(config, true);
+  bayclawAuthUnlocked = initialAuthUnlocked;
+  starServicesStarted = false;
+  railVisible = shouldShowRail(config, true, bayclawAuthUnlocked);
   activeView = startupViewResolved
-    ? resolveInitialView(config, lastDesktopView)
-    : resolveInitialView(config, null);
+    ? resolveInitialView(config, lastDesktopView, bayclawAuthUnlocked)
+    : resolveInitialView(config, null, bayclawAuthUnlocked);
   startupViewResolved = true;
-  herdrBlockedAddresses = new Set();
+  managedTerminalStates.clear();
+  activeManagedAddresses = new Set();
+  recentCompletedMap.clear();
+  latestOutputCache.clear();
+  drawerOpen = false;
+  drawerAddress = null;
+  activityBarDismissedKey = null;
 
   const reveal = (): void => {
     if (win.isDestroyed() || win.isVisible()) return;
@@ -1941,9 +3312,11 @@ function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = w
   win.on("show", () => {
     layoutViews();
     void flushPendingUpdatePrompt();
+    void flushPendingStarUpgradePrompt();
   });
   win.on("restore", () => {
     void flushPendingUpdatePrompt();
+    void flushPendingStarUpgradePrompt();
     layoutViews();
   });
   win.on("resize", () => layoutViews());
@@ -1952,6 +3325,7 @@ function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = w
   win.on("enter-full-screen", () => layoutViews());
   win.on("leave-full-screen", () => layoutViews());
   win.on("closed", () => {
+    clearExecutionTimers();
     bayclawForeground?.dispose();
     bayclawForeground = null;
     bayclawView = null;
@@ -1959,6 +3333,8 @@ function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = w
     starView = null;
     starStatusView = null;
     monitorView = null;
+    activityBarView = null;
+    drawerView = null;
     if (mainWindow === win) mainWindow = null;
   });
 
@@ -1968,7 +3344,7 @@ function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = w
 
   bayclawView = new WebContentsView({
     webPreferences: secureWebPreferences("index.js", {
-      partition: "persist:bayclaw",
+      partition: BAYCLAW_SESSION_PARTITION,
       backgroundThrottling: false,
     }),
   });
@@ -1999,9 +3375,21 @@ function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = w
       // non-overwrite removals (explicit logout, expiry, eviction) as sign-out.
       if (cause === "overwrite") return;
       if (name === "multica_auth") {
-        void unifiedAuth?.handleSessionCleared().catch(() => undefined);
+        updateBayClawAuthGate(false);
+        void (async () => {
+          const pat = await unifiedAuth?.getActivePat().catch(() => null);
+          await revokeTunnelBestEffort(pat ?? null);
+          await unifiedAuth?.handleSessionCleared().catch(() => undefined);
+        })();
         return;
       }
+    }
+    if (!removed && activeBootstrapAuthUrl) {
+      void handleBootstrapLoginComplete(activeBootstrapAuthUrl);
+      return;
+    }
+    if (!removed && name === "multica_auth") {
+      updateBayClawAuthGate(true);
     }
     unifiedAuth?.scheduleSync();
   };
@@ -2012,30 +3400,45 @@ function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = w
       onUnifiedAuthCookieChanged,
     );
   });
-  bayclawView.webContents.on("did-finish-load", () => {
+  const reconcileBayClawUrlAuth = (): void => {
     const url = bayclawContents()?.getURL() ?? "";
-    if (!isLoginUrl(url, config.serverUrl)) unifiedAuth?.scheduleSync();
-  });
+    if (!url) return;
+    if (isLoginUrl(url, config.serverUrl)) {
+      void readBayClawSessionCookies()
+        .then((cookies) => {
+          if (!hasBayClawAuthCookie(cookies)) updateBayClawAuthGate(false);
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (isTrustedWebOrigin(url, config.serverUrl)) {
+      void readBayClawSessionCookies()
+        .then((cookies) => {
+          if (hasBayClawAuthCookie(cookies)) updateBayClawAuthGate(true);
+        })
+        .catch(() => undefined);
+      unifiedAuth?.scheduleSync();
+    }
+  };
+  bayclawView.webContents.on("did-finish-load", reconcileBayClawUrlAuth);
+  bayclawView.webContents.on("did-navigate", reconcileBayClawUrlAuth);
+  bayclawView.webContents.on("did-navigate-in-page", reconcileBayClawUrlAuth);
 
-  if (railVisible) {
-    railView = new WebContentsView({
-      webPreferences: secureWebPreferences("rail.js"),
-    });
-    win.contentView.addChildView(railView);
-    void writeRailPageFile(app.getPath("userData"))
-      .then((pagePath) => railView?.webContents.loadFile(pagePath))
-      .then(() => broadcastBadgeSummary())
-      .catch(() => undefined);
+  if (railVisible) ensureRailView(win);
+
+  if (bayclawAuthUnlocked && config.star?.enabled === true) {
+    createStarView(win, config);
   }
-
-  if (config.star?.enabled === true) createStarView(win, config);
   if (railVisible) ensureMonitorView();
 
   layoutViews();
   loadServerIntoWindow(win, bayclawView.webContents, config);
   setActiveView(activeView);
   if (bayclawView) scheduleStartupUpdateCheck(bayclawView.webContents);
-  void startLocalAgents(config);
+  if (bayclawAuthUnlocked) {
+    starServicesStarted = true;
+    void startLocalAgents(config);
+  }
   startUnifiedAuth();
   return win;
 }
@@ -2108,6 +3511,13 @@ function reportProtocolFailure(
   targetPath: string,
   detail?: string,
 ): void {
+  if (detail === EXTERNAL_TUNNEL_NAS_UNAVAILABLE_MESSAGE) {
+    dialog.showErrorBox(
+      `${APP_NAME} 无法访问内网共享盘`,
+      `${detail}\n\n${targetPath}`,
+    );
+    return;
+  }
   const guidance: Record<string, string> = {
     invalid:
       "This link does not name a NAS share path the desktop shell can open.",
@@ -2139,6 +3549,7 @@ async function openProtocolPath(targetPath: string): Promise<void> {
   const result = await openNasPathSafely(targetPath, {
     source: "protocol",
     trustedHost,
+    networkState: currentNetworkTransportState(),
   });
   if (!result.ok) {
     reportProtocolFailure(result.reason, targetPath, result.error);
@@ -2166,6 +3577,7 @@ function flushPendingProtocolPaths(): void {
  * servers in Server Settings does not reset the window position.
  */
 function destroyMainWindowPreservingState(): void {
+  clearExecutionTimers();
   if (!mainWindow || mainWindow.isDestroyed()) {
     mainWindow = null;
     bayclawView = null;
@@ -2173,6 +3585,8 @@ function destroyMainWindowPreservingState(): void {
     starView = null;
     starStatusView = null;
     monitorView = null;
+    activityBarView = null;
+    drawerView = null;
     return;
   }
   if (windowStateFile) {
@@ -2188,6 +3602,8 @@ function destroyMainWindowPreservingState(): void {
   starView = null;
   starStatusView = null;
   monitorView = null;
+  activityBarView = null;
+  drawerView = null;
 }
 
 /** Persists geometry before the process exits for an update. */
@@ -2588,6 +4004,7 @@ async function applyConfig(config: ShellConfig): Promise<void> {
   unreadBadgeCounts.clear();
   availableUpdateVersion = null;
   pendingUpdatePrompt = null;
+  if (config.star?.enabled) pendingStarUpgradePrompt = null;
   dismissedUpdateVersion = "";
   notifiedUpdateVersion = "";
   applyUnreadBadge();
@@ -2599,6 +4016,8 @@ async function applyConfig(config: ShellConfig): Promise<void> {
 
   // Tear down the previous runtime first so no stale view keeps reporting.
   stopUnifiedAuth();
+  stopManagedCapabilities();
+  localAiProxy?.setAuthToken(null);
   await stopStarAndHerdr();
   starInstallProgress = null;
   starAvailableVersion = null;
@@ -2613,7 +4032,11 @@ async function applyConfig(config: ShellConfig): Promise<void> {
   };
   destroyMainWindowPreservingState();
 
-  createMainWindow(config);
+  await ensureLocalAiProxyStarted();
+  await startOrReconcileNetd(config);
+  startManagedCapabilities();
+  const initialAuthUnlocked = await probeInitialBayClawAuth(config);
+  createMainWindow(config, initialAuthUnlocked);
   refreshTray();
   void ensureCollabSpaceHost();
   flushPendingProtocolPaths();
@@ -2651,7 +4074,11 @@ function registerIpcHandlers(): void {
       const trustedHost = allowNasMount
         ? config.collabSpaceHostOverride?.trim() || (await ensureCollabSpaceHost())
         : "";
-      return openNasPathSafely(rawPath, { source: "ipc", trustedHost });
+      return openNasPathSafely(rawPath, {
+        source: "ipc",
+        trustedHost,
+        networkState: currentNetworkTransportState(),
+      });
     },
   );
 
@@ -2756,7 +4183,19 @@ function registerIpcHandlers(): void {
         return { ok: false, error: validated.error };
       }
       try {
-        const saved = await saveShellConfig(configPath(), validated.config);
+        const configToSave: ShellConfig =
+          validated.config.star &&
+          validated.config.star.capabilities === undefined &&
+          currentConfig?.star?.capabilities
+            ? {
+                ...validated.config,
+                star: {
+                  ...validated.config.star,
+                  capabilities: { ...currentConfig.star.capabilities },
+                },
+              }
+            : validated.config;
+        const saved = await saveShellConfig(configPath(), configToSave);
         await applyConfig(saved);
         return { ok: true };
       } catch (error) {
@@ -3003,7 +4442,32 @@ function registerIpcHandlers(): void {
       if (!isTrustedSetupSender(event) || !unifiedAuth) {
         return emptyUnifiedAuthSnapshot();
       }
+      const pat = await unifiedAuth.getActivePat().catch(() => null);
+      await revokeTunnelBestEffort(pat);
       return unifiedAuth.unlinkDevice();
+    },
+  );
+
+  ipcMain.handle(
+    "setup:get-network-status",
+    (event): NetworkTransportSnapshot => {
+      if (!isTrustedSetupSender(event)) {
+        return defaultNetworkTransportSnapshot({ state: "disabled" });
+      }
+      return currentNetworkTransportSnapshot();
+    },
+  );
+
+  ipcMain.handle(
+    "setup:probe-network",
+    async (event): Promise<NetworkTransportSnapshot> => {
+      if (!isTrustedSetupSender(event)) {
+        return defaultNetworkTransportSnapshot({ state: "disabled" });
+      }
+      if (!netdSupervisor) {
+        return currentNetworkTransportSnapshot();
+      }
+      return netdSupervisor.probeNow();
     },
   );
 
@@ -3011,6 +4475,59 @@ function registerIpcHandlers(): void {
     if (!isTrustedSetupSender(event)) return;
     openTeamLogin();
   });
+
+  // Settings: inspect, refresh, and toggle managed vs. BYOK Star capabilities.
+  // Strictly scoped to setupWindow; never exposed to the remote bayclawView.
+  ipcMain.handle(
+    "setup:get-managed-capabilities",
+    (event): ManagedCapabilitiesSnapshot => {
+      if (!isTrustedSetupSender(event)) return emptyManagedCapabilitiesSnapshot();
+      return managedCapabilitiesSnapshot();
+    },
+  );
+
+  ipcMain.handle(
+    "setup:refresh-managed-capabilities",
+    async (event): Promise<ManagedCapabilitiesSnapshot> => {
+      if (!isTrustedSetupSender(event)) return emptyManagedCapabilitiesSnapshot();
+      if (!managedCapabilities) {
+        if (currentConfig) {
+          await ensureLocalAiProxyStarted();
+          startManagedCapabilities();
+        }
+        return managedCapabilitiesSnapshot();
+      }
+      return managedCapabilities.refresh();
+    },
+  );
+
+  ipcMain.handle(
+    "setup:set-managed-capabilities",
+    async (event, rawPatch: unknown): Promise<ManagedCapabilitiesSnapshot> => {
+      if (!isTrustedSetupSender(event)) return emptyManagedCapabilitiesSnapshot();
+      const patch: Partial<StarCapabilitiesConfig> = {};
+      if (rawPatch && typeof rawPatch === "object" && !Array.isArray(rawPatch)) {
+        const record = rawPatch as Record<string, unknown>;
+        if (record.llm === "managed" || record.llm === "byok") {
+          patch.llm = record.llm;
+        }
+        if (record.embedding === "managed" || record.embedding === "byok") {
+          patch.embedding = record.embedding;
+        }
+        if (record.webSearch === "managed" || record.webSearch === "byok") {
+          patch.webSearch = record.webSearch;
+        }
+      }
+      if (!managedCapabilities) {
+        if (currentConfig) {
+          await ensureLocalAiProxyStarted();
+          startManagedCapabilities();
+        }
+        if (!managedCapabilities) return emptyManagedCapabilitiesSnapshot();
+      }
+      return managedCapabilities.setCapabilitiesMode(patch);
+    },
+  );
 
   // Star bridge: reachable only from the Star view on a trusted Star origin.
   ipcMain.handle(
@@ -3070,6 +4587,28 @@ function registerIpcHandlers(): void {
     if (!isTrustedStarSender(event)) return null;
     return localAgents;
   });
+
+  ipcMain.handle(
+    "star:get-local-agent-cards",
+    (event): StarLocalAgentCardSummary[] => {
+      if (!isTrustedStarSender(event)) return [];
+      return buildStarLocalAgentCards();
+    },
+  );
+
+  ipcMain.handle(
+    "star:open-local-agent-drawer",
+    (event, rawAddressOrName: unknown): { ok: boolean } => {
+      if (!isTrustedStarSender(event)) return { ok: false };
+      if (typeof rawAddressOrName !== "string" || !rawAddressOrName.trim()) {
+        return { ok: false };
+      }
+      const target = rawAddressOrName.trim();
+      if (target.length > 128) return { ok: false };
+      openDrawerForTask(target);
+      return { ok: true };
+    },
+  );
 
   ipcMain.on("star:show-notification", (event, value: unknown) => {
     if (!isTrustedStarSender(event)) return;
@@ -3141,15 +4680,1004 @@ function registerIpcHandlers(): void {
     openTeamLogin();
   });
 
-  // Monitor bridge: reachable only from the monitor view.
+  const emptyMonitorSnapshot = (): MonitorSnapshot => ({
+    herdrAvailable: false,
+    herdrAppAvailable: false,
+    agents: [],
+    terminals: [],
+  });
+
+  const emptyActivityBarSnapshot = (): ActivityBarSnapshot => ({
+    visible: false,
+    drawerOpen: false,
+    drawerAddress: null,
+    activeCount: 0,
+    blockedCount: 0,
+    recentCompletedCount: 0,
+    primaryTask: null,
+    tasks: [],
+    latestLine: "",
+  });
+
+  const invalidSpecResult = (error: string): LocalRunSpecResult => ({
+    ok: false,
+    runId: "",
+    runDir: "",
+    specExists: false,
+    specPath: "",
+    specContent: "",
+    artifacts: [],
+    error,
+  });
+
+  const sanitizeLines = (rawLines: unknown): number | undefined => {
+    if (typeof rawLines !== "number" || !Number.isFinite(rawLines)) return undefined;
+    const clamped = Math.floor(rawLines);
+    if (clamped < 10) return 10;
+    if (clamped > 2000) return 2000;
+    return clamped;
+  };
+
+  const revealAllowedExecutionPath = async (
+    rawPath: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (typeof rawPath !== "string" || !rawPath.trim() || !path.isAbsolute(rawPath)) {
+      return { ok: false, error: "Invalid target path." };
+    }
+    let realTarget: string;
+    try {
+      realTarget = fs.realpathSync(rawPath);
+    } catch {
+      return { ok: false, error: "Target path does not exist." };
+    }
+
+    let allowed = isPathWithinRunsRoot(realTarget);
+    if (!allowed) {
+      const terminals = herdrBridge?.getTerminals() ?? [];
+      for (const terminal of terminals) {
+        if (!terminal.cwd || !path.isAbsolute(terminal.cwd)) continue;
+        try {
+          if (fs.realpathSync(terminal.cwd) === realTarget) {
+            allowed = true;
+            break;
+          }
+        } catch {
+          // Ignore disappeared working directories.
+        }
+      }
+    }
+    if (!allowed) {
+      return {
+        ok: false,
+        error: "Path is outside allowed run and workspace directories.",
+      };
+    }
+
+    try {
+      const stats = fs.statSync(realTarget);
+      if (stats.isDirectory()) {
+        const err = await shell.openPath(realTarget);
+        return err ? { ok: false, error: err } : { ok: true };
+      }
+      shell.showItemInFolder(realTarget);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const writeManualRunSpec = (
+    runId: string,
+    meta: { title: string; agentId: string; cwd: string; prompt: string },
+  ): void => {
+    const runDir = resolveRunDir(runId);
+    if (!runDir) return;
+    try {
+      fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
+      const lines = [
+        `# ${meta.title}`,
+        "",
+        `- Run ID: \`${runId}\``,
+        `- Agent: \`${meta.agentId}\``,
+        `- Working Directory: \`${meta.cwd}\``,
+        `- Created At: ${new Date().toISOString()}`,
+        "",
+        "## Goal",
+        "",
+        meta.prompt,
+        "",
+      ];
+      fs.writeFileSync(path.join(runDir, "spec.md"), lines.join("\n"), {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+    } catch {
+      // Best-effort spec record; never block task launch.
+    }
+  };
+
+  const dispatchManualExecutionTask = async (
+    rawRequest: unknown,
+  ): Promise<{ ok: boolean; address?: string; error?: string }> => {
+    if (!herdrBridge || !herdrBridge.isAvailable()) {
+      return { ok: false, error: "herdr-core 未连接，无法发起本机任务。" };
+    }
+    if (!rawRequest || typeof rawRequest !== "object" || Array.isArray(rawRequest)) {
+      return { ok: false, error: "Invalid dispatch request." };
+    }
+    const req = rawRequest as Partial<ManualDispatchRequest>;
+    const agentId = typeof req.agentId === "string" ? req.agentId.trim() : "";
+    if (!agentId) {
+      return { ok: false, error: "请选择执行 Agent。" };
+    }
+
+    if (agentId === "self-check") {
+      const runId = `self-check-${Date.now().toString(36)}`;
+      const title =
+        typeof req.title === "string" && req.title.trim()
+          ? req.title.trim().slice(0, 120)
+          : "hc 连通性自检";
+      const cwd = os.homedir();
+      // Static argv with zero user interpolation; stays working ~2s so all three UI layers transition visibly.
+      const argv =
+        process.platform === "win32"
+          ? [
+              "cmd.exe",
+              "/c",
+              "echo [BayClaw 自检] hc 通道连接正常 && ping -n 3 127.0.0.1 >nul && echo [BayClaw 自检] 本机执行监控联调通过",
+            ]
+          : [
+              "/bin/sh",
+              "-c",
+              "printf '[BayClaw 自检] hc 通道连接正常\\n'; sleep 2; printf '[BayClaw 自检] 本机执行监控联调通过\\n'",
+            ];
+      writeManualRunSpec(runId, {
+        title,
+        agentId: "self-check",
+        cwd,
+        prompt: "运行 BayClaw 与 herdr-core (hc) 本地执行监控链路自检。",
+      });
+      try {
+        const { address } = await herdrBridge.runTerminal({
+          name: runId,
+          cwd,
+          argv,
+          bg: true,
+          labels: {
+            "bayclaw.managed": "true",
+            "bayclaw.source": "manual",
+            "bayclaw.agent": "self-check",
+            "bayclaw.title": title,
+            "bayclaw.run_id": runId,
+          },
+        });
+        void herdrBridge.listTerminals().catch(() => undefined);
+        return { ok: true, address };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
+
+    const descriptor = (localAgents?.agents ?? []).find(
+      (agent) => agent.id === agentId,
+    );
+    if (!descriptor || !descriptor.available || !descriptor.binaryPath) {
+      return {
+        ok: false,
+        error: `本机未检测到可用的 ${agentId} 可执行文件。`,
+      };
+    }
+
+    const prompt = typeof req.prompt === "string" ? req.prompt.trim() : "";
+    if (!prompt) {
+      return { ok: false, error: "请输入任务指令 Prompt。" };
+    }
+
+    const requestedCwd =
+      typeof req.cwd === "string" && req.cwd.trim() ? req.cwd.trim() : os.homedir();
+    const resolvedCwd = path.resolve(requestedCwd);
+    try {
+      if (!fs.statSync(resolvedCwd).isDirectory()) {
+        return { ok: false, error: "工作目录必须是已存在的文件夹。" };
+      }
+    } catch {
+      return { ok: false, error: `工作目录不存在：${resolvedCwd}` };
+    }
+
+    const title =
+      typeof req.title === "string" && req.title.trim()
+        ? req.title.trim().slice(0, 120)
+        : prompt.slice(0, 60);
+    const safeAgentSlug = descriptor.id
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, "")
+      .slice(0, 14);
+    const runId = `manual-${safeAgentSlug || "agent"}-${Date.now().toString(36)}`.slice(0, 32);
+    if (!isValidRunId(runId)) {
+      return { ok: false, error: "Failed to generate a valid runId." };
+    }
+
+    const expandedArgs = buildExplicitAgentArgv(descriptor, {
+      title,
+      cwd: resolvedCwd,
+      prompt,
+    });
+    writeManualRunSpec(runId, {
+      title,
+      agentId: descriptor.id,
+      cwd: resolvedCwd,
+      prompt,
+    });
+
+    try {
+      const { address } = await herdrBridge.runTerminal({
+        name: runId,
+        cwd: resolvedCwd,
+        argv: [descriptor.binaryPath, ...expandedArgs],
+        bg: true,
+        labels: {
+          "bayclaw.managed": "true",
+          "bayclaw.source": "manual",
+          "bayclaw.agent": descriptor.id,
+          "bayclaw.title": title,
+          "bayclaw.run_id": runId,
+        },
+      });
+      void herdrBridge.listTerminals().catch(() => undefined);
+      return { ok: true, address };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runReadOutput = async (
+    rawAddress: unknown,
+    rawLines: unknown,
+  ): Promise<{ ok: boolean; output: string; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, output: "", error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, output: "", error: "Invalid terminal address." };
+    }
+    try {
+      const lines = sanitizeLines(rawLines);
+      const output = await herdrBridge.readTerminal(
+        rawAddress,
+        lines !== undefined ? { lines } : undefined,
+      );
+      return { ok: true, output };
+    } catch (error) {
+      return {
+        ok: false,
+        output: "",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runSendInput = async (
+    rawAddress: unknown,
+    rawText: unknown,
+    rawForce: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    if (typeof rawText !== "string" || rawText.length === 0 || rawText.length > 8192) {
+      return { ok: false, error: "Invalid terminal input." };
+    }
+    try {
+      await herdrBridge.sendTerminalInput(rawAddress, rawText, {
+        force: rawForce === true,
+      });
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runSendKeys = async (
+    rawAddress: unknown,
+    rawKeys: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    if (
+      !Array.isArray(rawKeys) ||
+      rawKeys.length === 0 ||
+      rawKeys.length > 16 ||
+      rawKeys.some((k) => typeof k !== "string" || !k.trim() || k.length > 32)
+    ) {
+      return { ok: false, error: "Invalid key sequence." };
+    }
+    try {
+      await herdrBridge.sendTerminalKeys(rawAddress, rawKeys as string[]);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runInterrupt = async (
+    rawAddress: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    try {
+      await herdrBridge.interruptTerminal(rawAddress);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runKill = async (
+    rawAddress: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    try {
+      await herdrBridge.killTerminal(rawAddress);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runRemoveTerminal = async (
+    rawAddress: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    try {
+      await herdrBridge.removeTerminal(rawAddress);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runOpenInHerdr = async (
+    rawAddress: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    return herdrBridge.openInHerdrApp(rawAddress);
+  };
+
+  const runRefreshAgents = async (): Promise<LocalAgentRegistryFile | null> => {
+    try {
+      localAgents = discoverLocalAgents({
+        resourcesPath: process.resourcesPath,
+        env: process.env,
+      });
+      await writeLocalAgentRegistry(resolveLocalAgentRegistryPath(), localAgents);
+    } catch {
+      // Keep the previous registry when discovery cannot be persisted.
+    }
+    handleTerminalChanges();
+    return localAgents;
+  };
+
+  // Star native local-agents plugin bridge: reachable ONLY from loopback Star
+  // (`http://127.0.0.1:<workbench|gateway>`) inside `starView`.
+  ipcMain.handle("star:local-agents-get-snapshot", (event): MonitorSnapshot => {
+    if (!isTrustedStarLocalAgentsSender(event)) {
+      return emptyMonitorSnapshot();
+    }
+    return buildMonitorSnapshot();
+  });
+
+  ipcMain.handle(
+    "star:local-agents-read-output",
+    async (
+      event,
+      rawAddress: unknown,
+      rawLines: unknown,
+    ): Promise<{ ok: boolean; output: string; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, output: "", error: "Local agents bridge is unavailable." };
+      }
+      return runReadOutput(rawAddress, rawLines);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-send-input",
+    async (
+      event,
+      rawAddress: unknown,
+      rawText: unknown,
+      rawForce: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runSendInput(rawAddress, rawText, rawForce);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-send-keys",
+    async (
+      event,
+      rawAddress: unknown,
+      rawKeys: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runSendKeys(rawAddress, rawKeys);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-interrupt",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runInterrupt(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-kill",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runKill(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-remove-terminal",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runRemoveTerminal(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-read-spec",
+    async (event, rawRunId: unknown): Promise<LocalRunSpecResult> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return invalidSpecResult("Local agents bridge is unavailable.");
+      }
+      if (typeof rawRunId !== "string" || !isValidRunId(rawRunId)) {
+        return invalidSpecResult("Invalid runId.");
+      }
+      return readLocalRunSpec(rawRunId);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-reveal-path",
+    async (event, rawPath: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return revealAllowedExecutionPath(rawPath);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-open-in-herdr",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runOpenInHerdr(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-dispatch-task",
+    async (
+      event,
+      rawRequest: unknown,
+    ): Promise<{ ok: boolean; address?: string; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return dispatchManualExecutionTask(rawRequest);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-refresh-agents",
+    async (event): Promise<LocalAgentRegistryFile | null> => {
+      if (!isTrustedStarLocalAgentsSender(event)) return null;
+      return runRefreshAgents();
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-pty-attach",
+    async (event, rawReq: unknown): Promise<PtyAttachResult> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid PTY attach request." };
+      }
+      const req = rawReq as Partial<PtyAttachRequest>;
+      if (!isValidHerdrAddress(req.terminal)) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      if (
+        typeof req.cols !== "number" ||
+        !Number.isFinite(req.cols) ||
+        typeof req.rows !== "number" ||
+        !Number.isFinite(req.rows)
+      ) {
+        return { ok: false, error: "Invalid PTY dimensions." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      return client.attach(
+        {
+          terminal: req.terminal,
+          cols: req.cols,
+          rows: req.rows,
+          ...(typeof req.history === "number" ? { history: req.history } : {}),
+          ...(typeof req.observe === "boolean" ? { observe: req.observe } : {}),
+        },
+        "star",
+      );
+    },
+  );
+
+  ipcMain.on(
+    "star:local-agents-pty-write",
+    (event, rawSessionId: unknown, rawData: unknown): void => {
+      if (!isTrustedStarLocalAgentsSender(event)) return;
+      if (
+        typeof rawSessionId !== "string" ||
+        rawSessionId.length === 0 ||
+        rawSessionId.length > 128
+      ) {
+        return;
+      }
+      if (typeof rawData === "string") {
+        if (Buffer.byteLength(rawData, "utf8") > HERDR_PTY_MAX_WRITE_BYTES) return;
+        herdrPtyClient?.write(rawSessionId, rawData);
+        return;
+      }
+      if (rawData instanceof Uint8Array) {
+        if (rawData.byteLength > HERDR_PTY_MAX_WRITE_BYTES) return;
+        herdrPtyClient?.write(rawSessionId, rawData);
+      }
+    },
+  );
+
+  ipcMain.on(
+    "star:local-agents-pty-resize",
+    (event, rawSessionId: unknown, rawCols: unknown, rawRows: unknown): void => {
+      if (!isTrustedStarLocalAgentsSender(event)) return;
+      if (
+        typeof rawSessionId !== "string" ||
+        rawSessionId.length === 0 ||
+        rawSessionId.length > 128
+      ) {
+        return;
+      }
+      if (
+        typeof rawCols !== "number" ||
+        !Number.isFinite(rawCols) ||
+        typeof rawRows !== "number" ||
+        !Number.isFinite(rawRows)
+      ) {
+        return;
+      }
+      herdrPtyClient?.resize(rawSessionId, rawCols, rawRows);
+    },
+  );
+
+  ipcMain.on(
+    "star:local-agents-pty-focus",
+    (event, rawSessionId: unknown, rawFocused: unknown): void => {
+      if (!isTrustedStarLocalAgentsSender(event)) return;
+      if (
+        typeof rawSessionId !== "string" ||
+        rawSessionId.length === 0 ||
+        rawSessionId.length > 128
+      ) {
+        return;
+      }
+      if (typeof rawFocused !== "boolean") return;
+      herdrPtyClient?.setFocus(rawSessionId, rawFocused);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-pty-detach",
+    async (
+      event,
+      rawSessionId: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (
+        typeof rawSessionId !== "string" ||
+        rawSessionId.length === 0 ||
+        rawSessionId.length > 128
+      ) {
+        return { ok: false, error: "Invalid PTY sessionId." };
+      }
+      await herdrPtyClient?.detach(rawSessionId);
+      return { ok: true };
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-get-workspace-doc",
+    async (event): Promise<HerdrWorkspaceDoc> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return emptyWorkspaceDoc();
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return emptyWorkspaceDoc();
+      }
+      try {
+        return await fetchAggregatedWorkspaceDoc(client);
+      } catch {
+        return emptyWorkspaceDoc();
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-start-session",
+    async (event, rawReq: unknown): Promise<StartInteractiveSessionResult> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid session request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await startInteractiveSession(
+        client,
+        localAgents,
+        rawReq as StartInteractiveSessionRequest,
+      );
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+        void herdrBridge?.listTerminals().catch(() => undefined);
+      }
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-close-pane",
+    async (
+      event,
+      rawReq: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid closePane request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await closePane(client, rawReq as ClosePaneRequest);
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+        void herdrBridge?.listTerminals().catch(() => undefined);
+      }
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-close-tab",
+    async (
+      event,
+      rawReq: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid closeTab request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await closeTab(client, rawReq as CloseTabRequest);
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+        void herdrBridge?.listTerminals().catch(() => undefined);
+      }
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-rename-space",
+    async (
+      event,
+      rawReq: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid renameSpace request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await renameSpace(client, rawReq as RenameSpaceRequest);
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+      }
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-rename-tab",
+    async (
+      event,
+      rawReq: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid renameTab request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await renameTab(client, rawReq as RenameTabRequest);
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+      }
+      return result;
+    },
+  );
+
+  // Layer 1 Activity Bar bridge: reachable only from activityBarView.
+  ipcMain.handle("activity-bar:get-snapshot", (event): ActivityBarSnapshot => {
+    if (!senderMatchesView(event.sender, activityBarView)) {
+      return emptyActivityBarSnapshot();
+    }
+    return buildActivityBarSnapshot();
+  });
+
+  ipcMain.handle(
+    "activity-bar:toggle-drawer",
+    (event, rawAddress: unknown): void => {
+      if (!senderMatchesView(event.sender, activityBarView)) return;
+      toggleDrawer(typeof rawAddress === "string" ? rawAddress : undefined);
+    },
+  );
+
+  ipcMain.handle(
+    "activity-bar:open-monitor",
+    (event, rawAddress: unknown): void => {
+      if (!senderMatchesView(event.sender, activityBarView)) return;
+      openMonitorForTask(typeof rawAddress === "string" ? rawAddress : undefined);
+    },
+  );
+
+  ipcMain.handle("activity-bar:dismiss", (event): void => {
+    if (!senderMatchesView(event.sender, activityBarView)) return;
+    drawerOpen = false;
+    const terminals = herdrBridge?.getTerminals() ?? [];
+    activityBarDismissedKey = computeActivityBarSignature(
+      terminals,
+      recentCompletedMap,
+      Date.now(),
+    );
+    layoutViews();
+    pushAllExecutionViews();
+  });
+
+  // Layer 2 Live Drawer bridge: reachable only from drawerView.
+  ipcMain.handle("drawer:get-snapshot", (event): MonitorSnapshot => {
+    if (!senderMatchesView(event.sender, drawerView)) {
+      return emptyMonitorSnapshot();
+    }
+    return buildMonitorSnapshot();
+  });
+
+  ipcMain.handle(
+    "drawer:read-output",
+    async (event, rawAddress: unknown, rawLines: unknown) => {
+      if (!senderMatchesView(event.sender, drawerView)) {
+        return { ok: false, output: "", error: "The drawer is unavailable." };
+      }
+      return runReadOutput(rawAddress, rawLines);
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:send-input",
+    async (event, rawAddress: unknown, rawText: unknown, rawForce: unknown) => {
+      if (!senderMatchesView(event.sender, drawerView)) {
+        return { ok: false, error: "The drawer is unavailable." };
+      }
+      return runSendInput(rawAddress, rawText, rawForce);
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:send-keys",
+    async (event, rawAddress: unknown, rawKeys: unknown) => {
+      if (!senderMatchesView(event.sender, drawerView)) {
+        return { ok: false, error: "The drawer is unavailable." };
+      }
+      return runSendKeys(rawAddress, rawKeys);
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:interrupt",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, drawerView) || !herdrBridge) {
+        return { ok: false, error: "The drawer is unavailable." };
+      }
+      if (typeof rawAddress !== "string" || !rawAddress) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      try {
+        await herdrBridge.interruptTerminal(rawAddress);
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:kill",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, drawerView) || !herdrBridge) {
+        return { ok: false, error: "The drawer is unavailable." };
+      }
+      if (typeof rawAddress !== "string" || !rawAddress) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      try {
+        await herdrBridge.killTerminal(rawAddress);
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:read-spec",
+    async (event, rawRunId: unknown): Promise<LocalRunSpecResult> => {
+      if (!senderMatchesView(event.sender, drawerView)) {
+        return invalidSpecResult("The drawer is unavailable.");
+      }
+      if (typeof rawRunId !== "string" || !isValidRunId(rawRunId)) {
+        return invalidSpecResult("Invalid runId.");
+      }
+      return readLocalRunSpec(rawRunId);
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:reveal-path",
+    async (event, rawPath: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, drawerView)) {
+        return { ok: false, error: "The drawer is unavailable." };
+      }
+      return revealAllowedExecutionPath(rawPath);
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:open-in-herdr",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, drawerView) || !herdrBridge) {
+        return { ok: false, error: "The drawer is unavailable." };
+      }
+      if (typeof rawAddress !== "string" || !rawAddress) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      return herdrBridge.openInHerdrApp(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:expand-to-monitor",
+    (event, rawAddress: unknown): void => {
+      if (!senderMatchesView(event.sender, drawerView)) return;
+      openMonitorForTask(typeof rawAddress === "string" ? rawAddress : undefined);
+    },
+  );
+
+  ipcMain.handle("drawer:close", (event): void => {
+    if (!senderMatchesView(event.sender, drawerView)) return;
+    drawerOpen = false;
+    layoutViews();
+    pushAllExecutionViews();
+  });
+
+  // Layer 3 Monitor bridge: reachable only from the monitor view.
   ipcMain.handle("monitor:get-snapshot", (event) => {
     if (!senderMatchesView(event.sender, monitorView)) {
-      return {
-        herdrAvailable: false,
-        herdrAppAvailable: false,
-        agents: [],
-        terminals: [],
-      } satisfies MonitorSnapshot;
+      return emptyMonitorSnapshot();
     }
     return buildMonitorSnapshot();
   });
@@ -3159,23 +5687,32 @@ function registerIpcHandlers(): void {
     async (
       event,
       rawAddress: unknown,
+      rawLines: unknown,
     ): Promise<{ ok: boolean; output: string; error?: string }> => {
-      if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
+      if (!senderMatchesView(event.sender, monitorView)) {
         return { ok: false, output: "", error: "The monitor is unavailable." };
       }
-      if (typeof rawAddress !== "string" || !rawAddress) {
-        return { ok: false, output: "", error: "Invalid terminal address." };
+      return runReadOutput(rawAddress, rawLines);
+    },
+  );
+
+  ipcMain.handle(
+    "monitor:send-input",
+    async (event, rawAddress: unknown, rawText: unknown, rawForce: unknown) => {
+      if (!senderMatchesView(event.sender, monitorView)) {
+        return { ok: false, error: "The monitor is unavailable." };
       }
-      try {
-        const output = await herdrBridge.readTerminal(rawAddress);
-        return { ok: true, output };
-      } catch (error) {
-        return {
-          ok: false,
-          output: "",
-          error: error instanceof Error ? error.message : String(error),
-        };
+      return runSendInput(rawAddress, rawText, rawForce);
+    },
+  );
+
+  ipcMain.handle(
+    "monitor:send-keys",
+    async (event, rawAddress: unknown, rawKeys: unknown) => {
+      if (!senderMatchesView(event.sender, monitorView)) {
+        return { ok: false, error: "The monitor is unavailable." };
       }
+      return runSendKeys(rawAddress, rawKeys);
     },
   );
 
@@ -3222,6 +5759,50 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle(
+    "monitor:remove-terminal",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
+        return { ok: false, error: "The monitor is unavailable." };
+      }
+      if (typeof rawAddress !== "string" || !rawAddress) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      try {
+        await herdrBridge.removeTerminal(rawAddress);
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "monitor:read-spec",
+    async (event, rawRunId: unknown): Promise<LocalRunSpecResult> => {
+      if (!senderMatchesView(event.sender, monitorView)) {
+        return invalidSpecResult("The monitor is unavailable.");
+      }
+      if (typeof rawRunId !== "string" || !isValidRunId(rawRunId)) {
+        return invalidSpecResult("Invalid runId.");
+      }
+      return readLocalRunSpec(rawRunId);
+    },
+  );
+
+  ipcMain.handle(
+    "monitor:reveal-path",
+    async (event, rawPath: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, monitorView)) {
+        return { ok: false, error: "The monitor is unavailable." };
+      }
+      return revealAllowedExecutionPath(rawPath);
+    },
+  );
+
+  ipcMain.handle(
     "monitor:open-in-herdr",
     async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
       if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
@@ -3231,6 +5812,19 @@ function registerIpcHandlers(): void {
         return { ok: false, error: "Invalid terminal address." };
       }
       return herdrBridge.openInHerdrApp(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "monitor:dispatch-task",
+    async (
+      event,
+      rawRequest: unknown,
+    ): Promise<{ ok: boolean; address?: string; error?: string }> => {
+      if (!senderMatchesView(event.sender, monitorView)) {
+        return { ok: false, error: "The monitor is unavailable." };
+      }
+      return dispatchManualExecutionTask(rawRequest);
     },
   );
 
@@ -3449,10 +6043,122 @@ function runSeed(options: {
  * is logged; the only dialog it can raise is the one-time legacy migration
  * prompt, which is suppressed until the configured main window exists.
  */
+function persistStarUpgradePromptedVersion(version: string): void {
+  const userDataDir = app.getPath("userData");
+  try {
+    saveSeedState(userDataDir, {
+      ...loadSeedState(userDataDir),
+      starUpgradePromptedVersion: version,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch {
+    // Non-fatal if userData is read-only.
+  }
+}
+
+async function flushPendingStarUpgradePrompt(): Promise<void> {
+  const pending = pendingStarUpgradePrompt;
+  if (!pending || starUpgradePromptOpen || updatePromptOpen || updateInProgress) {
+    return;
+  }
+  await maybePromptEnableStarAfterUpgrade(pending);
+}
+
+/**
+ * One-time post-upgrade offer to turn on the Star personal assistant when the
+ * user upgrades from an older shell version while Star is still disabled.
+ * Defers safely while the window is hidden in the tray so macOS never hangs
+ * an orphaned modal sheet.
+ */
+async function maybePromptEnableStarAfterUpgrade(params: {
+  currentAppVersion: string;
+  previousAppVersion: string | null;
+  appVersionChanged: boolean;
+  upgradedFromLegacyVersion: boolean;
+}): Promise<void> {
+  const config = currentConfig;
+  const userDataDir = app.getPath("userData");
+  if (
+    !shouldPromptEnableStarAfterUpgrade({
+      config,
+      currentAppVersion: params.currentAppVersion,
+      previousAppVersion: params.previousAppVersion,
+      appVersionChanged: params.appVersionChanged,
+      upgradedFromLegacyVersion: params.upgradedFromLegacyVersion,
+      seedState: loadSeedState(userDataDir),
+      env: process.env,
+    })
+  ) {
+    pendingStarUpgradePrompt = null;
+    return;
+  }
+
+  const mainVisible =
+    !!mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.isVisible() &&
+    !mainWindow.isMinimized();
+  if (!mainVisible || starUpgradePromptOpen || updatePromptOpen || updateInProgress) {
+    pendingStarUpgradePrompt = params;
+    return;
+  }
+
+  starUpgradePromptOpen = true;
+  pendingStarUpgradePrompt = null;
+  try {
+    const detected = await detectExistingHelixHelm({
+      ...(config?.star?.instanceDir ? { instanceDir: config.star.instanceDir } : {}),
+    }).catch(() => ({ found: false, version: null }));
+
+    const prompt = formatStarUpgradePrompt({
+      appName: APP_NAME,
+      currentAppVersion: params.currentAppVersion,
+      helixhelmDetected: detected.found,
+      helixhelmVersion: detected.version,
+    });
+
+    const choice = await showMessageBox({
+      type: "question",
+      title: prompt.title,
+      message: prompt.message,
+      detail: prompt.detail,
+      buttons: prompt.buttons,
+      defaultId: prompt.defaultId,
+      cancelId: prompt.cancelId,
+      noLink: true,
+    });
+
+    persistStarUpgradePromptedVersion(params.currentAppVersion);
+    if (choice.response !== 0 || !currentConfig) return;
+
+    const nextConfig = buildEnableStarConfig(currentConfig, {
+      helixhelmDetected: detected.found,
+    });
+    try {
+      const saved = await saveShellConfig(configPath(), nextConfig);
+      await applyConfig(saved);
+    } catch (error) {
+      await showMessageBox({
+        type: "warning",
+        title: `${APP_NAME} — 开启星舵失败`,
+        message: "无法保存星舵配置，请稍后在「设置」中手动开启。",
+        detail: error instanceof Error ? error.message : String(error),
+        buttons: ["好"],
+      });
+    }
+  } finally {
+    starUpgradePromptOpen = false;
+  }
+}
+
 async function runStartupAutoSeed(): Promise<void> {
   if (seedInProgress) return;
   seedInProgress = true;
   try {
+    const priorSeedState = loadSeedState(app.getPath("userData"));
+    const upgradedFromLegacyVersion =
+      !priorSeedState.lastAppVersion &&
+      (hasPriorSeedState(priorSeedState) || hadPriorUserDataAtBoot === true);
     const report = runSeed({ ensurePath: true });
     if (!report.available) return;
     console.log(`[desktop-shell] ${formatSeedSummary(report).message}`);
@@ -3460,6 +6166,12 @@ async function runStartupAutoSeed(): Promise<void> {
       void autoCheckAndUpdateStarRuntime("app-upgrade");
     }
     await promptLegacyMigration(report);
+    await maybePromptEnableStarAfterUpgrade({
+      currentAppVersion: report.appVersion || app.getVersion(),
+      previousAppVersion: report.previousAppVersion,
+      appVersionChanged: report.appVersionChanged,
+      upgradedFromLegacyVersion,
+    });
   } catch (error) {
     console.warn("[desktop-shell] Automatic CLI/skill seeding failed:", error);
   } finally {
@@ -3693,6 +6405,13 @@ async function start(): Promise<void> {
     () => currentConfig?.serverUrl ?? null,
   );
   installDownloadHandler(session.defaultSession, () => app.getPath("downloads"));
+  if (hadPriorUserDataAtBoot === null) {
+    const userDataDir = app.getPath("userData");
+    hadPriorUserDataAtBoot =
+      fs.existsSync(path.join(userDataDir, "agent-seed-state.json")) ||
+      fs.existsSync(path.join(userDataDir, "window-state.json")) ||
+      fs.existsSync(path.join(userDataDir, "shell-config.json"));
+  }
   if (!windowStateFile) {
     windowStateFile = windowStateFilePath(app.getPath("userData"));
   }
@@ -3701,6 +6420,7 @@ async function start(): Promise<void> {
   if (!powerMonitorRegistered) {
     powerMonitorRegistered = true;
     powerMonitor.on("resume", onSystemResume);
+    powerMonitor.on("unlock-screen", onScreenUnlock);
   }
 
   const loaded = await loadShellConfig({
@@ -3715,11 +6435,17 @@ async function start(): Promise<void> {
   const coldStartUrl = extractProtocolUrlFromArgv(process.argv);
   if (coldStartUrl) handleIncomingProtocolUrl(coldStartUrl);
 
+  // Start the loopback AI proxy eagerly so it is ready before Star launches.
+  await ensureLocalAiProxyStarted();
+
   scheduleStartupAutoSeed();
 
   if (loaded.config) {
     currentConfig = loaded.config;
-    createMainWindow(loaded.config);
+    await startOrReconcileNetd(loaded.config);
+    startManagedCapabilities();
+    const initialAuthUnlocked = await probeInitialBayClawAuth(loaded.config);
+    createMainWindow(loaded.config, initialAuthUnlocked);
     refreshTray();
     scheduleStarRuntimeUpdateTimer();
     void ensureCollabSpaceHost();
@@ -3770,10 +6496,14 @@ if (!gotSingleInstanceLock) {
     flushWindowState();
     stopUpdateScheduler();
     stopUnifiedAuth();
+    stopManagedCapabilities();
+    void stopNetd();
+    void stopLocalAiProxy();
     void stopStarAndHerdr();
     if (powerMonitorRegistered) {
       powerMonitorRegistered = false;
       powerMonitor.removeListener("resume", onSystemResume);
+      powerMonitor.removeListener("unlock-screen", onScreenUnlock);
     }
     clearStartupSeedTimer();
     clearStarRuntimeUpdateTimer();

@@ -10,6 +10,70 @@ export type StarMode = "local" | "attached" | "remote";
 /** Which view the shell shows after launch when Star is enabled. */
 export type StarLandingPreference = "star" | "bayclaw" | "last";
 
+/** Whether a Star AI capability routes through the team gateway or uses BYOK. */
+export type StarCapabilityMode = "managed" | "byok";
+
+export interface StarCapabilitiesConfig {
+  llm: StarCapabilityMode;
+  embedding: StarCapabilityMode;
+  webSearch: StarCapabilityMode;
+}
+
+export interface ManagedAiModelDescriptor {
+  id: string;
+  name: string;
+  api?: string;
+  contextWindow?: number;
+  reasoning?: boolean;
+  input?: string[];
+}
+
+export interface ManagedAiQuotaSummary {
+  dailyTokenLimit: number;
+  usedTokensToday: number;
+  dailySearchLimit: number;
+  usedSearchesToday: number;
+}
+
+export interface ManagedCapabilitiesServerConfig {
+  schemaVersion: 1;
+  enabled: boolean;
+  userEnabled: boolean;
+  policyRevision: string;
+  endpoints: {
+    llmBasePath: string;
+    embeddingBasePath: string;
+    searchPath: string;
+    usagePath: string;
+  };
+  llm: {
+    enabled: boolean;
+    defaultModel: string;
+    models: ManagedAiModelDescriptor[];
+  };
+  embedding: {
+    enabled: boolean;
+    model: string;
+    dimensions: number;
+  };
+  webSearch: {
+    enabled: boolean;
+    provider: string;
+  };
+  quota: ManagedAiQuotaSummary;
+}
+
+export interface ManagedCapabilitiesSnapshot {
+  status: "ready" | "disabled" | "signed_out" | "offline" | "error";
+  /** Loopback base URL (`http://127.0.0.1:<port>`) only; never carries any token. */
+  localProxyUrl: string | null;
+  modes: StarCapabilitiesConfig;
+  server: ManagedCapabilitiesServerConfig | null;
+  lastSyncedAt: string | null;
+  embeddingReindexNotice: string | null;
+  error?: string;
+}
+
 export interface StarConfig {
   enabled: boolean;
   mode: StarMode;
@@ -25,11 +89,46 @@ export interface StarConfig {
    * a newer release is published. Defaults to `true` when omitted.
    */
   autoUpdate?: boolean;
+  /** Per-capability managed vs. BYOK routing preferences. */
+  capabilities?: StarCapabilitiesConfig;
 }
 
 export interface HerdrConfig {
   enabled: boolean;
   autoDiscoverAgents: boolean;
+}
+
+export interface TunnelConfig {
+  /** Enable app-scoped LAN-direct + tsnet seamless tunnel via bayclaw-netd. */
+  enabled: boolean;
+  /** Canonical hostname routed through bayclaw-netd (e.g. "bayclaw.example.com"). */
+  canonicalHost?: string;
+  /** Office LAN direct host:port (e.g. "10.0.0.10:13000"). */
+  lanAddr?: string;
+  /** Optional public bootstrap login URL for first-time off-site sign-in. */
+  bootstrapAuthUrl?: string;
+}
+
+export type NetworkTransportState =
+  | "disabled"
+  | "starting"
+  | "lan"
+  | "tsnet_p2p"
+  | "tsnet_derp"
+  | "offline"
+  | "error";
+
+export interface NetworkTransportSnapshot {
+  state: NetworkTransportState;
+  enrolled: boolean;
+  tunnelReady: boolean;
+  relay: string | null;
+  lanBlockedByOSPermission: boolean;
+  canonicalHost: string | null;
+  proxyPort: number | null;
+  rttMs: number | null;
+  lastCheckedAt: string | null;
+  error?: string;
 }
 
 /** The persisted runtime configuration of the desktop shell. */
@@ -52,6 +151,8 @@ export interface ShellConfig {
   star?: StarConfig;
   /** Herdr local-agent orchestration configuration. */
   herdr?: HerdrConfig;
+  /** App-scoped LAN-direct + tsnet seamless tunnel configuration. */
+  tunnel?: TunnelConfig;
 }
 
 /** Lifecycle of the Star runtime as observed by the shell supervisor. */
@@ -208,6 +309,18 @@ export interface HerdrTerminalSummary {
   managedByBayclaw: boolean;
   agentId?: string;
   parent?: string;
+  title?: string;
+  runId?: string;
+  source?: string;
+  turn?: number;
+  exitCode?: number | null;
+  reason?: string;
+  where?: string;
+  createdAt?: string;
+  finishedAt?: string;
+  labels?: Record<string, string>;
+  machine?: string;
+  keep?: boolean;
   alive: boolean;
   updatedAt: string;
 }
@@ -238,6 +351,8 @@ export interface MonitorAgentPill {
   id: string;
   label: string;
   available: boolean;
+  binaryPath?: string | null;
+  capabilities?: string[];
   hint?: string;
 }
 
@@ -251,6 +366,20 @@ export interface MonitorTerminalView {
   agentId?: string;
   alive?: boolean;
   managedByBayclaw?: boolean;
+  title?: string;
+  runId?: string;
+  source?: string;
+  parent?: string;
+  turn?: number;
+  exitCode?: number | null;
+  reason?: string;
+  where?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  finishedAt?: string;
+  labels?: Record<string, string>;
+  machine?: string;
+  keep?: boolean;
 }
 
 /**
@@ -261,8 +390,184 @@ export interface MonitorTerminalView {
 export interface MonitorSnapshot {
   herdrAvailable: boolean;
   herdrAppAvailable: boolean;
+  hcBinary?: string | null;
+  hcVersion?: string | null;
+  managedActiveCount?: number;
+  managedBlockedCount?: number;
+  recentCompletedCount?: number;
+  drawerOpen?: boolean;
+  drawerAddress?: string | null;
   agents: MonitorAgentPill[];
   terminals: MonitorTerminalView[];
+}
+
+/** Payload sent to the Layer 1 global bottom activity bar. */
+export interface ActivityBarSnapshot {
+  visible: boolean;
+  drawerOpen: boolean;
+  drawerAddress: string | null;
+  activeCount: number;
+  blockedCount: number;
+  recentCompletedCount: number;
+  primaryTask: MonitorTerminalView | null;
+  tasks: MonitorTerminalView[];
+  latestLine: string;
+}
+
+export interface LocalRunArtifactEntry {
+  name: string;
+  path: string;
+  size: number;
+  isDirectory: boolean;
+  updatedAt: string;
+}
+
+export interface LocalRunSpecResult {
+  ok: boolean;
+  runId: string;
+  runDir: string;
+  specExists: boolean;
+  specPath: string;
+  specContent: string;
+  truncated?: boolean;
+  artifacts: LocalRunArtifactEntry[];
+  error?: string;
+}
+
+/** Narrow read-only task metadata pushed to Star chat view; never carries paths or commands. */
+export interface StarLocalAgentCardSummary {
+  address: string;
+  name: string;
+  title?: string;
+  runId?: string;
+  agentId?: string;
+  source?: string;
+  status: HerdrAgentStatus;
+  alive: boolean;
+  managedByBayclaw: boolean;
+  exitCode?: number | null;
+  turn?: number;
+  createdAt?: string;
+  updatedAt: string;
+  finishedAt?: string;
+}
+
+export interface ManualDispatchRequest {
+  agentId: string;
+  name?: string;
+  title?: string;
+  cwd?: string;
+  prompt?: string;
+}
+
+export interface HerdrPaneNode {
+  id: string;
+  type: "block" | "row" | "column";
+  content?: { terminal?: string; mod?: string; props?: Record<string, unknown> };
+  children?: HerdrPaneNode[];
+  weights?: number[];
+}
+
+export interface HerdrTabLayout {
+  id: string;
+  name: string;
+  root: HerdrPaneNode;
+}
+
+export interface HerdrSpaceLayout {
+  id: string;
+  name: string;
+  folder: string;
+  machine?: string | null;
+  tabs: HerdrTabLayout[];
+}
+
+export interface HerdrMachineInfo {
+  name: string;
+  host?: string;
+  state: string;
+  temporary?: boolean;
+  version?: string;
+}
+
+export interface HerdrWorkspaceDoc {
+  version: number;
+  spaces: HerdrSpaceLayout[];
+  machines: HerdrMachineInfo[];
+  machineVersions?: Record<string, number>;
+}
+
+export interface PtyAttachRequest {
+  terminal: string;
+  cols: number;
+  rows: number;
+  history?: number;
+  observe?: boolean;
+}
+
+export interface PtyAttachResult {
+  ok: boolean;
+  sessionId?: string;
+  cols?: number;
+  rows?: number;
+  error?: string;
+}
+
+export interface PtyDataEvent {
+  sessionId: string;
+  data: Uint8Array;
+}
+
+export interface PtyClosedEvent {
+  sessionId: string;
+  reason?: string;
+}
+
+export interface StartInteractiveSessionRequest {
+  program: string;
+  cwd?: string;
+  name?: string;
+  spaceId?: string;
+  tabId?: string;
+  splitDirection?: "right" | "down";
+  splitTargetPaneId?: string;
+  machine?: string;
+  prompt?: string;
+}
+
+export interface StartInteractiveSessionResult {
+  ok: boolean;
+  address?: string;
+  spaceId?: string;
+  tabId?: string;
+  paneId?: string;
+  error?: string;
+}
+
+export interface ClosePaneRequest {
+  spaceId: string;
+  tabId: string;
+  paneId: string;
+  machine?: string;
+}
+
+export interface CloseTabRequest {
+  spaceId: string;
+  tabId: string;
+  machine?: string;
+}
+
+export interface RenameSpaceRequest {
+  spaceId: string;
+  name: string;
+  machine?: string;
+}
+
+export interface RenameTabRequest {
+  spaceId: string;
+  tabId: string;
+  name: string;
+  machine?: string;
 }
 
 export type NotificationSource = "bayclaw" | "star" | "herdr";
@@ -279,6 +584,9 @@ export interface ShellViewBadgeSummary {
   unifiedAuthStatus?: UnifiedAuthStatus;
   unifiedUserName?: string | null;
   unifiedUserEmail?: string | null;
+  /** Drives the minimal 8px rail network dot when tunnel mode is enabled. */
+  tunnelEnabled?: boolean;
+  networkTransport?: NetworkTransportSnapshot;
 }
 
 /**
