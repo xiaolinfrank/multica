@@ -11,22 +11,40 @@ export interface ViewRect {
 }
 
 /**
- * The rail appears only when the user opted into Star or Herdr. A team-only
- * v0.3.5 config has neither key, so it keeps the exact full-bleed layout.
+ * True when the shell hosts additional views (Star / Herdr monitor) that must
+ * stay behind the single BayClaw login screen until the user signs in.
  */
-export function shouldShowRail(config: ShellConfig, herdrAvailable: boolean): boolean {
+export function shouldGateDesktopOnBayClawLogin(config: ShellConfig): boolean {
+  return config.star?.enabled === true || config.herdr?.enabled === true;
+}
+
+/**
+ * The rail appears only when the user opted into Star or Herdr AND has an
+ * active BayClaw session (so unauthenticated users see a single login door).
+ * A team-only v0.3.5 config has neither key, so it keeps the exact full-bleed
+ * layout.
+ */
+export function shouldShowRail(
+  config: ShellConfig,
+  herdrAvailable: boolean,
+  authUnlocked = true,
+): boolean {
   void herdrAvailable;
+  if (!authUnlocked) return false;
   return config.star?.enabled === true || config.herdr?.enabled === true;
 }
 
 /**
  * Star-enabled users land on Star unless they explicitly chose BayClaw or the
- * last visited view. Users without Star can never land anywhere but BayClaw.
+ * last visited view. Unauthenticated sessions and users without Star always
+ * land on BayClaw so only a single login screen is ever shown.
  */
 export function resolveInitialView(
   config: ShellConfig,
   lastView?: DesktopViewId | null,
+  authUnlocked = true,
 ): DesktopViewId {
+  if (!authUnlocked) return "bayclaw";
   if (config.star?.enabled !== true) return "bayclaw";
   const landing = config.star.defaultLanding;
   if (landing === "bayclaw") return "bayclaw";

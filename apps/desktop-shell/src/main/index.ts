@@ -103,7 +103,12 @@ import {
 } from "./agent-registry";
 import { writeRailPageFile } from "./rail-page";
 import { writeMonitorPageFile } from "./monitor-page";
-import { computeViewBounds, resolveInitialView, shouldShowRail } from "./view-manager";
+import {
+  computeViewBounds,
+  resolveInitialView,
+  shouldGateDesktopOnBayClawLogin,
+  shouldShowRail,
+} from "./view-manager";
 import {
   loadShellConfig,
   saveShellConfig,
@@ -179,6 +184,8 @@ let starStatusView: WebContentsView | null = null;
 let monitorView: WebContentsView | null = null;
 let activeView: DesktopViewId = "bayclaw";
 let railVisible = false;
+let bayclawAuthUnlocked = false;
+let starServicesStarted = false;
 let bayclawForeground: ViewForegroundHandle | null = null;
 let starSupervisor: StarSupervisor | null = null;
 let herdrBridge: HerdrBridge | null = null;
@@ -624,6 +631,11 @@ function createUnifiedAuthManager(): UnifiedAuthManager | null {
       ? { applyOwnerIdentity: (identity: StarOwnerIdentity) => applyStarOwnerIdentity(identity) }
       : {}),
     onChanged: (snapshot) => {
+      if (snapshot.status === "signed_in") {
+        updateBayClawAuthGate(true);
+      } else if (snapshot.status === "signed_out") {
+        updateBayClawAuthGate(false);
+      }
       broadcastBadgeSummary();
       refreshTray();
       void broadcastStarStatus();
@@ -1336,11 +1348,88 @@ function ensureStarStatusView(): void {
     .catch(() => undefined);
 }
 
+function ensureRailView(win: BrowserWindow): void {
+  if (railView && !railView.webContents.isDestroyed()) return;
+  railView = new WebContentsView({
+    webPreferences: secureWebPreferences("rail.js"),
+  });
+  win.contentView.addChildView(railView);
+  railView.setVisible(false);
+  void writeRailPageFile(app.getPath("userData"))
+    .then((pagePath) => railView?.webContents.loadFile(pagePath))
+    .then(() => broadcastBadgeSummary())
+    .catch(() => undefined);
+}
+
+/**
+ * Enforces a single login door: while BayClaw is signed out, Star and the
+ * navigation rail remain hidden regardless of Star mode (local/attached/remote)
+ * so users never see two competing login screens. Signing into BayClaw unlocks
+ * the rail, starts Star/Herdr if needed, and enters the configured landing view.
+ */
+function updateBayClawAuthGate(unlocked: boolean): void {
+  const config = currentConfig;
+  const win = mainWindow;
+  if (!config || !win || win.isDestroyed()) return;
+  if (!shouldGateDesktopOnBayClawLogin(config)) {
+    bayclawAuthUnlocked = unlocked;
+    return;
+  }
+  if (bayclawAuthUnlocked === unlocked) return;
+  bayclawAuthUnlocked = unlocked;
+
+  if (unlocked) {
+    railVisible = shouldShowRail(config, true, true);
+    if (railVisible) {
+      ensureRailView(win);
+      ensureMonitorView();
+    }
+    if (config.star?.enabled === true) {
+      createStarView(win, config);
+    }
+    if (!starServicesStarted) {
+      starServicesStarted = true;
+      void startLocalAgents(config);
+    }
+    const landing = resolveInitialView(config, null, true);
+    setActiveView(landing);
+    return;
+  }
+
+  railVisible = false;
+  activeView = "bayclaw";
+  layoutViews();
+  bayclawForeground?.notify();
+  broadcastBadgeSummary();
+  refreshTray();
+}
+
+function hasBayClawAuthCookie(
+  cookies: ReadonlyArray<{ name: string; value: string }>,
+): boolean {
+  return cookies.some(
+    (cookie) => cookie.name === "multica_auth" && cookie.value.trim().length > 0,
+  );
+}
+
+async function probeInitialBayClawAuth(config: ShellConfig): Promise<boolean> {
+  if (!shouldGateDesktopOnBayClawLogin(config)) return true;
+  try {
+    const cookies = await readBayClawSessionCookies();
+    return hasBayClawAuthCookie(cookies);
+  } catch {
+    return false;
+  }
+}
+
 function setActiveView(viewId: DesktopViewId): void {
   const config = currentConfig;
   if (!config || !mainWindow || mainWindow.isDestroyed()) return;
 
   let target = viewId;
+  if (shouldGateDesktopOnBayClawLogin(config) && !bayclawAuthUnlocked) {
+    target = "bayclaw";
+  }
   if (target === "star" && config.star?.enabled !== true) target = "bayclaw";
   if (target === "star") {
     ensureStarStatusView();
@@ -1912,7 +2001,10 @@ async function stopStarAndHerdr(): Promise<void> {
   ]);
 }
 
-function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = windowStateFile ? loadWindowState(windowStateFile) : {};
+function createMainWindow(
+  config: ShellConfig,
+  initialAuthUnlocked = true,
+): BrowserWindow {  const saved = windowStateFile ? loadWindowState(windowStateFile) : {};
   const displays = screen.getAllDisplays().map((display) => display.workArea);
   const primaryWorkArea = screen.getPrimaryDisplay().workArea;
   const resolved = resolveWindowOptions(saved, displays, primaryWorkArea);
@@ -1933,10 +2025,12 @@ function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = w
   });
 
   mainWindow = win;
-  railVisible = shouldShowRail(config, true);
+  bayclawAuthUnlocked = initialAuthUnlocked;
+  starServicesStarted = false;
+  railVisible = shouldShowRail(config, true, bayclawAuthUnlocked);
   activeView = startupViewResolved
-    ? resolveInitialView(config, lastDesktopView)
-    : resolveInitialView(config, null);
+    ? resolveInitialView(config, lastDesktopView, bayclawAuthUnlocked)
+    : resolveInitialView(config, null, bayclawAuthUnlocked);
   startupViewResolved = true;
   herdrBlockedAddresses = new Set();
 
@@ -2015,9 +2109,13 @@ function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = w
       // non-overwrite removals (explicit logout, expiry, eviction) as sign-out.
       if (cause === "overwrite") return;
       if (name === "multica_auth") {
+        updateBayClawAuthGate(false);
         void unifiedAuth?.handleSessionCleared().catch(() => undefined);
         return;
       }
+    }
+    if (!removed && name === "multica_auth") {
+      updateBayClawAuthGate(true);
     }
     unifiedAuth?.scheduleSync();
   };
@@ -2028,30 +2126,45 @@ function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = w
       onUnifiedAuthCookieChanged,
     );
   });
-  bayclawView.webContents.on("did-finish-load", () => {
+  const reconcileBayClawUrlAuth = (): void => {
     const url = bayclawContents()?.getURL() ?? "";
-    if (!isLoginUrl(url, config.serverUrl)) unifiedAuth?.scheduleSync();
-  });
+    if (!url) return;
+    if (isLoginUrl(url, config.serverUrl)) {
+      void readBayClawSessionCookies()
+        .then((cookies) => {
+          if (!hasBayClawAuthCookie(cookies)) updateBayClawAuthGate(false);
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (isTrustedWebOrigin(url, config.serverUrl)) {
+      void readBayClawSessionCookies()
+        .then((cookies) => {
+          if (hasBayClawAuthCookie(cookies)) updateBayClawAuthGate(true);
+        })
+        .catch(() => undefined);
+      unifiedAuth?.scheduleSync();
+    }
+  };
+  bayclawView.webContents.on("did-finish-load", reconcileBayClawUrlAuth);
+  bayclawView.webContents.on("did-navigate", reconcileBayClawUrlAuth);
+  bayclawView.webContents.on("did-navigate-in-page", reconcileBayClawUrlAuth);
 
-  if (railVisible) {
-    railView = new WebContentsView({
-      webPreferences: secureWebPreferences("rail.js"),
-    });
-    win.contentView.addChildView(railView);
-    void writeRailPageFile(app.getPath("userData"))
-      .then((pagePath) => railView?.webContents.loadFile(pagePath))
-      .then(() => broadcastBadgeSummary())
-      .catch(() => undefined);
+  if (railVisible) ensureRailView(win);
+
+  if (bayclawAuthUnlocked && config.star?.enabled === true) {
+    createStarView(win, config);
   }
-
-  if (config.star?.enabled === true) createStarView(win, config);
   if (railVisible) ensureMonitorView();
 
   layoutViews();
   loadServerIntoWindow(win, bayclawView.webContents, config);
   setActiveView(activeView);
   if (bayclawView) scheduleStartupUpdateCheck(bayclawView.webContents);
-  void startLocalAgents(config);
+  if (bayclawAuthUnlocked) {
+    starServicesStarted = true;
+    void startLocalAgents(config);
+  }
   startUnifiedAuth();
   return win;
 }
@@ -2630,7 +2743,8 @@ async function applyConfig(config: ShellConfig): Promise<void> {
   };
   destroyMainWindowPreservingState();
 
-  createMainWindow(config);
+  const initialAuthUnlocked = await probeInitialBayClawAuth(config);
+  createMainWindow(config, initialAuthUnlocked);
   refreshTray();
   void ensureCollabSpaceHost();
   flushPendingProtocolPaths();
@@ -3861,7 +3975,8 @@ async function start(): Promise<void> {
 
   if (loaded.config) {
     currentConfig = loaded.config;
-    createMainWindow(loaded.config);
+    const initialAuthUnlocked = await probeInitialBayClawAuth(loaded.config);
+    createMainWindow(loaded.config, initialAuthUnlocked);
     refreshTray();
     scheduleStarRuntimeUpdateTimer();
     void ensureCollabSpaceHost();

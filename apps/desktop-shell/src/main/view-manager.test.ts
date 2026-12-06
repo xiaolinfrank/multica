@@ -5,6 +5,7 @@ import {
   RAIL_WIDTH,
   computeViewBounds,
   resolveInitialView,
+  shouldGateDesktopOnBayClawLogin,
   shouldShowRail,
 } from "./view-manager";
 
@@ -50,6 +51,47 @@ describe("shouldShowRail", () => {
       ),
     ).toBe(false);
   });
+
+  it("hides the rail regardless of Star/Herdr settings while BayClaw auth is locked", () => {
+    expect(
+      shouldShowRail(
+        config({
+          star: { enabled: true, mode: "local", defaultLanding: "star" },
+          herdr: { enabled: true, autoDiscoverAgents: true },
+        }),
+        true,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      shouldShowRail(
+        config({ star: { enabled: true, mode: "attached", defaultLanding: "star" } }),
+        true,
+        false,
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("shouldGateDesktopOnBayClawLogin", () => {
+  it("gates only when Star or Herdr views are enabled", () => {
+    expect(shouldGateDesktopOnBayClawLogin(config())).toBe(false);
+    expect(
+      shouldGateDesktopOnBayClawLogin(
+        config({ star: { enabled: true, mode: "local", defaultLanding: "star" } }),
+      ),
+    ).toBe(true);
+    expect(
+      shouldGateDesktopOnBayClawLogin(
+        config({ star: { enabled: true, mode: "attached", defaultLanding: "star" } }),
+      ),
+    ).toBe(true);
+    expect(
+      shouldGateDesktopOnBayClawLogin(
+        config({ herdr: { enabled: true, autoDiscoverAgents: true } }),
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("resolveInitialView", () => {
@@ -77,6 +119,18 @@ describe("resolveInitialView", () => {
     expect(
       resolveInitialView(config({ star: { ...base, defaultLanding: "last" } }), null),
     ).toBe("star");
+  });
+
+  it("forces BayClaw login screen across all Star modes while auth is locked", () => {
+    for (const mode of ["local", "attached", "remote"] as const) {
+      expect(
+        resolveInitialView(
+          config({ star: { enabled: true, mode, defaultLanding: "star" } }),
+          "star",
+          false,
+        ),
+      ).toBe("bayclaw");
+    }
   });
 });
 
