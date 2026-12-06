@@ -112,6 +112,8 @@ export interface AgentSeedState {
   lastLegacyPromptKey?: string;
   /** App version observed at the end of the previous seed run. */
   lastAppVersion?: string;
+  /** App version when the post-upgrade Star opt-in prompt was answered. */
+  starUpgradePromptedVersion?: string;
   updatedAt?: string;
 }
 
@@ -1934,6 +1936,10 @@ export function loadSeedState(userDataDir: string): AgentSeedState {
         : {}),
       ...(typeof state.lastAppVersion === "string" && state.lastAppVersion
         ? { lastAppVersion: state.lastAppVersion }
+        : {}),
+      ...(typeof state.starUpgradePromptedVersion === "string" &&
+      state.starUpgradePromptedVersion
+        ? { starUpgradePromptedVersion: state.starUpgradePromptedVersion }
         : {}),
     };
   } catch {

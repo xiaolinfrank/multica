@@ -89,6 +89,12 @@ import {
   startStarCliConsentLogin,
 } from "./star-cli-link";
 import { UnifiedAuthManager } from "./unified-auth";
+import {
+  buildEnableStarConfig,
+  formatStarUpgradePrompt,
+  hasPriorSeedState,
+  shouldPromptEnableStarAfterUpgrade,
+} from "./star-upgrade-prompt";
 import { writeStarStatusPageFile } from "./star-status-page";
 import {
   discoverLocalAgents,
@@ -206,6 +212,14 @@ let ipcRegistered = false;
 let checkInProgress = false;
 let updateInProgress = false;
 let updatePromptOpen = false;
+let starUpgradePromptOpen = false;
+let hadPriorUserDataAtBoot: boolean | null = null;
+let pendingStarUpgradePrompt: {
+  currentAppVersion: string;
+  previousAppVersion: string | null;
+  appVersionChanged: boolean;
+  upgradedFromLegacyVersion: boolean;
+} | null = null;
 let seedInProgress = false;
 let startupSeedScheduled = false;
 let startupSeedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1941,9 +1955,11 @@ function createMainWindow(config: ShellConfig): BrowserWindow {  const saved = w
   win.on("show", () => {
     layoutViews();
     void flushPendingUpdatePrompt();
+    void flushPendingStarUpgradePrompt();
   });
   win.on("restore", () => {
     void flushPendingUpdatePrompt();
+    void flushPendingStarUpgradePrompt();
     layoutViews();
   });
   win.on("resize", () => layoutViews());
@@ -2588,6 +2604,7 @@ async function applyConfig(config: ShellConfig): Promise<void> {
   unreadBadgeCounts.clear();
   availableUpdateVersion = null;
   pendingUpdatePrompt = null;
+  if (config.star?.enabled) pendingStarUpgradePrompt = null;
   dismissedUpdateVersion = "";
   notifiedUpdateVersion = "";
   applyUnreadBadge();
@@ -3449,10 +3466,122 @@ function runSeed(options: {
  * is logged; the only dialog it can raise is the one-time legacy migration
  * prompt, which is suppressed until the configured main window exists.
  */
+function persistStarUpgradePromptedVersion(version: string): void {
+  const userDataDir = app.getPath("userData");
+  try {
+    saveSeedState(userDataDir, {
+      ...loadSeedState(userDataDir),
+      starUpgradePromptedVersion: version,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch {
+    // Non-fatal if userData is read-only.
+  }
+}
+
+async function flushPendingStarUpgradePrompt(): Promise<void> {
+  const pending = pendingStarUpgradePrompt;
+  if (!pending || starUpgradePromptOpen || updatePromptOpen || updateInProgress) {
+    return;
+  }
+  await maybePromptEnableStarAfterUpgrade(pending);
+}
+
+/**
+ * One-time post-upgrade offer to turn on the Star personal assistant when the
+ * user upgrades from an older shell version while Star is still disabled.
+ * Defers safely while the window is hidden in the tray so macOS never hangs
+ * an orphaned modal sheet.
+ */
+async function maybePromptEnableStarAfterUpgrade(params: {
+  currentAppVersion: string;
+  previousAppVersion: string | null;
+  appVersionChanged: boolean;
+  upgradedFromLegacyVersion: boolean;
+}): Promise<void> {
+  const config = currentConfig;
+  const userDataDir = app.getPath("userData");
+  if (
+    !shouldPromptEnableStarAfterUpgrade({
+      config,
+      currentAppVersion: params.currentAppVersion,
+      previousAppVersion: params.previousAppVersion,
+      appVersionChanged: params.appVersionChanged,
+      upgradedFromLegacyVersion: params.upgradedFromLegacyVersion,
+      seedState: loadSeedState(userDataDir),
+      env: process.env,
+    })
+  ) {
+    pendingStarUpgradePrompt = null;
+    return;
+  }
+
+  const mainVisible =
+    !!mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.isVisible() &&
+    !mainWindow.isMinimized();
+  if (!mainVisible || starUpgradePromptOpen || updatePromptOpen || updateInProgress) {
+    pendingStarUpgradePrompt = params;
+    return;
+  }
+
+  starUpgradePromptOpen = true;
+  pendingStarUpgradePrompt = null;
+  try {
+    const detected = await detectExistingHelixHelm({
+      ...(config?.star?.instanceDir ? { instanceDir: config.star.instanceDir } : {}),
+    }).catch(() => ({ found: false, version: null }));
+
+    const prompt = formatStarUpgradePrompt({
+      appName: APP_NAME,
+      currentAppVersion: params.currentAppVersion,
+      helixhelmDetected: detected.found,
+      helixhelmVersion: detected.version,
+    });
+
+    const choice = await showMessageBox({
+      type: "question",
+      title: prompt.title,
+      message: prompt.message,
+      detail: prompt.detail,
+      buttons: prompt.buttons,
+      defaultId: prompt.defaultId,
+      cancelId: prompt.cancelId,
+      noLink: true,
+    });
+
+    persistStarUpgradePromptedVersion(params.currentAppVersion);
+    if (choice.response !== 0 || !currentConfig) return;
+
+    const nextConfig = buildEnableStarConfig(currentConfig, {
+      helixhelmDetected: detected.found,
+    });
+    try {
+      const saved = await saveShellConfig(configPath(), nextConfig);
+      await applyConfig(saved);
+    } catch (error) {
+      await showMessageBox({
+        type: "warning",
+        title: `${APP_NAME} — 开启星舵失败`,
+        message: "无法保存星舵配置，请稍后在「设置」中手动开启。",
+        detail: error instanceof Error ? error.message : String(error),
+        buttons: ["好"],
+      });
+    }
+  } finally {
+    starUpgradePromptOpen = false;
+  }
+}
+
 async function runStartupAutoSeed(): Promise<void> {
   if (seedInProgress) return;
   seedInProgress = true;
   try {
+    const priorSeedState = loadSeedState(app.getPath("userData"));
+    const upgradedFromLegacyVersion =
+      !priorSeedState.lastAppVersion &&
+      (hasPriorSeedState(priorSeedState) || hadPriorUserDataAtBoot === true);
     const report = runSeed({ ensurePath: true });
     if (!report.available) return;
     console.log(`[desktop-shell] ${formatSeedSummary(report).message}`);
@@ -3460,6 +3589,12 @@ async function runStartupAutoSeed(): Promise<void> {
       void autoCheckAndUpdateStarRuntime("app-upgrade");
     }
     await promptLegacyMigration(report);
+    await maybePromptEnableStarAfterUpgrade({
+      currentAppVersion: report.appVersion || app.getVersion(),
+      previousAppVersion: report.previousAppVersion,
+      appVersionChanged: report.appVersionChanged,
+      upgradedFromLegacyVersion,
+    });
   } catch (error) {
     console.warn("[desktop-shell] Automatic CLI/skill seeding failed:", error);
   } finally {
@@ -3693,6 +3828,13 @@ async function start(): Promise<void> {
     () => currentConfig?.serverUrl ?? null,
   );
   installDownloadHandler(session.defaultSession, () => app.getPath("downloads"));
+  if (hadPriorUserDataAtBoot === null) {
+    const userDataDir = app.getPath("userData");
+    hadPriorUserDataAtBoot =
+      fs.existsSync(path.join(userDataDir, "agent-seed-state.json")) ||
+      fs.existsSync(path.join(userDataDir, "window-state.json")) ||
+      fs.existsSync(path.join(userDataDir, "shell-config.json"));
+  }
   if (!windowStateFile) {
     windowStateFile = windowStateFilePath(app.getPath("userData"));
   }
