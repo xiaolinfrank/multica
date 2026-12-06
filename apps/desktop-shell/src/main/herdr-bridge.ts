@@ -255,8 +255,10 @@ export function mapHerdrTerminal(
   const objectStatus = statusRecord?.state;
   const foregroundRecord = asRecord(record?.foreground);
   const lifecycle = typeof record?.state === "string" ? record.state : undefined;
+  const managedLabel = labelValue(labels, "bayclaw.managed");
   const managedByBayclaw =
-    labelValue(labels, "bayclaw.managed") === "true" ||
+    managedLabel === "true" ||
+    managedLabel === "1" ||
     record?.managedByBayclaw === true;
 
   let status = normalizeHerdrAgentStatus(
@@ -318,6 +320,11 @@ export function mapHerdrTerminal(
     epochIso(record?.finished_ms) ??
     (firstString(record?.finishedAt, record?.finished_at) || undefined);
   const safeLabels = copySafeLabels(labels);
+  const machine =
+    firstString(record?.machine) ||
+    (address.includes("/") ? address.split("/")[0] : "") ||
+    undefined;
+  const keep = record?.keep !== undefined ? Boolean(record.keep) : undefined;
 
   let alive: boolean;
   if (record?.alive === false || record?.exited === true) alive = false;
@@ -350,6 +357,8 @@ export function mapHerdrTerminal(
     ...(createdAt ? { createdAt } : {}),
     ...(finishedAt ? { finishedAt } : {}),
     ...(safeLabels ? { labels: safeLabels } : {}),
+    ...(machine ? { machine } : {}),
+    ...(keep !== undefined ? { keep } : {}),
     alive,
     updatedAt,
   };
@@ -695,6 +704,7 @@ export interface HerdrBridgeOptions extends HerdrBinaryOptions {
   missedRefreshDelayMs?: number;
   onTerminalsChanged?: (terminals: HerdrTerminalSummary[]) => void;
   onTerminalEvent?: (notification: HerdrRpcNotification) => void;
+  onWorkspaceDocChange?: () => void;
 }
 
 /** Bounded exponential backoff for reconnect attempts. */
@@ -1001,6 +1011,14 @@ export class HerdrBridge {
       typeof params?.type === "string" ? params.type.trim().toLowerCase() : "";
     const dataRecord = asRecord(params?.data);
     const inner = asRecord(params?.params);
+
+    if (eventType === "doc") {
+      const docName = firstString(params?.name, dataRecord?.name, inner?.name);
+      if (docName === "herdr-app") {
+        this.options.onWorkspaceDocChange?.();
+      }
+      return;
+    }
     const method = String(inner?.method ?? params?.method ?? notification.method);
     const rawTerminal = params?.terminal ?? inner?.terminal;
     const nestedTerminal = asRecord(rawTerminal);
@@ -1126,6 +1144,8 @@ export class HerdrBridge {
                 ...(mapped.createdAt ? { createdAt: mapped.createdAt } : {}),
                 ...(mapped.finishedAt ? { finishedAt: mapped.finishedAt } : {}),
                 ...(mapped.labels ? { labels: mapped.labels } : {}),
+                ...(mapped.machine ? { machine: mapped.machine } : {}),
+                ...(mapped.keep !== undefined ? { keep: mapped.keep } : {}),
               }
             : terminal,
         ),

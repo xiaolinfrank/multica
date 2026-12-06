@@ -1,12 +1,23 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
+  ClosePaneRequest,
+  CloseTabRequest,
+  HerdrWorkspaceDoc,
   LocalAgentRegistryFile,
   LocalRunSpecResult,
   ManualDispatchRequest,
   MonitorSnapshot,
+  PtyAttachRequest,
+  PtyAttachResult,
+  PtyClosedEvent,
+  PtyDataEvent,
+  RenameSpaceRequest,
+  RenameTabRequest,
   StarCliLinkStatus,
   StarLocalAgentCardSummary,
   StarRuntimeStatus,
+  StartInteractiveSessionRequest,
+  StartInteractiveSessionResult,
   UnifiedAuthSnapshot,
 } from "../shared/types";
 
@@ -14,6 +25,9 @@ const LOCAL_AGENT_CARDS_CHANGED_CHANNEL = "star:local-agent-cards-changed";
 const LOCAL_AGENTS_SNAPSHOT_CHANGED_CHANNEL = "star:local-agents-snapshot-changed";
 const LOCAL_AGENTS_OPEN_DRAWER_CHANNEL = "star:local-agents-open-drawer";
 const LOCAL_AGENTS_OPEN_PAGE_CHANNEL = "star:local-agents-open-page";
+const LOCAL_AGENTS_PTY_DATA_CHANNEL = "star:local-agents-pty-data";
+const LOCAL_AGENTS_PTY_CLOSED_CHANNEL = "star:local-agents-pty-closed";
+const LOCAL_AGENTS_WORKSPACE_CHANGED_CHANNEL = "star:local-agents-workspace-changed";
 
 /**
  * The bridge attached only to the Star (HelixHelm) view. Star may open a
@@ -119,6 +133,70 @@ const starDesktopAPI = {
       ipcRenderer.invoke("star:local-agents-dispatch-task", req),
     refreshAgents: (): Promise<LocalAgentRegistryFile | null> =>
       ipcRenderer.invoke("star:local-agents-refresh-agents"),
+    ptyAttach: (req: PtyAttachRequest): Promise<PtyAttachResult> =>
+      ipcRenderer.invoke("star:local-agents-pty-attach", req),
+    ptyWrite: (sessionId: string, data: Uint8Array | string): void => {
+      ipcRenderer.send("star:local-agents-pty-write", sessionId, data);
+    },
+    ptyResize: (sessionId: string, cols: number, rows: number): void => {
+      ipcRenderer.send("star:local-agents-pty-resize", sessionId, cols, rows);
+    },
+    ptyFocus: (sessionId: string, focused: boolean): void => {
+      ipcRenderer.send("star:local-agents-pty-focus", sessionId, focused);
+    },
+    ptyDetach: (sessionId: string): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke("star:local-agents-pty-detach", sessionId),
+    onPtyData: (cb: (event: PtyDataEvent) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: unknown): void => {
+        if (payload && typeof payload === "object") {
+          cb(payload as PtyDataEvent);
+        }
+      };
+      ipcRenderer.on(LOCAL_AGENTS_PTY_DATA_CHANNEL, handler);
+      return () => {
+        ipcRenderer.removeListener(LOCAL_AGENTS_PTY_DATA_CHANNEL, handler);
+      };
+    },
+    onPtyClosed: (cb: (event: PtyClosedEvent) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: unknown): void => {
+        if (payload && typeof payload === "object") {
+          cb(payload as PtyClosedEvent);
+        }
+      };
+      ipcRenderer.on(LOCAL_AGENTS_PTY_CLOSED_CHANNEL, handler);
+      return () => {
+        ipcRenderer.removeListener(LOCAL_AGENTS_PTY_CLOSED_CHANNEL, handler);
+      };
+    },
+    getWorkspaceDoc: (): Promise<HerdrWorkspaceDoc> =>
+      ipcRenderer.invoke("star:local-agents-get-workspace-doc"),
+    onWorkspaceDocChanged: (
+      cb: (doc: HerdrWorkspaceDoc) => void,
+    ): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, doc: unknown): void => {
+        if (doc && typeof doc === "object") {
+          cb(doc as HerdrWorkspaceDoc);
+        }
+      };
+      ipcRenderer.on(LOCAL_AGENTS_WORKSPACE_CHANGED_CHANNEL, handler);
+      return () => {
+        ipcRenderer.removeListener(LOCAL_AGENTS_WORKSPACE_CHANGED_CHANNEL, handler);
+      };
+    },
+    startSession: (
+      req: StartInteractiveSessionRequest,
+    ): Promise<StartInteractiveSessionResult> =>
+      ipcRenderer.invoke("star:local-agents-start-session", req),
+    closePane: (req: ClosePaneRequest): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke("star:local-agents-close-pane", req),
+    closeTab: (req: CloseTabRequest): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke("star:local-agents-close-tab", req),
+    renameSpace: (
+      req: RenameSpaceRequest,
+    ): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke("star:local-agents-rename-space", req),
+    renameTab: (req: RenameTabRequest): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke("star:local-agents-rename-tab", req),
   },
   showNotification: (payload: { id: string; title: string; body: string }): void => {
     ipcRenderer.send("star:show-notification", payload);

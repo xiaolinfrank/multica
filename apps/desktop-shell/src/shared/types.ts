@@ -218,6 +218,8 @@ export interface HerdrTerminalSummary {
   createdAt?: string;
   finishedAt?: string;
   labels?: Record<string, string>;
+  machine?: string;
+  keep?: boolean;
   alive: boolean;
   updatedAt: string;
 }
@@ -275,6 +277,8 @@ export interface MonitorTerminalView {
   updatedAt?: string;
   finishedAt?: string;
   labels?: Record<string, string>;
+  machine?: string;
+  keep?: boolean;
 }
 
 /**
@@ -353,6 +357,116 @@ export interface ManualDispatchRequest {
   title?: string;
   cwd?: string;
   prompt?: string;
+}
+
+export interface HerdrPaneNode {
+  id: string;
+  type: "block" | "row" | "column";
+  content?: { terminal?: string; mod?: string; props?: Record<string, unknown> };
+  children?: HerdrPaneNode[];
+  weights?: number[];
+}
+
+export interface HerdrTabLayout {
+  id: string;
+  name: string;
+  root: HerdrPaneNode;
+}
+
+export interface HerdrSpaceLayout {
+  id: string;
+  name: string;
+  folder: string;
+  machine?: string | null;
+  tabs: HerdrTabLayout[];
+}
+
+export interface HerdrMachineInfo {
+  name: string;
+  host?: string;
+  state: string;
+  temporary?: boolean;
+  version?: string;
+}
+
+export interface HerdrWorkspaceDoc {
+  version: number;
+  spaces: HerdrSpaceLayout[];
+  machines: HerdrMachineInfo[];
+  machineVersions?: Record<string, number>;
+}
+
+export interface PtyAttachRequest {
+  terminal: string;
+  cols: number;
+  rows: number;
+  history?: number;
+  observe?: boolean;
+}
+
+export interface PtyAttachResult {
+  ok: boolean;
+  sessionId?: string;
+  cols?: number;
+  rows?: number;
+  error?: string;
+}
+
+export interface PtyDataEvent {
+  sessionId: string;
+  data: Uint8Array;
+}
+
+export interface PtyClosedEvent {
+  sessionId: string;
+  reason?: string;
+}
+
+export interface StartInteractiveSessionRequest {
+  program: string;
+  cwd?: string;
+  name?: string;
+  spaceId?: string;
+  tabId?: string;
+  splitDirection?: "right" | "down";
+  splitTargetPaneId?: string;
+  machine?: string;
+  prompt?: string;
+}
+
+export interface StartInteractiveSessionResult {
+  ok: boolean;
+  address?: string;
+  spaceId?: string;
+  tabId?: string;
+  paneId?: string;
+  error?: string;
+}
+
+export interface ClosePaneRequest {
+  spaceId: string;
+  tabId: string;
+  paneId: string;
+  machine?: string;
+}
+
+export interface CloseTabRequest {
+  spaceId: string;
+  tabId: string;
+  machine?: string;
+}
+
+export interface RenameSpaceRequest {
+  spaceId: string;
+  name: string;
+  machine?: string;
+}
+
+export interface RenameTabRequest {
+  spaceId: string;
+  tabId: string;
+  name: string;
+  machine?: string;
 }
 
 export type NotificationSource = "bayclaw" | "star" | "herdr";

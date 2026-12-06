@@ -952,6 +952,68 @@ describe("HerdrBridge", () => {
       error: "Herdr app is not installed.",
     });
   });
+
+  it("extracts machine, keep, and bayclaw.managed=1 in mapHerdrTerminal", () => {
+    const remote = mapHerdrTerminal({
+      address: "gpu-box/t42",
+      name: "remote-agent",
+      keep: true,
+      state: "live",
+      labels: {
+        "bayclaw.managed": "1",
+        "bayclaw.agent": "opencode",
+      },
+    });
+    expect(remote.machine).toBe("gpu-box");
+    expect(remote.keep).toBe(true);
+    expect(remote.managedByBayclaw).toBe(true);
+    expect(remote.status).toBe("working");
+
+    const explicitMachine = mapHerdrTerminal({
+      address: "t9",
+      machine: "mac-mini",
+      keep: false,
+    });
+    expect(explicitMachine.machine).toBe("mac-mini");
+    expect(explicitMachine.keep).toBe(false);
+  });
+
+  it("invokes onWorkspaceDocChange when hc emits a herdr-app doc event", async () => {
+    const { children, spawnConnect } = twinChildren([]);
+    const onWorkspaceDocChange = vi.fn();
+    const bridge = new HerdrBridge({
+      ...baseOptions,
+      spawnConnect,
+      onWorkspaceDocChange,
+    });
+    await bridge.start();
+    const eventChild = children[1] as FakeConnect;
+
+    eventChild.emitData(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "doc", name: "herdr-app", version: 2 },
+      })}\n`,
+    );
+    eventChild.emitData(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "doc", data: { name: "herdr-app", version: 3 } },
+      })}\n`,
+    );
+    eventChild.emitData(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "doc", name: "other-doc", version: 1 },
+      })}\n`,
+    );
+
+    expect(onWorkspaceDocChange).toHaveBeenCalledTimes(2);
+    await bridge.stop();
+  });
 });
 
 describe("constants", () => {

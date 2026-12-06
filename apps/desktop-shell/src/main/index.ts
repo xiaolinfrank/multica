@@ -21,9 +21,12 @@ import fs from "node:fs";
 import os from "node:os";
 import type {
   ActivityBarSnapshot,
+  ClosePaneRequest,
+  CloseTabRequest,
   DesktopViewId,
   HerdrAgentStatus,
   HerdrTerminalSummary,
+  HerdrWorkspaceDoc,
   InboxOpenPayload,
   LocalAgentRegistryFile,
   LocalRunSpecResult,
@@ -33,6 +36,10 @@ import type {
   NativeNotificationPayload,
   OpenLocalPathOptions,
   OpenLocalPathResult,
+  PtyAttachRequest,
+  PtyAttachResult,
+  RenameSpaceRequest,
+  RenameTabRequest,
   ShellConfig,
   ShellInfo,
   ShellViewBadgeSummary,
@@ -41,6 +48,8 @@ import type {
   StarOwnerIdentity,
   StarRuntimeStatus,
   StarStatusSnapshot,
+  StartInteractiveSessionRequest,
+  StartInteractiveSessionResult,
   UnifiedAuthSnapshot,
 } from "../shared/types";
 import {
@@ -69,7 +78,20 @@ import {
   windowForeground,
   type ViewForegroundHandle,
 } from "./window-foreground";
-import { HerdrBridge } from "./herdr-bridge";
+import { HerdrBridge, resolveHcBinary } from "./herdr-bridge";
+import {
+  HERDR_PTY_MAX_WRITE_BYTES,
+  HerdrPtyClient,
+  isValidHerdrAddress,
+} from "./herdr-pty-client";
+import {
+  closePane,
+  closeTab,
+  fetchAggregatedWorkspaceDoc,
+  renameSpace,
+  renameTab,
+  startInteractiveSession,
+} from "./herdr-workspace-doc";
 import {
   StarSupervisor,
   decideStarNavigation,
@@ -227,6 +249,9 @@ let starServicesStarted = false;
 let bayclawForeground: ViewForegroundHandle | null = null;
 let starSupervisor: StarSupervisor | null = null;
 let herdrBridge: HerdrBridge | null = null;
+let herdrPtyClient: HerdrPtyClient | null = null;
+let workspaceDocPushInFlight = false;
+let workspaceDocPushPending = false;
 let localAgents: LocalAgentRegistryFile | null = null;
 let starStatus: StarRuntimeStatus = {
   state: "stopped",
@@ -1005,6 +1030,8 @@ function toMonitorTerminalView(terminal: HerdrTerminalSummary): MonitorTerminalV
     updatedAt: terminal.updatedAt,
     ...(terminal.finishedAt ? { finishedAt: terminal.finishedAt } : {}),
     ...(terminal.labels ? { labels: { ...terminal.labels } } : {}),
+    ...(terminal.machine ? { machine: terminal.machine } : {}),
+    ...(terminal.keep !== undefined ? { keep: terminal.keep } : {}),
   };
 }
 
@@ -1158,6 +1185,61 @@ function pushStarLocalAgentCards(): void {
     "star:local-agent-cards-changed",
     buildStarLocalAgentCards(),
   );
+}
+
+function emptyWorkspaceDoc(): HerdrWorkspaceDoc {
+  return { version: 0, spaces: [], machines: [] };
+}
+
+function ensureHerdrPtyClient(): HerdrPtyClient {
+  const resolvedHc =
+    localAgents?.hcBinary ??
+    herdrBridge?.getHcBinary() ??
+    resolveHcBinary({
+      resourcesPath: process.resourcesPath,
+      env: process.env,
+    });
+  if (!herdrPtyClient) {
+    herdrPtyClient = new HerdrPtyClient({
+      hcBinary: resolvedHc,
+      env: process.env,
+    });
+    herdrPtyClient.onData((payload) => {
+      if (!starView || starView.webContents.isDestroyed()) return;
+      starView.webContents.send("star:local-agents-pty-data", payload);
+    });
+    herdrPtyClient.onClosed((payload) => {
+      if (!starView || starView.webContents.isDestroyed()) return;
+      starView.webContents.send("star:local-agents-pty-closed", payload);
+    });
+  } else if (resolvedHc && !herdrPtyClient.getHcBinary()) {
+    herdrPtyClient.setHcBinary(resolvedHc);
+  }
+  return herdrPtyClient;
+}
+
+async function pushStarWorkspaceDocChanged(): Promise<void> {
+  if (!starView || starView.webContents.isDestroyed()) return;
+  if (workspaceDocPushInFlight) {
+    workspaceDocPushPending = true;
+    return;
+  }
+  workspaceDocPushInFlight = true;
+  try {
+    const client = ensureHerdrPtyClient();
+    if (!client.getHcBinary()) return;
+    const doc = await fetchAggregatedWorkspaceDoc(client);
+    if (!starView || starView.webContents.isDestroyed()) return;
+    starView.webContents.send("star:local-agents-workspace-changed", doc);
+  } catch {
+    // Best-effort push; hc may not be running yet.
+  } finally {
+    workspaceDocPushInFlight = false;
+    if (workspaceDocPushPending) {
+      workspaceDocPushPending = false;
+      void pushStarWorkspaceDocChanged();
+    }
+  }
 }
 
 function pushStarLocalAgentsSnapshot(): void {
@@ -2105,6 +2187,14 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
     return { action: "deny" };
   });
   starView.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  starView.webContents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument) {
+      void herdrPtyClient?.detachAllForOwner("star");
+    }
+  });
+  starView.webContents.on("destroyed", () => {
+    void herdrPtyClient?.detachAllForOwner("star");
+  });
   starView.webContents.on("did-finish-load", () => {
     if (!starView || starView.webContents.isDestroyed()) return;
     void starView.webContents
@@ -2594,8 +2684,12 @@ async function startLocalAgents(config: ShellConfig): Promise<void> {
       resourcesPath: process.resourcesPath,
       env: process.env,
       onTerminalsChanged: () => handleTerminalChanges(),
+      onWorkspaceDocChange: () => {
+        void pushStarWorkspaceDocChanged();
+      },
     });
   }
+  ensureHerdrPtyClient();
   void herdrBridge
     .start()
     .then(() => {
@@ -2607,6 +2701,10 @@ async function startLocalAgents(config: ShellConfig): Promise<void> {
 /** Stops the Star supervisor and Herdr bridge, bounded so quit never hangs. */
 async function stopStarAndHerdr(): Promise<void> {
   clearExecutionTimers();
+  if (herdrPtyClient) {
+    herdrPtyClient.dispose();
+    herdrPtyClient = null;
+  }
   const tasks: Array<Promise<unknown>> = [];
   if (starSupervisor) tasks.push(starSupervisor.stop({ timeoutMs: 2500 }));
   if (herdrBridge) tasks.push(herdrBridge.stop());
@@ -4484,6 +4582,269 @@ function registerIpcHandlers(): void {
     async (event): Promise<LocalAgentRegistryFile | null> => {
       if (!isTrustedStarLocalAgentsSender(event)) return null;
       return runRefreshAgents();
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-pty-attach",
+    async (event, rawReq: unknown): Promise<PtyAttachResult> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid PTY attach request." };
+      }
+      const req = rawReq as Partial<PtyAttachRequest>;
+      if (!isValidHerdrAddress(req.terminal)) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      if (
+        typeof req.cols !== "number" ||
+        !Number.isFinite(req.cols) ||
+        typeof req.rows !== "number" ||
+        !Number.isFinite(req.rows)
+      ) {
+        return { ok: false, error: "Invalid PTY dimensions." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      return client.attach(
+        {
+          terminal: req.terminal,
+          cols: req.cols,
+          rows: req.rows,
+          ...(typeof req.history === "number" ? { history: req.history } : {}),
+          ...(typeof req.observe === "boolean" ? { observe: req.observe } : {}),
+        },
+        "star",
+      );
+    },
+  );
+
+  ipcMain.on(
+    "star:local-agents-pty-write",
+    (event, rawSessionId: unknown, rawData: unknown): void => {
+      if (!isTrustedStarLocalAgentsSender(event)) return;
+      if (
+        typeof rawSessionId !== "string" ||
+        rawSessionId.length === 0 ||
+        rawSessionId.length > 128
+      ) {
+        return;
+      }
+      if (typeof rawData === "string") {
+        if (Buffer.byteLength(rawData, "utf8") > HERDR_PTY_MAX_WRITE_BYTES) return;
+        herdrPtyClient?.write(rawSessionId, rawData);
+        return;
+      }
+      if (rawData instanceof Uint8Array) {
+        if (rawData.byteLength > HERDR_PTY_MAX_WRITE_BYTES) return;
+        herdrPtyClient?.write(rawSessionId, rawData);
+      }
+    },
+  );
+
+  ipcMain.on(
+    "star:local-agents-pty-resize",
+    (event, rawSessionId: unknown, rawCols: unknown, rawRows: unknown): void => {
+      if (!isTrustedStarLocalAgentsSender(event)) return;
+      if (
+        typeof rawSessionId !== "string" ||
+        rawSessionId.length === 0 ||
+        rawSessionId.length > 128
+      ) {
+        return;
+      }
+      if (
+        typeof rawCols !== "number" ||
+        !Number.isFinite(rawCols) ||
+        typeof rawRows !== "number" ||
+        !Number.isFinite(rawRows)
+      ) {
+        return;
+      }
+      herdrPtyClient?.resize(rawSessionId, rawCols, rawRows);
+    },
+  );
+
+  ipcMain.on(
+    "star:local-agents-pty-focus",
+    (event, rawSessionId: unknown, rawFocused: unknown): void => {
+      if (!isTrustedStarLocalAgentsSender(event)) return;
+      if (
+        typeof rawSessionId !== "string" ||
+        rawSessionId.length === 0 ||
+        rawSessionId.length > 128
+      ) {
+        return;
+      }
+      if (typeof rawFocused !== "boolean") return;
+      herdrPtyClient?.setFocus(rawSessionId, rawFocused);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-pty-detach",
+    async (
+      event,
+      rawSessionId: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (
+        typeof rawSessionId !== "string" ||
+        rawSessionId.length === 0 ||
+        rawSessionId.length > 128
+      ) {
+        return { ok: false, error: "Invalid PTY sessionId." };
+      }
+      await herdrPtyClient?.detach(rawSessionId);
+      return { ok: true };
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-get-workspace-doc",
+    async (event): Promise<HerdrWorkspaceDoc> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return emptyWorkspaceDoc();
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return emptyWorkspaceDoc();
+      }
+      try {
+        return await fetchAggregatedWorkspaceDoc(client);
+      } catch {
+        return emptyWorkspaceDoc();
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-start-session",
+    async (event, rawReq: unknown): Promise<StartInteractiveSessionResult> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid session request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await startInteractiveSession(
+        client,
+        localAgents,
+        rawReq as StartInteractiveSessionRequest,
+      );
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+        void herdrBridge?.listTerminals().catch(() => undefined);
+      }
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-close-pane",
+    async (
+      event,
+      rawReq: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid closePane request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await closePane(client, rawReq as ClosePaneRequest);
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+        void herdrBridge?.listTerminals().catch(() => undefined);
+      }
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-close-tab",
+    async (
+      event,
+      rawReq: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid closeTab request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await closeTab(client, rawReq as CloseTabRequest);
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+        void herdrBridge?.listTerminals().catch(() => undefined);
+      }
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-rename-space",
+    async (
+      event,
+      rawReq: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid renameSpace request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await renameSpace(client, rawReq as RenameSpaceRequest);
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+      }
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-rename-tab",
+    async (
+      event,
+      rawReq: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid renameTab request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await renameTab(client, rawReq as RenameTabRequest);
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+      }
+      return result;
     },
   );
 
