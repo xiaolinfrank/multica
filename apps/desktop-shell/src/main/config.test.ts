@@ -7,7 +7,9 @@ import type { ShellConfig } from "../shared/types";
 import {
   coerceHerdrConfig,
   coerceShellConfig,
+  coerceStarCapabilities,
   coerceStarConfig,
+  defaultStarCapabilities,
   isValidCollabHost,
   isValidRuntimeManifestPath,
   loadShellConfig,
@@ -555,6 +557,74 @@ describe("ShellConfig v2 — star and herdr", () => {
         star: { enabled: true, autoUpdate: "yes" },
       }).ok,
     ).toBe(false);
+  });
+
+  it("parses, normalizes, and validates optional star.capabilities", async () => {
+    expect(defaultStarCapabilities()).toEqual({
+      llm: "managed",
+      embedding: "managed",
+      webSearch: "managed",
+    });
+    expect(coerceStarCapabilities({ llm: "byok", embedding: "invalid" })).toEqual({
+      llm: "byok",
+      embedding: "managed",
+      webSearch: "managed",
+    });
+
+    const coerced = coerceStarConfig({
+      enabled: true,
+      capabilities: { webSearch: "byok" },
+    });
+    expect(coerced?.capabilities).toEqual({
+      llm: "managed",
+      embedding: "managed",
+      webSearch: "byok",
+    });
+
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        star: { enabled: true, capabilities: { llm: "byok", webSearch: "managed" } },
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        star: { enabled: true, capabilities: { llm: "unknown" } },
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateShellConfigPayload({
+        serverUrl: "https://bayclaw.example.com",
+        star: { enabled: true, capabilities: "managed" },
+      }).ok,
+    ).toBe(false);
+
+    const saved = await saveShellConfig(userConfigPath(), {
+      serverUrl: "https://bayclaw.example.com",
+      allowSelfSignedCert: false,
+      star: {
+        enabled: true,
+        mode: "local",
+        defaultLanding: "star",
+        capabilities: { llm: "managed", embedding: "byok", webSearch: "managed" },
+      },
+    });
+    expect(saved.star?.capabilities).toEqual({
+      llm: "managed",
+      embedding: "byok",
+      webSearch: "managed",
+    });
+    const loaded = await loadShellConfig({
+      userConfigPath: userConfigPath(),
+      env: {},
+      argv: [],
+    });
+    expect(loaded.config?.star?.capabilities).toEqual({
+      llm: "managed",
+      embedding: "byok",
+      webSearch: "managed",
+    });
   });
 
   it("persists star and herdr with schemaVersion 2", async () => {

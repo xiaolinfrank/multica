@@ -827,6 +827,37 @@ describe("StarSupervisor", () => {
       signal: "SIGKILL",
     });
   });
+
+  it("awaits beforeStartManagedRuntime before spawning the gateway child process", async () => {
+    const instanceDir = "/tmp/star-hook";
+    const io = fakeFs({ paths: runtimePaths(instanceDir) });
+    const events: string[] = [];
+    const spawn = vi.fn((_cmd: string, args: readonly string[]) => {
+      events.push(args.includes("gateway") ? "spawn:gateway" : "spawn:workbench");
+      return fakeChild(4000 + events.length);
+    });
+    const supervisor = new StarSupervisor({
+      spawn,
+      fetchImpl: jsonFetch(200),
+      detectInstance: vi.fn(async () => notRunning),
+      fs: io,
+      platform: "darwin",
+      homeDir: "/Users/example",
+      localAppDataDir: "/tmp/local",
+      sleep: async () => undefined,
+      beforeStartManagedRuntime: async () => {
+        events.push("beforeStartManagedRuntime");
+      },
+    });
+
+    const status = await supervisor.start(baseStar({ instanceDir }), {
+      serverUrl: "https://bayclaw.example.com",
+    });
+    expect(status.state).toBe("running");
+    expect(events[0]).toBe("beforeStartManagedRuntime");
+    expect(events[1]).toBe("spawn:gateway");
+    expect(events[2]).toBe("spawn:workbench");
+  });
 });
 
 describe("managed runtime layout contract v1", () => {

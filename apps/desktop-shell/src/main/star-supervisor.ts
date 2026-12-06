@@ -971,6 +971,12 @@ export interface StarSupervisorOptions {
   healthPollIntervalMs?: number;
   stopTimeoutMs?: number;
   safeStorage?: StarSafeStorageLike;
+  /**
+   * Optional async hook executed right before spawning the managed gateway
+   * child process so `openclaw.json` reflects the latest loopback AI proxy
+   * port/token and managed capabilities overlay on first boot.
+   */
+  beforeStartManagedRuntime?: () => Promise<void>;
 }
 
 interface OwnedChild {
@@ -1019,6 +1025,7 @@ export class StarSupervisor {
   private readonly healthTimeoutMs: number;
   private readonly healthPollIntervalMs: number;
   private readonly stopTimeoutMs: number;
+  private readonly beforeStartManagedRuntime?: () => Promise<void>;
 
   private status: StarRuntimeStatus = {
     state: "stopped",
@@ -1058,6 +1065,7 @@ export class StarSupervisor {
     this.healthPollIntervalMs =
       options.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
     this.stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
+    this.beforeStartManagedRuntime = options.beforeStartManagedRuntime;
     // Accepted for the view-manager handshake contract; the token is exchanged
     // through the 0600 file so the child never receives it on the command line.
     void options.safeStorage;
@@ -1328,6 +1336,10 @@ export class StarSupervisor {
       this.owned.push({ role, child });
       return child;
     };
+
+    if (this.beforeStartManagedRuntime) {
+      await this.beforeStartManagedRuntime();
+    }
 
     spawnChild(plans.gateway, "gateway");
     const gatewayHealthy = await waitForStarHealth({

@@ -186,6 +186,84 @@ export function renderSetupPageHtml(): string {
         padding: 8px 10px;
         font-size: 13px;
       }
+      .managed {
+        margin: 0 0 22px;
+        padding: 14px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: #0d131a;
+      }
+      .managed-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+      .managed-badge {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--muted);
+      }
+      .managed-badge[data-tone="ok"] { color: var(--ok); }
+      .managed-badge[data-tone="warn"] { color: #f6c85f; }
+      .managed-badge[data-tone="danger"] { color: var(--danger); }
+      .quota-list { margin: 0 0 12px; }
+      .quota-item { margin-bottom: 8px; }
+      .quota-meta {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+      .quota-bar {
+        overflow: hidden;
+        height: 5px;
+        border-radius: 999px;
+        background: #1a2430;
+      }
+      .quota-bar > span {
+        display: block;
+        height: 100%;
+        width: 0;
+        border-radius: inherit;
+        background: var(--accent);
+        transition: width 160ms ease-out;
+      }
+      .managed-grid {
+        display: grid;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+      .managed-grid label { margin-bottom: 0; }
+      .managed-grid .label-text { font-size: 12px; margin-bottom: 4px; }
+      .managed-warn {
+        margin: 0 0 12px;
+        padding: 9px 11px;
+        border: 1px solid #6b541c;
+        border-radius: 8px;
+        background: #2b2310;
+        color: #f6c85f;
+        font-size: 12px;
+      }
+      .managed-actions {
+        display: flex;
+        justify-content: flex-end;
+        margin-bottom: 10px;
+      }
+      .managed-actions button {
+        width: auto;
+        padding: 7px 12px;
+        font-size: 12px;
+      }
+      .managed-privacy {
+        margin: 0;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.45;
+      }
       .footer { margin: 18px 0 0; color: var(--muted); font-size: 12px; }
       [hidden] { display: none !important; }
     </style>
@@ -229,6 +307,64 @@ export function renderSetupPageHtml(): string {
             解除本机关联 · Unlink
           </button>
         </div>
+      </section>
+
+      <section id="managed-capabilities" class="managed" aria-labelledby="managed-title">
+        <div class="managed-head">
+          <h2 id="managed-title" class="account-title">星舵托管能力与个人密钥</h2>
+          <span id="managed-status" class="managed-badge" data-tone="idle">未登录</span>
+        </div>
+
+        <div id="managed-quota" class="quota-list">
+          <div class="quota-item">
+            <div class="quota-meta">
+              <span>今日 Token 用量</span>
+              <span id="managed-token-usage">-- / --</span>
+            </div>
+            <div class="quota-bar"><span id="managed-token-bar"></span></div>
+          </div>
+          <div class="quota-item">
+            <div class="quota-meta">
+              <span>今日联网搜索用量</span>
+              <span id="managed-search-usage">-- / --</span>
+            </div>
+            <div class="quota-bar"><span id="managed-search-bar"></span></div>
+          </div>
+        </div>
+
+        <p id="managed-embedding-notice" class="managed-warn" hidden></p>
+
+        <div class="managed-grid">
+          <label for="cap-llm">
+            <span class="label-text">大模型推理（LLM）</span>
+            <select id="cap-llm" name="capLlm">
+              <option value="managed">团队托管（默认，免配密钥）</option>
+              <option value="byok">个人密钥（BYOK）</option>
+            </select>
+          </label>
+          <label for="cap-embedding">
+            <span class="label-text">记忆向量（Embedding）</span>
+            <select id="cap-embedding" name="capEmbedding">
+              <option value="managed">团队托管（默认，免配密钥）</option>
+              <option value="byok">个人密钥（BYOK）</option>
+            </select>
+          </label>
+          <label for="cap-web-search">
+            <span class="label-text">联网搜索（Web Search）</span>
+            <select id="cap-web-search" name="capWebSearch">
+              <option value="managed">团队托管（默认，免配密钥）</option>
+              <option value="byok">个人密钥（BYOK）</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="managed-actions">
+          <button id="managed-refresh" class="secondary" type="button">刷新配置</button>
+        </div>
+
+        <p class="managed-privacy">
+          托管模式下请求经团队受管网关转发，服务端仅统计用量、不留存对话与搜索正文，可随时按项切换为个人密钥。
+        </p>
       </section>
 
       <form id="setup-form" novalidate>
@@ -400,6 +536,18 @@ export function renderSetupPageHtml(): string {
         var unifiedUnlink = document.getElementById("unified-unlink");
         var unifiedBusy = false;
 
+        var managedStatus = document.getElementById("managed-status");
+        var managedTokenUsage = document.getElementById("managed-token-usage");
+        var managedTokenBar = document.getElementById("managed-token-bar");
+        var managedSearchUsage = document.getElementById("managed-search-usage");
+        var managedSearchBar = document.getElementById("managed-search-bar");
+        var managedEmbeddingNotice = document.getElementById("managed-embedding-notice");
+        var capLlm = document.getElementById("cap-llm");
+        var capEmbedding = document.getElementById("cap-embedding");
+        var capWebSearch = document.getElementById("cap-web-search");
+        var managedRefresh = document.getElementById("managed-refresh");
+        var managedBusy = false;
+
         function setAccountStatus(element, text, tone) {
           if (!element) return;
           element.textContent = text;
@@ -526,6 +674,182 @@ export function renderSetupPageHtml(): string {
           typeof window.shellSetupAPI.onUnifiedAuthChanged === "function"
         ) {
           window.shellSetupAPI.onUnifiedAuthChanged(renderUnifiedAuth);
+        }
+
+        function formatQuotaNumber(value) {
+          if (typeof value !== "number" || !isFinite(value)) return "--";
+          return Math.max(0, Math.floor(value)).toLocaleString();
+        }
+
+        function setQuotaProgress(textEl, barEl, used, limit) {
+          if (!textEl || !barEl) return;
+          if (typeof used !== "number" || typeof limit !== "number") {
+            textEl.textContent = "-- / --";
+            barEl.style.width = "0%";
+            return;
+          }
+          var limitLabel = limit > 0 ? formatQuotaNumber(limit) : "不限";
+          textEl.textContent = formatQuotaNumber(used) + " / " + limitLabel;
+          var pct = limit > 0 ? Math.max(0, Math.min(100, Math.round((used / limit) * 100))) : 0;
+          barEl.style.width = pct + "%";
+        }
+
+        function renderManagedCapabilities(snapshot) {
+          var info = snapshot && typeof snapshot === "object" ? snapshot : {};
+          var status = info.status || "signed_out";
+          if (managedStatus) {
+            if (status === "ready") {
+              managedStatus.textContent = "已连接";
+              managedStatus.setAttribute("data-tone", "ok");
+            } else if (status === "disabled") {
+              managedStatus.textContent = "服务端未启用";
+              managedStatus.setAttribute("data-tone", "idle");
+            } else if (status === "offline") {
+              managedStatus.textContent = "离线";
+              managedStatus.setAttribute("data-tone", "warn");
+            } else if (status === "error") {
+              managedStatus.textContent = info.error ? "异常：" + String(info.error) : "异常";
+              managedStatus.setAttribute("data-tone", "danger");
+            } else {
+              managedStatus.textContent = "未登录";
+              managedStatus.setAttribute("data-tone", "warn");
+            }
+          }
+
+          var quota =
+            info.server && info.server.quota && typeof info.server.quota === "object"
+              ? info.server.quota
+              : null;
+          setQuotaProgress(
+            managedTokenUsage,
+            managedTokenBar,
+            quota ? quota.usedTokensToday : null,
+            quota ? quota.dailyTokenLimit : null
+          );
+          setQuotaProgress(
+            managedSearchUsage,
+            managedSearchBar,
+            quota ? quota.usedSearchesToday : null,
+            quota ? quota.dailySearchLimit : null
+          );
+
+          var modes = info.modes && typeof info.modes === "object" ? info.modes : {};
+          if (capLlm && (modes.llm === "managed" || modes.llm === "byok")) {
+            capLlm.value = modes.llm;
+          }
+          if (capEmbedding && (modes.embedding === "managed" || modes.embedding === "byok")) {
+            capEmbedding.value = modes.embedding;
+          }
+          if (capWebSearch && (modes.webSearch === "managed" || modes.webSearch === "byok")) {
+            capWebSearch.value = modes.webSearch;
+          }
+
+          if (managedEmbeddingNotice) {
+            var notice =
+              typeof info.embeddingReindexNotice === "string" && info.embeddingReindexNotice.trim()
+                ? info.embeddingReindexNotice.trim()
+                : "";
+            managedEmbeddingNotice.textContent = notice;
+            managedEmbeddingNotice.hidden = !notice;
+          }
+
+          if (managedRefresh) managedRefresh.disabled = managedBusy;
+          if (capLlm) capLlm.disabled = managedBusy;
+          if (capEmbedding) capEmbedding.disabled = managedBusy;
+          if (capWebSearch) capWebSearch.disabled = managedBusy;
+        }
+
+        async function loadManagedCapabilities() {
+          if (
+            !window.shellSetupAPI ||
+            typeof window.shellSetupAPI.getManagedCapabilities !== "function"
+          ) {
+            return;
+          }
+          try {
+            renderManagedCapabilities(await window.shellSetupAPI.getManagedCapabilities());
+          } catch (error) {
+            showError(String(error));
+          }
+        }
+
+        async function updateManagedCapability(patch) {
+          if (
+            !window.shellSetupAPI ||
+            typeof window.shellSetupAPI.setManagedCapabilities !== "function" ||
+            managedBusy
+          ) {
+            return;
+          }
+          showError("");
+          managedBusy = true;
+          if (managedRefresh) managedRefresh.disabled = true;
+          try {
+            var snapshot = await window.shellSetupAPI.setManagedCapabilities(patch);
+            renderManagedCapabilities(snapshot);
+          } catch (error) {
+            showError(String(error));
+            await loadManagedCapabilities();
+          } finally {
+            managedBusy = false;
+            if (managedRefresh) managedRefresh.disabled = false;
+            if (capLlm) capLlm.disabled = false;
+            if (capEmbedding) capEmbedding.disabled = false;
+            if (capWebSearch) capWebSearch.disabled = false;
+          }
+        }
+
+        async function refreshManagedCapabilities() {
+          if (
+            !window.shellSetupAPI ||
+            typeof window.shellSetupAPI.refreshManagedCapabilities !== "function" ||
+            managedBusy
+          ) {
+            return;
+          }
+          showError("");
+          managedBusy = true;
+          if (managedRefresh) managedRefresh.disabled = true;
+          try {
+            var snapshot = await window.shellSetupAPI.refreshManagedCapabilities();
+            renderManagedCapabilities(snapshot);
+          } catch (error) {
+            showError(String(error));
+            await loadManagedCapabilities();
+          } finally {
+            managedBusy = false;
+            if (managedRefresh) managedRefresh.disabled = false;
+            if (capLlm) capLlm.disabled = false;
+            if (capEmbedding) capEmbedding.disabled = false;
+            if (capWebSearch) capWebSearch.disabled = false;
+          }
+        }
+
+        if (capLlm) {
+          capLlm.addEventListener("change", function () {
+            void updateManagedCapability({ llm: capLlm.value });
+          });
+        }
+        if (capEmbedding) {
+          capEmbedding.addEventListener("change", function () {
+            void updateManagedCapability({ embedding: capEmbedding.value });
+          });
+        }
+        if (capWebSearch) {
+          capWebSearch.addEventListener("change", function () {
+            void updateManagedCapability({ webSearch: capWebSearch.value });
+          });
+        }
+        if (managedRefresh) {
+          managedRefresh.addEventListener("click", function () {
+            void refreshManagedCapabilities();
+          });
+        }
+        if (
+          window.shellSetupAPI &&
+          typeof window.shellSetupAPI.onManagedCapabilitiesChanged === "function"
+        ) {
+          window.shellSetupAPI.onManagedCapabilitiesChanged(renderManagedCapabilities);
         }
 
         function showError(message) {
@@ -806,6 +1130,7 @@ export function renderSetupPageHtml(): string {
 
         loadConfig();
         loadUnifiedAuth();
+        loadManagedCapabilities();
       })();
     </script>
   </body>

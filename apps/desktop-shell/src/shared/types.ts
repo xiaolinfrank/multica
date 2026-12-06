@@ -10,6 +10,70 @@ export type StarMode = "local" | "attached" | "remote";
 /** Which view the shell shows after launch when Star is enabled. */
 export type StarLandingPreference = "star" | "bayclaw" | "last";
 
+/** Whether a Star AI capability routes through the team gateway or uses BYOK. */
+export type StarCapabilityMode = "managed" | "byok";
+
+export interface StarCapabilitiesConfig {
+  llm: StarCapabilityMode;
+  embedding: StarCapabilityMode;
+  webSearch: StarCapabilityMode;
+}
+
+export interface ManagedAiModelDescriptor {
+  id: string;
+  name: string;
+  api?: string;
+  contextWindow?: number;
+  reasoning?: boolean;
+  input?: string[];
+}
+
+export interface ManagedAiQuotaSummary {
+  dailyTokenLimit: number;
+  usedTokensToday: number;
+  dailySearchLimit: number;
+  usedSearchesToday: number;
+}
+
+export interface ManagedCapabilitiesServerConfig {
+  schemaVersion: 1;
+  enabled: boolean;
+  userEnabled: boolean;
+  policyRevision: string;
+  endpoints: {
+    llmBasePath: string;
+    embeddingBasePath: string;
+    searchPath: string;
+    usagePath: string;
+  };
+  llm: {
+    enabled: boolean;
+    defaultModel: string;
+    models: ManagedAiModelDescriptor[];
+  };
+  embedding: {
+    enabled: boolean;
+    model: string;
+    dimensions: number;
+  };
+  webSearch: {
+    enabled: boolean;
+    provider: string;
+  };
+  quota: ManagedAiQuotaSummary;
+}
+
+export interface ManagedCapabilitiesSnapshot {
+  status: "ready" | "disabled" | "signed_out" | "offline" | "error";
+  /** Loopback base URL (`http://127.0.0.1:<port>`) only; never carries any token. */
+  localProxyUrl: string | null;
+  modes: StarCapabilitiesConfig;
+  server: ManagedCapabilitiesServerConfig | null;
+  lastSyncedAt: string | null;
+  embeddingReindexNotice: string | null;
+  error?: string;
+}
+
 export interface StarConfig {
   enabled: boolean;
   mode: StarMode;
@@ -25,6 +89,8 @@ export interface StarConfig {
    * a newer release is published. Defaults to `true` when omitted.
    */
   autoUpdate?: boolean;
+  /** Per-capability managed vs. BYOK routing preferences. */
+  capabilities?: StarCapabilitiesConfig;
 }
 
 export interface HerdrConfig {

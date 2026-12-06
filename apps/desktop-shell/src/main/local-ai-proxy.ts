@@ -1,0 +1,665 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import type { Socket } from "node:net";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import tls from "node:tls";
+import { normalizeServerUrl } from "../shared/url-protocol";
+import { shouldScopeInsecureTls } from "./server-config";
+
+const CONTROL_CHARACTERS = /\p{Cc}/u;
+
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "trailers",
+  "transfer-encoding",
+  "upgrade",
+]);
+
+const REQUEST_STRIPPED_HEADERS = new Set([
+  ...HOP_BY_HOP_HEADERS,
+  "authorization",
+  "cookie",
+  "host",
+]);
+
+export interface LocalAiProxyEndpoints {
+  llmBasePath: string;
+  embeddingBasePath: string;
+  searchPath: string;
+}
+
+export const DEFAULT_LOCAL_AI_ENDPOINTS: LocalAiProxyEndpoints = {
+  llmBasePath: "/api/ai/v1",
+  embeddingBasePath: "/api/ai/v1",
+  searchPath: "/api/ai/search",
+};
+
+export interface LocalAiProxyUpstreamConfig {
+  serverUrl: string;
+  allowSelfSignedCert?: boolean;
+  /** Defaults to `~/.multica/certs/bayclaw-ca.pem`; set to `null` to skip. */
+  caCertPath?: string | null;
+  endpoints?: Partial<LocalAiProxyEndpoints>;
+  /** Optional custom agent for Phase 2 transport integration (e.g. bayclaw-netd). */
+  agent?: http.Agent | https.Agent;
+  /** Optional socket factory for Phase 2 transport integration. */
+  createConnection?: http.ClientRequestArgs["createConnection"];
+}
+
+export interface LocalAiProxyOptions {
+  /** Overrides the generated 256-bit random token (primarily for deterministic tests). */
+  localToken?: string;
+  /** Default CA bundle path; defaults to `~/.multica/certs/bayclaw-ca.pem`. */
+  caCertPath?: string | null;
+  /** Default custom agent for upstream connections (Phase 2 extension hook). */
+  agent?: http.Agent | https.Agent;
+  /** Default socket factory for upstream connections (Phase 2 extension hook). */
+  createConnection?: http.ClientRequestArgs["createConnection"];
+  /** Timeout for establishing the initial upstream connection/headers. */
+  upstreamConnectTimeoutMs?: number;
+}
+
+interface NormalizedUpstreamConfig {
+  serverUrl: string;
+  expectedHost: string;
+  allowSelfSignedCert: boolean;
+  caCertPath: string | null;
+  endpoints: LocalAiProxyEndpoints;
+  externalAgent?: http.Agent | https.Agent;
+  createConnection?: http.ClientRequestArgs["createConnection"];
+}
+
+function defaultCaCertPath(): string {
+  return join(homedir(), ".multica", "certs", "bayclaw-ca.pem");
+}
+
+function sanitizeEndpointPath(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (
+    !trimmed ||
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    CONTROL_CHARACTERS.test(trimmed) ||
+    trimmed.includes("?") ||
+    trimmed.includes("#")
+  ) {
+    return fallback;
+  }
+  if (trimmed.split("/").includes("..")) return fallback;
+  return trimmed;
+}
+
+function normalizeEndpoints(
+  raw?: Partial<LocalAiProxyEndpoints>,
+): LocalAiProxyEndpoints {
+  return {
+    llmBasePath: sanitizeEndpointPath(
+      raw?.llmBasePath,
+      DEFAULT_LOCAL_AI_ENDPOINTS.llmBasePath,
+    ),
+    embeddingBasePath: sanitizeEndpointPath(
+      raw?.embeddingBasePath,
+      DEFAULT_LOCAL_AI_ENDPOINTS.embeddingBasePath,
+    ),
+    searchPath: sanitizeEndpointPath(
+      raw?.searchPath,
+      DEFAULT_LOCAL_AI_ENDPOINTS.searchPath,
+    ),
+  };
+}
+
+function constantTimeTokenEquals(candidate: string, expected: string): boolean {
+  const candidateBuf = Buffer.from(candidate, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (candidateBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(candidateBuf, expectedBuf);
+}
+
+function extractBearerToken(authorizationHeader: string | undefined): string | null {
+  if (typeof authorizationHeader !== "string") return null;
+  const match = /^Bearer\s+(\S+)$/i.exec(authorizationHeader.trim());
+  return match?.[1] ?? null;
+}
+
+function parseConnectionHeaderTokens(
+  headerValue: string | string[] | undefined,
+): Set<string> {
+  const tokens = new Set<string>();
+  const values = Array.isArray(headerValue)
+    ? headerValue
+    : typeof headerValue === "string"
+      ? [headerValue]
+      : [];
+  for (const raw of values) {
+    for (const part of raw.split(",")) {
+      const name = part.trim().toLowerCase();
+      if (name) tokens.add(name);
+    }
+  }
+  return tokens;
+}
+
+function sanitizeRequestHeaders(
+  incoming: http.IncomingHttpHeaders,
+  pat: string,
+): Record<string, string | string[]> {
+  const connectionTokens = parseConnectionHeaderTokens(incoming.connection);
+  const out: Record<string, string | string[]> = {};
+  for (const [rawKey, value] of Object.entries(incoming)) {
+    if (value === undefined) continue;
+    const key = rawKey.toLowerCase();
+    if (REQUEST_STRIPPED_HEADERS.has(key) || connectionTokens.has(key)) {
+      continue;
+    }
+    out[key] = value;
+  }
+  out.authorization = `Bearer ${pat}`;
+  return out;
+}
+
+function sanitizeResponseHeaders(
+  incoming: http.IncomingHttpHeaders,
+): Record<string, string | string[]> {
+  const connectionTokens = parseConnectionHeaderTokens(incoming.connection);
+  const out: Record<string, string | string[]> = {};
+  for (const [rawKey, value] of Object.entries(incoming)) {
+    if (value === undefined) continue;
+    const key = rawKey.toLowerCase();
+    if (HOP_BY_HOP_HEADERS.has(key) || connectionTokens.has(key)) {
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+function writeJsonError(
+  res: http.ServerResponse,
+  statusCode: number,
+  code: string,
+  message: string,
+): void {
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  const payload = JSON.stringify({ error: { code, message } });
+  res.writeHead(statusCode, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": String(Buffer.byteLength(payload)),
+    "cache-control": "no-store",
+  });
+  res.end(payload);
+}
+
+function resolveUpstreamTarget(
+  method: string,
+  rawUrl: string | undefined,
+  serverUrl: string,
+  endpoints: LocalAiProxyEndpoints,
+): string | null {
+  let pathname: string;
+  try {
+    const parsed = new URL(rawUrl || "/", "http://127.0.0.1");
+    pathname = parsed.pathname;
+  } catch {
+    return null;
+  }
+
+  const upperMethod = method.toUpperCase();
+  const base = serverUrl.replace(/\/+$/, "");
+
+  if (upperMethod === "GET" && pathname === "/v1/models") {
+    return `${base}${endpoints.llmBasePath}/models`;
+  }
+  if (upperMethod === "POST" && pathname === "/v1/chat/completions") {
+    return `${base}${endpoints.llmBasePath}/chat/completions`;
+  }
+  if (upperMethod === "POST" && pathname === "/v1/responses") {
+    return `${base}${endpoints.llmBasePath}/responses`;
+  }
+  if (upperMethod === "POST" && pathname === "/v1/messages") {
+    return `${base}${endpoints.llmBasePath}/messages`;
+  }
+  if (upperMethod === "POST" && pathname === "/v1/embeddings") {
+    return `${base}${endpoints.embeddingBasePath}/embeddings`;
+  }
+  if (upperMethod === "POST" && pathname === "/search") {
+    return `${base}${endpoints.searchPath}`;
+  }
+  return null;
+}
+
+function loadCustomCaBundle(caCertPath: string | null): string[] | undefined {
+  if (!caCertPath) return undefined;
+  try {
+    const pem = readFileSync(caCertPath, "utf8").trim();
+    if (!pem) return undefined;
+    return [...tls.rootCertificates, pem];
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Pure-Node loopback AI proxy (`127.0.0.1:0`) bridging local Star/OpenClaw
+ * processes to the BayClaw managed AI gateway.
+ *
+ * Security invariants:
+ * - Listens exclusively on `127.0.0.1` with an ephemeral OS port.
+ * - Requires a per-launch 256-bit random bearer token verified with
+ *   `crypto.timingSafeEqual`.
+ * - Swaps the loopback token for the active user PAT on the fly; clearing the
+ *   PAT cuts off upstream access immediately with 401.
+ * - Connects directly via `node:http`/`node:https` without consulting
+ *   `HTTP_PROXY`/`HTTPS_PROXY` environment variables.
+ * - Streams SSE responses zero-buffered and aborts upstream requests as soon
+ *   as the local client disconnects.
+ */
+export class LocalAiProxy {
+  private readonly localToken: string;
+  private readonly defaultCaCertPath: string | null;
+  private readonly defaultAgent?: http.Agent | https.Agent;
+  private readonly defaultCreateConnection?: http.ClientRequestArgs["createConnection"];
+  private readonly upstreamConnectTimeoutMs: number;
+
+  private server: http.Server | null = null;
+  private port: number | null = null;
+  private pat: string | null = null;
+  private upstream: NormalizedUpstreamConfig | null = null;
+  private ownedHttpAgent: http.Agent | null = null;
+  private ownedHttpsAgent: https.Agent | null = null;
+  private readonly activeSockets = new Set<Socket>();
+  private readonly inFlightUpstream = new Set<http.ClientRequest>();
+
+  constructor(options: LocalAiProxyOptions = {}) {
+    this.localToken =
+      typeof options.localToken === "string" && options.localToken.trim()
+        ? options.localToken.trim()
+        : randomBytes(32).toString("hex");
+    this.defaultCaCertPath =
+      options.caCertPath === undefined ? defaultCaCertPath() : options.caCertPath;
+    this.defaultAgent = options.agent;
+    this.defaultCreateConnection = options.createConnection;
+    this.upstreamConnectTimeoutMs =
+      typeof options.upstreamConnectTimeoutMs === "number" &&
+      options.upstreamConnectTimeoutMs > 0
+        ? options.upstreamConnectTimeoutMs
+        : 15_000;
+  }
+
+  /** Starts listening on `127.0.0.1:0` and returns the bound loopback port. */
+  async start(): Promise<number> {
+    if (this.server && this.port !== null) {
+      return this.port;
+    }
+
+    const server = http.createServer((req, res) => {
+      this.handleRequest(req, res);
+    });
+    server.on("connection", (socket) => {
+      this.activeSockets.add(socket);
+      socket.on("close", () => {
+        this.activeSockets.delete(socket);
+      });
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error): void => {
+        server.off("listening", onListening);
+        reject(error);
+      };
+      const onListening = (): void => {
+        server.off("error", onError);
+        resolve();
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(0, "127.0.0.1");
+    });
+
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      throw new Error("Local AI proxy failed to bind an IPv4 loopback port.");
+    }
+
+    this.server = server;
+    this.port = address.port;
+    return this.port;
+  }
+
+  /** Gracefully stops the server and terminates any in-flight upstream calls. */
+  async stop(): Promise<void> {
+    for (const upstreamReq of this.inFlightUpstream) {
+      upstreamReq.destroy();
+    }
+    this.inFlightUpstream.clear();
+
+    const server = this.server;
+    this.server = null;
+    this.port = null;
+
+    this.destroyOwnedAgents();
+
+    if (!server) return;
+
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections?.();
+      for (const socket of this.activeSockets) {
+        socket.destroy();
+      }
+      this.activeSockets.clear();
+    });
+  }
+
+  getPort(): number | null {
+    return this.port;
+  }
+
+  /** Returns `http://127.0.0.1:<port>`, or `null` when stopped. Never includes any token. */
+  getBaseUrl(): string | null {
+    return this.port !== null ? `http://127.0.0.1:${this.port}` : null;
+  }
+
+  /** Main-process-only loopback bearer token; never expose to renderers or snapshots. */
+  getLocalToken(): string {
+    return this.localToken;
+  }
+
+  setAuthToken(pat: string | null): void {
+    const normalized = typeof pat === "string" ? pat.trim() : "";
+    const nextPat = normalized ? normalized : null;
+    const prevPat = this.pat;
+    this.pat = nextPat;
+    // Immediately abort in-flight upstream streams on logout or account switch
+    // so tokens cannot continue streaming after credentials are revoked.
+    if (prevPat !== null && prevPat !== nextPat) {
+      for (const upstreamReq of this.inFlightUpstream) {
+        upstreamReq.destroy();
+      }
+      this.inFlightUpstream.clear();
+    }
+  }
+
+  setUpstreamConfig(config: LocalAiProxyUpstreamConfig | null): void {
+    this.destroyOwnedAgents();
+    if (!config) {
+      this.upstream = null;
+      return;
+    }
+
+    const serverUrl = normalizeServerUrl(config.serverUrl);
+    if (!serverUrl) {
+      this.upstream = null;
+      return;
+    }
+
+    let expectedHost = "";
+    try {
+      expectedHost = new URL(serverUrl).host;
+    } catch {
+      this.upstream = null;
+      return;
+    }
+
+    const caCertPath =
+      config.caCertPath === undefined ? this.defaultCaCertPath : config.caCertPath;
+
+    this.upstream = {
+      serverUrl,
+      expectedHost,
+      allowSelfSignedCert: config.allowSelfSignedCert === true,
+      caCertPath,
+      endpoints: normalizeEndpoints(config.endpoints),
+      ...(config.agent ? { externalAgent: config.agent } : {}),
+      ...(config.createConnection
+        ? { createConnection: config.createConnection }
+        : {}),
+    };
+  }
+
+  /* ---------------------------------------------------------------------- */
+
+  private destroyOwnedAgents(): void {
+    if (this.ownedHttpAgent) {
+      this.ownedHttpAgent.destroy();
+      this.ownedHttpAgent = null;
+    }
+    if (this.ownedHttpsAgent) {
+      this.ownedHttpsAgent.destroy();
+      this.ownedHttpsAgent = null;
+    }
+  }
+
+  private resolveAgent(
+    parsedTarget: URL,
+    upstream: NormalizedUpstreamConfig,
+  ): http.Agent | https.Agent {
+    const externalAgent = upstream.externalAgent ?? this.defaultAgent;
+    if (externalAgent) return externalAgent;
+
+    const createConnection =
+      upstream.createConnection ?? this.defaultCreateConnection;
+
+    if (parsedTarget.protocol === "https:") {
+      if (!this.ownedHttpsAgent) {
+        const insecure = shouldScopeInsecureTls(
+          parsedTarget.toString(),
+          upstream.expectedHost,
+          upstream.allowSelfSignedCert,
+        );
+        const ca = insecure ? undefined : loadCustomCaBundle(upstream.caCertPath);
+        const agentOptions: https.AgentOptions = {
+          keepAlive: true,
+          rejectUnauthorized: !insecure,
+          ...(ca ? { ca } : {}),
+        };
+        const agent = new https.Agent(agentOptions);
+        if (createConnection) {
+          agent.createConnection = createConnection as typeof agent.createConnection;
+        }
+        this.ownedHttpsAgent = agent;
+      }
+      return this.ownedHttpsAgent;
+    }
+
+    if (!this.ownedHttpAgent) {
+      const agent = new http.Agent({ keepAlive: true });
+      if (createConnection) {
+        agent.createConnection = createConnection as typeof agent.createConnection;
+      }
+      this.ownedHttpAgent = agent;
+    }
+    return this.ownedHttpAgent;
+  }
+
+  private handleRequest(
+    clientReq: http.IncomingMessage,
+    clientRes: http.ServerResponse,
+  ): void {
+    const providedToken = extractBearerToken(clientReq.headers.authorization);
+    if (!providedToken || !constantTimeTokenEquals(providedToken, this.localToken)) {
+      writeJsonError(
+        clientRes,
+        401,
+        "unauthorized",
+        "Invalid local AI proxy token",
+      );
+      clientReq.resume();
+      return;
+    }
+
+    const upstream = this.upstream;
+    const method = clientReq.method ?? "GET";
+    const endpoints = upstream?.endpoints ?? DEFAULT_LOCAL_AI_ENDPOINTS;
+    const targetUrl = resolveUpstreamTarget(
+      method,
+      clientReq.url,
+      upstream?.serverUrl ?? "http://127.0.0.1",
+      endpoints,
+    );
+
+    if (!targetUrl) {
+      writeJsonError(clientRes, 404, "not_found", "Route not found");
+      clientReq.resume();
+      return;
+    }
+
+    const pat = this.pat;
+    if (!pat) {
+      writeJsonError(
+        clientRes,
+        401,
+        "not_signed_in",
+        "BayClaw account is not signed in",
+      );
+      clientReq.resume();
+      return;
+    }
+
+    if (!upstream) {
+      writeJsonError(
+        clientRes,
+        503,
+        "upstream_not_configured",
+        "BayClaw server URL is not configured",
+      );
+      clientReq.resume();
+      return;
+    }
+
+    let parsedTarget: URL;
+    try {
+      parsedTarget = new URL(targetUrl);
+    } catch {
+      writeJsonError(
+        clientRes,
+        502,
+        "invalid_upstream_url",
+        "Invalid upstream AI gateway URL",
+      );
+      clientReq.resume();
+      return;
+    }
+
+    const headers = sanitizeRequestHeaders(clientReq.headers, pat);
+    const agent = this.resolveAgent(parsedTarget, upstream);
+    const requestFn =
+      parsedTarget.protocol === "https:" ? https.request : http.request;
+
+    const requestOptions: http.RequestOptions = {
+      protocol: parsedTarget.protocol,
+      hostname: parsedTarget.hostname,
+      port: parsedTarget.port || (parsedTarget.protocol === "https:" ? 443 : 80),
+      path: `${parsedTarget.pathname}${parsedTarget.search}`,
+      method,
+      headers,
+      agent,
+    };
+
+    const upstreamReq = requestFn(requestOptions);
+    this.inFlightUpstream.add(upstreamReq);
+
+    let finished = false;
+    let headersReceived = false;
+
+    const cleanup = (): void => {
+      if (finished) return;
+      finished = true;
+      this.inFlightUpstream.delete(upstreamReq);
+    };
+
+    const abortUpstream = (): void => {
+      if (finished) return;
+      cleanup();
+      upstreamReq.destroy();
+    };
+
+    const connectTimer = setTimeout(() => {
+      if (!headersReceived && !finished) {
+        upstreamReq.destroy(new Error("Upstream connection timed out"));
+      }
+    }, this.upstreamConnectTimeoutMs);
+    connectTimer.unref?.();
+
+    const clearConnectTimer = (): void => {
+      clearTimeout(connectTimer);
+    };
+
+    // Abort upstream only if the local client drops before the response ends.
+    // Note: in modern Node.js, `clientReq` emits "close" once the request body
+    // is consumed, so premature disconnect is observed via `clientReq` "aborted"
+    // and `clientRes` "close" while `!clientRes.writableEnded`.
+    clientReq.on("aborted", () => {
+      clearConnectTimer();
+      abortUpstream();
+    });
+    clientRes.on("close", () => {
+      if (!clientRes.writableEnded) {
+        clearConnectTimer();
+        abortUpstream();
+      }
+    });
+
+    upstreamReq.on("response", (upstreamRes) => {
+      headersReceived = true;
+      clearConnectTimer();
+
+      if (clientRes.destroyed || clientRes.writableEnded) {
+        upstreamRes.destroy();
+        cleanup();
+        return;
+      }
+
+      const responseHeaders = sanitizeResponseHeaders(upstreamRes.headers);
+      clientRes.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
+      clientRes.flushHeaders();
+
+      upstreamRes.on("end", () => {
+        cleanup();
+      });
+      upstreamRes.on("close", () => {
+        cleanup();
+      });
+      upstreamRes.on("error", () => {
+        cleanup();
+        if (!clientRes.writableEnded) {
+          clientRes.destroy();
+        }
+      });
+
+      upstreamRes.pipe(clientRes);
+    });
+
+    upstreamReq.on("error", (error) => {
+      clearConnectTimer();
+      const wasFinished = finished;
+      cleanup();
+      if (wasFinished || clientRes.destroyed) return;
+      writeJsonError(
+        clientRes,
+        502,
+        "upstream_error",
+        error.message || "Upstream AI gateway request failed",
+      );
+    });
+
+    if (method.toUpperCase() === "GET" || method.toUpperCase() === "HEAD") {
+      upstreamReq.end();
+    } else {
+      clientReq.pipe(upstreamReq);
+    }
+  }
+}

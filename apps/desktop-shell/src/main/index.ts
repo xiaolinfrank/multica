@@ -23,6 +23,7 @@ import type {
   DesktopViewId,
   InboxOpenPayload,
   LocalAgentRegistryFile,
+  ManagedCapabilitiesSnapshot,
   MonitorSnapshot,
   NativeNotificationPayload,
   OpenLocalPathOptions,
@@ -30,6 +31,7 @@ import type {
   ShellConfig,
   ShellInfo,
   ShellViewBadgeSummary,
+  StarCapabilitiesConfig,
   StarInstallSnapshot,
   StarOwnerIdentity,
   StarRuntimeStatus,
@@ -89,6 +91,8 @@ import {
   startStarCliConsentLogin,
 } from "./star-cli-link";
 import { UnifiedAuthManager } from "./unified-auth";
+import { LocalAiProxy } from "./local-ai-proxy";
+import { ManagedCapabilitiesController } from "./managed-capabilities";
 import {
   buildEnableStarConfig,
   formatStarUpgradePrompt,
@@ -110,6 +114,7 @@ import {
   shouldShowRail,
 } from "./view-manager";
 import {
+  coerceStarCapabilities,
   loadShellConfig,
   saveShellConfig,
   validateShellConfigPayload,
@@ -204,6 +209,9 @@ let starInstallInProgress = false;
 let starAvailableVersion: string | null = null;
 let unifiedAuth: UnifiedAuthManager | null = null;
 let unifiedAuthRenewTimer: ReturnType<typeof setInterval> | null = null;
+let localAiProxy: LocalAiProxy | null = null;
+let localAiProxyStartPromise: Promise<number | null> | null = null;
+let managedCapabilities: ManagedCapabilitiesController | null = null;
 const UNIFIED_AUTH_COOKIE_NAMES = new Set([
   "multica_auth",
   "multica_csrf",
@@ -691,7 +699,141 @@ function createUnifiedAuthManager(): UnifiedAuthManager | null {
         setupWindow.webContents.send("shell:unified-auth-changed", snapshot);
       }
     },
+    onAuthTokenChanged: (pat) => {
+      localAiProxy?.setAuthToken(pat);
+      void managedCapabilities?.handleAuthChanged(pat).catch(() => undefined);
+    },
   });
+}
+
+function defaultBayClawCaCertPath(): string {
+  return path.join(os.homedir(), ".multica", "certs", "bayclaw-ca.pem");
+}
+
+function ensureLocalAiProxyStarted(): Promise<number | null> {
+  if (!localAiProxy) {
+    localAiProxy = new LocalAiProxy({
+      caCertPath: defaultBayClawCaCertPath(),
+    });
+  }
+  const existingPort = localAiProxy.getPort();
+  if (existingPort !== null) return Promise.resolve(existingPort);
+  if (!localAiProxyStartPromise) {
+    const proxy = localAiProxy;
+    localAiProxyStartPromise = proxy
+      .start()
+      .then((port) => port)
+      .catch((error) => {
+        console.warn("[desktop-shell] Failed to start local AI proxy:", error);
+        return null;
+      })
+      .finally(() => {
+        localAiProxyStartPromise = null;
+      });
+  }
+  return localAiProxyStartPromise;
+}
+
+async function stopLocalAiProxy(): Promise<void> {
+  const proxy = localAiProxy;
+  localAiProxy = null;
+  localAiProxyStartPromise = null;
+  if (!proxy) return;
+  await proxy.stop().catch(() => undefined);
+}
+
+function emptyManagedCapabilitiesSnapshot(): ManagedCapabilitiesSnapshot {
+  return {
+    status: "signed_out",
+    localProxyUrl: localAiProxy?.getBaseUrl() ?? null,
+    modes: coerceStarCapabilities(currentConfig?.star?.capabilities),
+    server: null,
+    lastSyncedAt: null,
+    embeddingReindexNotice: null,
+  };
+}
+
+function managedCapabilitiesSnapshot(): ManagedCapabilitiesSnapshot {
+  return managedCapabilities?.getSnapshot() ?? emptyManagedCapabilitiesSnapshot();
+}
+
+function stopManagedCapabilities(): void {
+  managedCapabilities?.dispose();
+  managedCapabilities = null;
+}
+
+function startManagedCapabilities(): void {
+  stopManagedCapabilities();
+  const config = currentConfig;
+  if (!config) return;
+  const caCertPath = defaultBayClawCaCertPath();
+  localAiProxy?.setUpstreamConfig({
+    serverUrl: config.serverUrl,
+    allowSelfSignedCert: config.allowSelfSignedCert,
+    caCertPath,
+  });
+  const homeDir = os.homedir();
+  const starDataDir = resolveManagedStarDataDir({
+    platform: process.platform,
+    homeDir,
+    ...(config.star?.instanceDir ? { instanceDir: config.star.instanceDir } : {}),
+  });
+  const controller = new ManagedCapabilitiesController({
+    serverUrl: config.serverUrl,
+    allowSelfSignedCert: config.allowSelfSignedCert,
+    caCertPath,
+    userDataDir: app.getPath("userData"),
+    starDataDir,
+    initialModes: coerceStarCapabilities(config.star?.capabilities),
+    getPat: () => unifiedAuth?.getActivePat() ?? Promise.resolve(null),
+    getLocalProxyInfo: () => ({
+      port: localAiProxy?.getPort() ?? null,
+      token: localAiProxy?.getLocalToken() ?? null,
+      baseUrl: localAiProxy?.getBaseUrl() ?? null,
+    }),
+    onUpdateProxyUpstream: (upstream) => {
+      localAiProxy?.setUpstreamConfig(upstream);
+    },
+    onUpdateProxyAuthToken: (pat) => {
+      localAiProxy?.setAuthToken(pat);
+    },
+    requestJson: (url, options) =>
+      getMainNetTransport().requestJson(url, options),
+    persistModes: async (modes) => {
+      const active = currentConfig;
+      if (!active) return;
+      const nextStar = active.star
+        ? { ...active.star, capabilities: { ...modes } }
+        : {
+            enabled: false,
+            mode: "local" as const,
+            defaultLanding: "bayclaw" as const,
+            capabilities: { ...modes },
+          };
+      const saved = await saveShellConfig(configPath(), {
+        ...active,
+        star: nextStar,
+      });
+      currentConfig = saved;
+    },
+    onOpenClawConfigChanged: ({ changed }) => {
+      if (
+        changed &&
+        starSupervisor &&
+        starStatus.mode === "local" &&
+        starStatus.state === "running"
+      ) {
+        void restartStar().catch(() => undefined);
+      }
+    },
+    onChanged: (snapshot) => {
+      if (setupWindow && !setupWindow.isDestroyed()) {
+        setupWindow.webContents.send("shell:managed-capabilities-changed", snapshot);
+      }
+    },
+  });
+  managedCapabilities = controller;
+  void controller.initialize().catch(() => undefined);
 }
 
 /** Instantiates the manager and schedules the 6-hour PAT renewal. */
@@ -1536,6 +1678,10 @@ async function startStar(config: ShellConfig): Promise<void> {
         layoutViews();
         void broadcastStarStatus();
         if (status.state === "error") notifyStarError(status);
+      },
+      beforeStartManagedRuntime: async () => {
+        await ensureLocalAiProxyStarted();
+        await managedCapabilities?.syncOpenClawBeforeStarStart().catch(() => undefined);
       },
     });
   }
@@ -2779,6 +2925,8 @@ async function applyConfig(config: ShellConfig): Promise<void> {
 
   // Tear down the previous runtime first so no stale view keeps reporting.
   stopUnifiedAuth();
+  stopManagedCapabilities();
+  localAiProxy?.setAuthToken(null);
   await stopStarAndHerdr();
   starInstallProgress = null;
   starAvailableVersion = null;
@@ -2793,6 +2941,8 @@ async function applyConfig(config: ShellConfig): Promise<void> {
   };
   destroyMainWindowPreservingState();
 
+  await ensureLocalAiProxyStarted();
+  startManagedCapabilities();
   const initialAuthUnlocked = await probeInitialBayClawAuth(config);
   createMainWindow(config, initialAuthUnlocked);
   refreshTray();
@@ -2937,7 +3087,19 @@ function registerIpcHandlers(): void {
         return { ok: false, error: validated.error };
       }
       try {
-        const saved = await saveShellConfig(configPath(), validated.config);
+        const configToSave: ShellConfig =
+          validated.config.star &&
+          validated.config.star.capabilities === undefined &&
+          currentConfig?.star?.capabilities
+            ? {
+                ...validated.config,
+                star: {
+                  ...validated.config.star,
+                  capabilities: { ...currentConfig.star.capabilities },
+                },
+              }
+            : validated.config;
+        const saved = await saveShellConfig(configPath(), configToSave);
         await applyConfig(saved);
         return { ok: true };
       } catch (error) {
@@ -3192,6 +3354,59 @@ function registerIpcHandlers(): void {
     if (!isTrustedSetupSender(event)) return;
     openTeamLogin();
   });
+
+  // Settings: inspect, refresh, and toggle managed vs. BYOK Star capabilities.
+  // Strictly scoped to setupWindow; never exposed to the remote bayclawView.
+  ipcMain.handle(
+    "setup:get-managed-capabilities",
+    (event): ManagedCapabilitiesSnapshot => {
+      if (!isTrustedSetupSender(event)) return emptyManagedCapabilitiesSnapshot();
+      return managedCapabilitiesSnapshot();
+    },
+  );
+
+  ipcMain.handle(
+    "setup:refresh-managed-capabilities",
+    async (event): Promise<ManagedCapabilitiesSnapshot> => {
+      if (!isTrustedSetupSender(event)) return emptyManagedCapabilitiesSnapshot();
+      if (!managedCapabilities) {
+        if (currentConfig) {
+          await ensureLocalAiProxyStarted();
+          startManagedCapabilities();
+        }
+        return managedCapabilitiesSnapshot();
+      }
+      return managedCapabilities.refresh();
+    },
+  );
+
+  ipcMain.handle(
+    "setup:set-managed-capabilities",
+    async (event, rawPatch: unknown): Promise<ManagedCapabilitiesSnapshot> => {
+      if (!isTrustedSetupSender(event)) return emptyManagedCapabilitiesSnapshot();
+      const patch: Partial<StarCapabilitiesConfig> = {};
+      if (rawPatch && typeof rawPatch === "object" && !Array.isArray(rawPatch)) {
+        const record = rawPatch as Record<string, unknown>;
+        if (record.llm === "managed" || record.llm === "byok") {
+          patch.llm = record.llm;
+        }
+        if (record.embedding === "managed" || record.embedding === "byok") {
+          patch.embedding = record.embedding;
+        }
+        if (record.webSearch === "managed" || record.webSearch === "byok") {
+          patch.webSearch = record.webSearch;
+        }
+      }
+      if (!managedCapabilities) {
+        if (currentConfig) {
+          await ensureLocalAiProxyStarted();
+          startManagedCapabilities();
+        }
+        if (!managedCapabilities) return emptyManagedCapabilitiesSnapshot();
+      }
+      return managedCapabilities.setCapabilitiesMode(patch);
+    },
+  );
 
   // Star bridge: reachable only from the Star view on a trusted Star origin.
   ipcMain.handle(
@@ -4021,10 +4236,14 @@ async function start(): Promise<void> {
   const coldStartUrl = extractProtocolUrlFromArgv(process.argv);
   if (coldStartUrl) handleIncomingProtocolUrl(coldStartUrl);
 
+  // Start the loopback AI proxy eagerly so it is ready before Star launches.
+  await ensureLocalAiProxyStarted();
+
   scheduleStartupAutoSeed();
 
   if (loaded.config) {
     currentConfig = loaded.config;
+    startManagedCapabilities();
     const initialAuthUnlocked = await probeInitialBayClawAuth(loaded.config);
     createMainWindow(loaded.config, initialAuthUnlocked);
     refreshTray();
@@ -4077,6 +4296,8 @@ if (!gotSingleInstanceLock) {
     flushWindowState();
     stopUpdateScheduler();
     stopUnifiedAuth();
+    stopManagedCapabilities();
+    void stopLocalAiProxy();
     void stopStarAndHerdr();
     if (powerMonitorRegistered) {
       powerMonitorRegistered = false;

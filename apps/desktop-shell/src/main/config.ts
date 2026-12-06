@@ -4,6 +4,8 @@ import { isIP } from "node:net";
 import type {
   HerdrConfig,
   ShellConfig,
+  StarCapabilitiesConfig,
+  StarCapabilityMode,
   StarConfig,
   StarLandingPreference,
   StarMode,
@@ -50,6 +52,7 @@ const HOST_LABEL = /^[A-Za-z0-9_-]+$/;
 
 const STAR_MODES: readonly StarMode[] = ["local", "attached", "remote"];
 const STAR_LANDINGS: readonly StarLandingPreference[] = ["star", "bayclaw", "last"];
+const STAR_CAPABILITY_MODES: readonly StarCapabilityMode[] = ["managed", "byok"];
 
 function isStarMode(value: unknown): value is StarMode {
   return typeof value === "string" && STAR_MODES.includes(value as StarMode);
@@ -60,6 +63,33 @@ function isStarLanding(value: unknown): value is StarLandingPreference {
     typeof value === "string" &&
     STAR_LANDINGS.includes(value as StarLandingPreference)
   );
+}
+
+function isStarCapabilityMode(value: unknown): value is StarCapabilityMode {
+  return (
+    typeof value === "string" &&
+    STAR_CAPABILITY_MODES.includes(value as StarCapabilityMode)
+  );
+}
+
+/** Returns the default all-managed Star capability routing config. */
+export function defaultStarCapabilities(): StarCapabilitiesConfig {
+  return { llm: "managed", embedding: "managed", webSearch: "managed" };
+}
+
+/**
+ * Normalizes a partial or untrusted capabilities object; any missing or
+ * unrecognized entry falls back to `"managed"`.
+ */
+export function coerceStarCapabilities(
+  value: unknown,
+): StarCapabilitiesConfig {
+  if (!isPlainRecord(value)) return defaultStarCapabilities();
+  return {
+    llm: isStarCapabilityMode(value.llm) ? value.llm : "managed",
+    embedding: isStarCapabilityMode(value.embedding) ? value.embedding : "managed",
+    webSearch: isStarCapabilityMode(value.webSearch) ? value.webSearch : "managed",
+  };
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -108,6 +138,9 @@ export function coerceStarConfig(value: unknown): StarConfig | null {
   }
   if (typeof value.autoUpdate === "boolean") {
     star.autoUpdate = value.autoUpdate;
+  }
+  if (isPlainRecord(value.capabilities)) {
+    star.capabilities = coerceStarCapabilities(value.capabilities);
   }
   return star;
 }
@@ -305,6 +338,27 @@ function validateStarPayload(
       ok: false,
       error: "Invalid Star remote URL: use https:// for a remote host, or http://localhost only.",
     };
+  }
+
+  if (
+    rawStar.capabilities !== undefined &&
+    rawStar.capabilities !== null
+  ) {
+    if (!isPlainRecord(rawStar.capabilities)) {
+      return {
+        ok: false,
+        error: "Invalid Star configuration: capabilities must be an object.",
+      };
+    }
+    for (const key of ["llm", "embedding", "webSearch"] as const) {
+      const mode = rawStar.capabilities[key];
+      if (mode !== undefined && !isStarCapabilityMode(mode)) {
+        return {
+          ok: false,
+          error: `Invalid Star capability mode for ${key}: expected "managed" or "byok".`,
+        };
+      }
+    }
   }
 
   const effective = star ?? coerceStarConfig(rawStar);

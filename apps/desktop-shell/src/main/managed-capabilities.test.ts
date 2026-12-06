@@ -1,0 +1,635 @@
+// @vitest-environment node
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ManagedCapabilitiesServerConfig,
+  ManagedCapabilitiesSnapshot,
+  StarCapabilitiesConfig,
+} from "../shared/types";
+import {
+  ManagedCapabilitiesController,
+  applyManagedCapabilitiesToOpenClawConfig,
+  fetchManagedCapabilitiesConfig,
+  managedCapabilitiesBackupPath,
+  managedCapabilitiesCachePath,
+  openClawConfigPath,
+  readManagedCapabilitiesCache,
+  writeManagedCapabilitiesCache,
+} from "./managed-capabilities";
+import { renderSetupPageHtml } from "./setup-page";
+
+let workDir: string;
+
+beforeEach(async () => {
+  workDir = await mkdtemp(join(tmpdir(), "bayclaw-managed-cap-"));
+});
+
+afterEach(async () => {
+  await rm(workDir, { recursive: true, force: true });
+});
+
+function sampleServerConfig(
+  overrides: Partial<ManagedCapabilitiesServerConfig> = {},
+): ManagedCapabilitiesServerConfig {
+  return {
+    schemaVersion: 1,
+    enabled: true,
+    userEnabled: true,
+    policyRevision: "rev-001",
+    endpoints: {
+      llmBasePath: "/api/ai/v1",
+      embeddingBasePath: "/api/ai/v1",
+      searchPath: "/api/ai/search",
+      usagePath: "/api/ai/usage/me",
+    },
+    llm: {
+      enabled: true,
+      defaultModel: "group/star-chat",
+      models: [
+        {
+          id: "group/star-chat",
+          name: "Star Chat",
+          api: "openai-completions",
+          contextWindow: 200000,
+          reasoning: true,
+          input: ["text", "image"],
+        },
+      ],
+    },
+    embedding: {
+      enabled: true,
+      model: "vendor/text-embedding-4b",
+      dimensions: 2560,
+    },
+    webSearch: {
+      enabled: true,
+      provider: "managed",
+    },
+    quota: {
+      dailyTokenLimit: 2_000_000,
+      usedTokensToday: 12_345,
+      dailySearchLimit: 200,
+      usedSearchesToday: 3,
+    },
+    ...overrides,
+  };
+}
+
+async function seedOpenClawConfig(
+  starDataDir: string,
+  payload: Record<string, unknown>,
+): Promise<string> {
+  const target = openClawConfigPath(starDataDir);
+  await mkdir(join(starDataDir, "openclaw"), { recursive: true });
+  await writeFile(target, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  return target;
+}
+
+describe("fetchManagedCapabilitiesConfig & offline cache", () => {
+  it("fetches /api/desktop/managed-config with Bearer PAT and parses config", async () => {
+    const serverConfig = sampleServerConfig();
+    const requestJson = vi.fn().mockResolvedValue({
+      status: 200,
+      body: JSON.stringify(serverConfig),
+    });
+
+    const result = await fetchManagedCapabilitiesConfig({
+      serverUrl: "https://bayclaw.example.com/",
+      pat: "mul_test_pat",
+      allowSelfSignedCert: false,
+      requestJson,
+    });
+
+    expect(result).toEqual({ kind: "ok", config: serverConfig });
+    expect(requestJson).toHaveBeenCalledWith(
+      "https://bayclaw.example.com/api/desktop/managed-config",
+      expect.objectContaining({
+        method: "GET",
+        headers: expect.objectContaining({
+          Authorization: "Bearer mul_test_pat",
+        }),
+        expectedHost: "bayclaw.example.com",
+      }),
+    );
+  });
+
+  it("returns unauthorized on HTTP 401", async () => {
+    const result = await fetchManagedCapabilitiesConfig({
+      serverUrl: "https://bayclaw.example.com",
+      pat: "mul_expired_pat",
+      allowSelfSignedCert: false,
+      requestJson: vi.fn().mockResolvedValue({ status: 401, body: "{}" }),
+    });
+    expect(result).toEqual({ kind: "unauthorized" });
+  });
+
+  it("writes 0600 non-secret cache and reads it back only for the matching serverUrl", async () => {
+    const userDataDir = join(workDir, "userData");
+    const server = sampleServerConfig();
+    await writeManagedCapabilitiesCache(userDataDir, {
+      schemaVersion: 1,
+      serverUrl: "https://bayclaw.example.com/",
+      lastSyncedAt: "2026-12-06T12:00:00.000Z",
+      server,
+    });
+
+    const cachePath = managedCapabilitiesCachePath(userDataDir);
+    const info = await stat(cachePath);
+    expect(info.mode & 0o777).toBe(0o600);
+
+    const matched = await readManagedCapabilitiesCache(
+      userDataDir,
+      "https://bayclaw.example.com",
+    );
+    expect(matched?.server).toEqual(server);
+    expect(matched?.lastSyncedAt).toBe("2026-12-06T12:00:00.000Z");
+
+    const mismatched = await readManagedCapabilitiesCache(
+      userDataDir,
+      "https://other.example.com",
+    );
+    expect(mismatched).toBeNull();
+  });
+});
+
+describe("applyManagedCapabilitiesToOpenClawConfig", () => {
+  it("preserves all BYOK providers & helixhelm-aliyun-search, switches into managed, and restores pointers on BYOK", async () => {
+    const starDataDir = join(workDir, "star-data");
+    const initialConfig = {
+      models: {
+        providers: {
+          openai: {
+            api: "openai-completions",
+            baseUrl: "https://api.openai.com/v1",
+            apiKey: "sk-user-openai-key",
+            models: [{ id: "gpt-4.1", name: "GPT-4.1" }],
+          },
+          deepseek: {
+            api: "openai-completions",
+            baseUrl: "https://api.deepseek.com/v1",
+            apiKey: "sk-user-deepseek-key",
+            models: [{ id: "deepseek-chat", name: "DeepSeek" }],
+          },
+        },
+      },
+      agents: {
+        defaults: {
+          model: "openai/gpt-4.1",
+          temperature: 0.2,
+        },
+      },
+      memory: {
+        search: {
+          enabled: true,
+          provider: "openai",
+          model: "text-embedding-3-small",
+          remote: { baseUrl: "https://custom-embed.example.com/v1" },
+          topK: 8,
+        },
+      },
+      tools: {
+        web: {
+          search: {
+            enabled: true,
+            provider: "aliyun",
+            maxResults: 5,
+          },
+        },
+      },
+      plugins: {
+        entries: {
+          "helixhelm-aliyun-search": {
+            enabled: true,
+            config: {
+              apiKey: "sk-user-aliyun-secret",
+              endpoint: "https://search.example.com",
+            },
+          },
+        },
+      },
+    };
+    const configFile = await seedOpenClawConfig(starDataDir, initialConfig);
+
+    // Step 1: Switch all 3 capabilities to managed
+    const server = sampleServerConfig();
+    const toManaged = await applyManagedCapabilitiesToOpenClawConfig({
+      starDataDir,
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      server,
+      aiProxyPort: 54321,
+      localAiToken: "local_tok_abc",
+      signedIn: true,
+    });
+
+    expect(toManaged.changed).toBe(true);
+    expect(toManaged.embeddingChanged).toBe(true);
+    expect(toManaged.embeddingReindexNotice).toContain("openai/text-embedding-3-small");
+    expect(toManaged.embeddingReindexNotice).toContain(
+      "bayclaw-managed/vendor/text-embedding-4b (2560d)",
+    );
+
+    const managedJson = JSON.parse(await readFile(configFile, "utf8")) as Record<
+      string,
+      any
+    >;
+    // BYOK providers are untouched
+    expect(managedJson.models.providers.openai).toEqual(
+      initialConfig.models.providers.openai,
+    );
+    expect(managedJson.models.providers.deepseek).toEqual(
+      initialConfig.models.providers.deepseek,
+    );
+    // Managed provider written with loopback URL & ephemeral token
+    expect(managedJson.models.providers["bayclaw-managed"]).toEqual({
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:54321/v1",
+      apiKey: "local_tok_abc",
+      models: server.llm.models,
+    });
+    // LLM pointer updated, sibling fields kept
+    expect(managedJson.agents.defaults.model).toBe(
+      "bayclaw-managed/group/star-chat",
+    );
+    expect(managedJson.agents.defaults.temperature).toBe(0.2);
+    // Embedding updated and `remote` override removed
+    expect(managedJson.memory.search).toEqual({
+      enabled: true,
+      provider: "bayclaw-managed",
+      model: "vendor/text-embedding-4b",
+      topK: 8,
+    });
+    expect(managedJson.memory.search.remote).toBeUndefined();
+    // Web search updated & managed search plugin configured; aliyun plugin UNTOUCHED
+    expect(managedJson.tools.web.search).toEqual({
+      enabled: true,
+      provider: "bayclaw-managed",
+      maxResults: 5,
+    });
+    expect(managedJson.plugins.entries["helixhelm-managed-search"]).toEqual({
+      enabled: true,
+      config: {
+        webSearch: {
+          endpoint: "http://127.0.0.1:54321/search",
+          apiKey: "local_tok_abc",
+        },
+      },
+    });
+    expect(managedJson.plugins.entries["helixhelm-aliyun-search"]).toEqual(
+      initialConfig.plugins.entries["helixhelm-aliyun-search"],
+    );
+
+    // Backup file exists with 0600 permissions
+    const backupStat = await stat(managedCapabilitiesBackupPath(starDataDir));
+    expect(backupStat.mode & 0o777).toBe(0o600);
+
+    // Step 2: Re-applying identical state does NOT rewrite openclaw.json
+    const writeSpy = vi.fn();
+    const idempotent = await applyManagedCapabilitiesToOpenClawConfig({
+      starDataDir,
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      server,
+      aiProxyPort: 54321,
+      localAiToken: "local_tok_abc",
+      signedIn: true,
+      fs: {
+        writeFile: async (...args) => {
+          writeSpy(...args);
+        },
+      },
+    });
+    expect(idempotent).toEqual({
+      changed: false,
+      embeddingChanged: false,
+      embeddingReindexNotice: null,
+    });
+    expect(writeSpy).not.toHaveBeenCalled();
+
+    // Step 3: Switch all 3 back to BYOK -> restores exact prior pointers
+    const toByok = await applyManagedCapabilitiesToOpenClawConfig({
+      starDataDir,
+      modes: { llm: "byok", embedding: "byok", webSearch: "byok" },
+      server,
+      aiProxyPort: 54321,
+      localAiToken: "local_tok_abc",
+      signedIn: true,
+    });
+
+    expect(toByok.changed).toBe(true);
+    expect(toByok.embeddingChanged).toBe(true);
+    expect(toByok.embeddingReindexNotice).toContain("bayclaw-managed/vendor/text-embedding-4b");
+    expect(toByok.embeddingReindexNotice).toContain("openai/text-embedding-3-small");
+
+    const restoredJson = JSON.parse(await readFile(configFile, "utf8")) as Record<
+      string,
+      any
+    >;
+    expect(restoredJson.agents.defaults.model).toBe("openai/gpt-4.1");
+    expect(restoredJson.memory.search).toEqual(initialConfig.memory.search);
+    expect(restoredJson.tools.web.search).toEqual(initialConfig.tools.web.search);
+    expect(restoredJson.plugins.entries["helixhelm-managed-search"].enabled).toBe(
+      false,
+    );
+    expect(restoredJson.plugins.entries["helixhelm-aliyun-search"]).toEqual(
+      initialConfig.plugins.entries["helixhelm-aliyun-search"],
+    );
+  });
+
+  it("triggers embeddingReindexNotice when managed embedding dimensions change", async () => {
+    const starDataDir = join(workDir, "star-dim");
+    const serverV1 = sampleServerConfig();
+    const first = await applyManagedCapabilitiesToOpenClawConfig({
+      starDataDir,
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      server: serverV1,
+      aiProxyPort: 41000,
+      localAiToken: "tok_1",
+      signedIn: true,
+    });
+    // First-time setup with no prior embedding should not emit a switch notice
+    expect(first.changed).toBe(true);
+    expect(first.embeddingChanged).toBe(false);
+    expect(first.embeddingReindexNotice).toBeNull();
+
+    // Server changes embedding dimensions from 2560 -> 1536
+    const serverV2 = sampleServerConfig({
+      embedding: {
+        enabled: true,
+        model: "vendor/text-embedding-4b",
+        dimensions: 1536,
+      },
+    });
+    const second = await applyManagedCapabilitiesToOpenClawConfig({
+      starDataDir,
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      server: serverV2,
+      aiProxyPort: 41000,
+      localAiToken: "tok_1",
+      signedIn: true,
+    });
+    expect(second.embeddingChanged).toBe(true);
+    expect(second.embeddingReindexNotice).toContain("2560d");
+    expect(second.embeddingReindexNotice).toContain("1536d");
+  });
+
+  it("never overwrites a BYOK model the user manually configured in Star when toggling BYOK", async () => {
+    const starDataDir = join(workDir, "star-manual-byok");
+    const configFile = await seedOpenClawConfig(starDataDir, {
+      agents: { defaults: { model: "anthropic/claude-sonnet" } },
+      memory: {
+        search: { enabled: true, provider: "ollama", model: "nomic-embed-text" },
+      },
+      tools: { web: { search: { enabled: true, provider: "tavily" } } },
+    });
+
+    const result = await applyManagedCapabilitiesToOpenClawConfig({
+      starDataDir,
+      modes: { llm: "byok", embedding: "byok", webSearch: "byok" },
+      server: sampleServerConfig(),
+      aiProxyPort: 41000,
+      localAiToken: "tok_1",
+      signedIn: true,
+    });
+
+    const after = JSON.parse(await readFile(configFile, "utf8")) as Record<
+      string,
+      any
+    >;
+    expect(after.agents.defaults.model).toBe("anthropic/claude-sonnet");
+    expect(after.memory.search.provider).toBe("ollama");
+    expect(after.tools.web.search.provider).toBe("tavily");
+    expect(result.embeddingChanged).toBe(false);
+  });
+
+  it("removes bayclaw-managed provider when signed out while keeping BYOK providers", async () => {
+    const starDataDir = join(workDir, "star-signed-out");
+    const configFile = await seedOpenClawConfig(starDataDir, {
+      models: {
+        providers: {
+          openai: { apiKey: "sk-keep-me" },
+          "bayclaw-managed": { apiKey: "old-token", baseUrl: "http://127.0.0.1:1/v1" },
+        },
+      },
+      plugins: {
+        entries: {
+          "helixhelm-aliyun-search": { enabled: true, config: { apiKey: "ali-key" } },
+          "helixhelm-managed-search": {
+            enabled: true,
+            config: { webSearch: { endpoint: "http://127.0.0.1:1/search", apiKey: "old-token" } },
+          },
+        },
+      },
+    });
+
+    const result = await applyManagedCapabilitiesToOpenClawConfig({
+      starDataDir,
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      server: sampleServerConfig(),
+      aiProxyPort: 41000,
+      localAiToken: "tok_1",
+      signedIn: false,
+    });
+    expect(result.changed).toBe(true);
+
+    const after = JSON.parse(await readFile(configFile, "utf8")) as Record<
+      string,
+      any
+    >;
+    expect(after.models.providers["bayclaw-managed"]).toBeUndefined();
+    expect(after.models.providers.openai).toEqual({ apiKey: "sk-keep-me" });
+    expect(after.plugins.entries["helixhelm-managed-search"].enabled).toBe(false);
+    expect(after.plugins.entries["helixhelm-managed-search"].config.webSearch.apiKey).toBe("");
+    expect(after.plugins.entries["helixhelm-aliyun-search"]).toEqual({
+      enabled: true,
+      config: { apiKey: "ali-key" },
+    });
+  });
+
+  it("refuses to write through a symlinked openclaw.json", async () => {
+    const starDataDir = join(workDir, "star-symlink");
+    const realTarget = join(workDir, "outside.json");
+    await writeFile(realTarget, "{}", "utf8");
+    await mkdir(join(starDataDir, "openclaw"), { recursive: true });
+    await symlink(realTarget, openClawConfigPath(starDataDir));
+
+    await expect(
+      applyManagedCapabilitiesToOpenClawConfig({
+        starDataDir,
+        modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+        server: sampleServerConfig(),
+        aiProxyPort: 41000,
+        localAiToken: "tok_1",
+        signedIn: true,
+      }),
+    ).rejects.toThrow(/symlink/i);
+  });
+});
+
+describe("ManagedCapabilitiesController", () => {
+  it("never exposes PAT or localAiToken in snapshots or cache, and handles offline fallback", async () => {
+    const userDataDir = join(workDir, "userData");
+    const starDataDir = join(workDir, "star-data");
+    const secretPat = "mul_super_secret_pat_999";
+    const secretLocalToken = "local_super_secret_hex_888";
+
+    let currentPat: string | null = secretPat;
+    let persistedModes: StarCapabilitiesConfig | null = null;
+    const proxyTokens: Array<string | null> = [];
+    const snapshots: ManagedCapabilitiesSnapshot[] = [];
+    const onOpenClawChanged = vi.fn();
+
+    const serverConfig = sampleServerConfig();
+    const requestJson = vi.fn().mockResolvedValue({
+      status: 200,
+      body: JSON.stringify(serverConfig),
+    });
+
+    const controller = new ManagedCapabilitiesController({
+      serverUrl: "https://bayclaw.example.com",
+      allowSelfSignedCert: false,
+      userDataDir,
+      starDataDir,
+      getPat: async () => currentPat,
+      getLocalProxyInfo: () => ({
+        port: 49999,
+        token: secretLocalToken,
+        baseUrl: "http://127.0.0.1:49999",
+      }),
+      onUpdateProxyAuthToken: (pat) => {
+        proxyTokens.push(pat);
+      },
+      requestJson,
+      persistModes: async (modes) => {
+        persistedModes = modes;
+      },
+      onOpenClawConfigChanged: onOpenClawChanged,
+      onChanged: (snapshot) => {
+        snapshots.push(snapshot);
+      },
+      now: () => new Date("2026-12-06T14:00:00.000Z"),
+    });
+
+    const initial = await controller.initialize();
+    expect(initial.status).toBe("ready");
+    expect(initial.localProxyUrl).toBe("http://127.0.0.1:49999");
+    expect(initial.modes).toEqual({
+      llm: "managed",
+      embedding: "managed",
+      webSearch: "managed",
+    });
+
+    // Verify zero secret leakage in snapshots and cache file
+    for (const snap of [initial, ...snapshots, controller.getSnapshot()]) {
+      const serialized = JSON.stringify(snap);
+      expect(serialized).not.toContain(secretPat);
+      expect(serialized).not.toContain(secretLocalToken);
+    }
+    const cacheRaw = await readFile(
+      managedCapabilitiesCachePath(userDataDir),
+      "utf8",
+    );
+    expect(cacheRaw).not.toContain(secretPat);
+    expect(cacheRaw).not.toContain(secretLocalToken);
+
+    // Toggle embedding to BYOK -> persists mode, triggers reindex notice & restart hook
+    const toggled = await controller.setCapabilitiesMode({ embedding: "byok" });
+    expect(persistedModes).toEqual({
+      llm: "managed",
+      embedding: "byok",
+      webSearch: "managed",
+    });
+    expect(toggled.modes.embedding).toBe("byok");
+    expect(toggled.embeddingReindexNotice).toContain("重建记忆索引");
+    expect(onOpenClawChanged).toHaveBeenCalledWith({
+      changed: true,
+      embeddingChanged: true,
+    });
+
+    // Sign out cuts off proxy token immediately
+    currentPat = null;
+    const signedOut = await controller.handleAuthChanged(null);
+    expect(signedOut.status).toBe("signed_out");
+    expect(proxyTokens[proxyTokens.length - 1]).toBeNull();
+
+    // Offline restart with cached config renders status "offline" instead of crashing
+    currentPat = secretPat;
+    const offlineController = new ManagedCapabilitiesController({
+      serverUrl: "https://bayclaw.example.com",
+      allowSelfSignedCert: false,
+      userDataDir,
+      starDataDir,
+      getPat: async () => currentPat,
+      getLocalProxyInfo: () => ({
+        port: 49999,
+        token: secretLocalToken,
+        baseUrl: "http://127.0.0.1:49999",
+      }),
+      requestJson: vi.fn().mockRejectedValue(new Error("ECONNREFUSED")),
+    });
+
+    const offlineSnap = await offlineController.initialize();
+    expect(offlineSnap.status).toBe("offline");
+    expect(offlineSnap.server).toEqual(serverConfig);
+    expect(JSON.stringify(offlineSnap)).not.toContain(secretPat);
+    expect(JSON.stringify(offlineSnap)).not.toContain(secretLocalToken);
+  });
+
+  it("syncOpenClawBeforeStarStart writes config without triggering restart callback", async () => {
+    const userDataDir = join(workDir, "userData-hook");
+    const starDataDir = join(workDir, "star-hook");
+    const onOpenClawChanged = vi.fn();
+
+    const controller = new ManagedCapabilitiesController({
+      serverUrl: "https://bayclaw.example.com",
+      allowSelfSignedCert: false,
+      userDataDir,
+      starDataDir,
+      getPat: async () => "mul_hook_pat",
+      getLocalProxyInfo: () => ({
+        port: 48888,
+        token: "local_hook_tok",
+        baseUrl: "http://127.0.0.1:48888",
+      }),
+      requestJson: vi.fn().mockResolvedValue({
+        status: 200,
+        body: JSON.stringify(sampleServerConfig()),
+      }),
+      onOpenClawConfigChanged: onOpenClawChanged,
+    });
+
+    await controller.syncOpenClawBeforeStarStart();
+    expect(onOpenClawChanged).not.toHaveBeenCalled();
+
+    const written = JSON.parse(
+      await readFile(openClawConfigPath(starDataDir), "utf8"),
+    ) as Record<string, any>;
+    expect(written.models.providers["bayclaw-managed"].baseUrl).toBe(
+      "http://127.0.0.1:48888/v1",
+    );
+    expect(written.models.providers["bayclaw-managed"].apiKey).toBe(
+      "local_hook_tok",
+    );
+  });
+
+  it("renders the managed capabilities panel and privacy notice in setup-page HTML", () => {
+    const html = renderSetupPageHtml();
+    expect(html).toContain("星舵托管能力与个人密钥");
+    expect(html).toContain('id="cap-llm"');
+    expect(html).toContain('id="cap-embedding"');
+    expect(html).toContain('id="cap-web-search"');
+    expect(html).toContain('id="managed-embedding-notice"');
+    expect(html).toContain('id="managed-refresh"');
+    expect(html).toContain(
+      "托管模式下请求经团队受管网关转发，服务端仅统计用量、不留存对话与搜索正文，可随时按项切换为个人密钥。",
+    );
+  });
+});

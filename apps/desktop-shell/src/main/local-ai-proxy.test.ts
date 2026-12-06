@@ -1,0 +1,468 @@
+// @vitest-environment node
+import http from "node:http";
+import net from "node:net";
+import { afterEach, describe, expect, it } from "vitest";
+import { LocalAiProxy } from "./local-ai-proxy";
+
+interface RecordedUpstreamRequest {
+  method: string;
+  url: string;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+}
+
+async function startMockUpstream(
+  handler: (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    body: string,
+  ) => void,
+): Promise<{
+  server: http.Server;
+  url: string;
+  requests: RecordedUpstreamRequest[];
+  close: () => Promise<void>;
+}> {
+  const requests: RecordedUpstreamRequest[] = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      requests.push({
+        method: req.method ?? "",
+        url: req.url ?? "",
+        headers: { ...req.headers },
+        body,
+      });
+      handler(req, res, body);
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Failed to bind mock upstream server");
+  }
+
+  return {
+    server,
+    url: `http://127.0.0.1:${address.port}`,
+    requests,
+    close: async () => {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+      });
+    },
+  };
+}
+
+function httpJsonRequest(
+  url: string,
+  options: {
+    method: string;
+    headers?: Record<string, string>;
+    body?: string;
+  },
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const req = http.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: options.method,
+        headers: options.headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    if (options.body !== undefined) {
+      req.write(options.body);
+    }
+    req.end();
+  });
+}
+
+const cleanups: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop();
+    if (fn) await fn();
+  }
+});
+
+describe("LocalAiProxy", () => {
+  it("binds 127.0.0.1:0 with a 256-bit random token and never exposes the token in baseUrl", async () => {
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+
+    const port = await proxy.start();
+    expect(port).toBeGreaterThan(0);
+    expect(proxy.getPort()).toBe(port);
+    expect(proxy.getBaseUrl()).toBe(`http://127.0.0.1:${port}`);
+    expect(proxy.getLocalToken()).toMatch(/^[a-f0-9]{64}$/);
+    expect(proxy.getBaseUrl()).not.toContain(proxy.getLocalToken());
+  });
+
+  it("rejects missing, malformed, or wrong loopback bearer tokens with 401", async () => {
+    const upstream = await startMockUpstream((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    cleanups.push(() => upstream.close());
+
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    proxy.setAuthToken("mul_valid_pat");
+
+    const base = proxy.getBaseUrl()!;
+
+    const missing = await httpJsonRequest(`${base}/v1/models`, { method: "GET" });
+    expect(missing.status).toBe(401);
+
+    const wrong = await httpJsonRequest(`${base}/v1/models`, {
+      method: "GET",
+      headers: { Authorization: "Bearer wrong-token" },
+    });
+    expect(wrong.status).toBe(401);
+
+    const sameLenWrong = await httpJsonRequest(`${base}/v1/models`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${"0".repeat(proxy.getLocalToken().length)}`,
+      },
+    });
+    expect(sameLenWrong.status).toBe(401);
+
+    const basicScheme = await httpJsonRequest(`${base}/v1/models`, {
+      method: "GET",
+      headers: { Authorization: `Basic ${proxy.getLocalToken()}` },
+    });
+    expect(basicScheme.status).toBe(401);
+
+    expect(upstream.requests).toHaveLength(0);
+  });
+
+  it("returns 401 not_signed_in immediately when PAT is null or cleared", async () => {
+    const upstream = await startMockUpstream((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [] }));
+    });
+    cleanups.push(() => upstream.close());
+
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+
+    const base = proxy.getBaseUrl()!;
+    const auth = { Authorization: `Bearer ${proxy.getLocalToken()}` };
+
+    const signedOut = await httpJsonRequest(`${base}/v1/models`, {
+      method: "GET",
+      headers: auth,
+    });
+    expect(signedOut.status).toBe(401);
+    expect(JSON.parse(signedOut.body)).toEqual({
+      error: {
+        code: "not_signed_in",
+        message: "BayClaw account is not signed in",
+      },
+    });
+    expect(upstream.requests).toHaveLength(0);
+
+    // Sign in -> succeeds
+    proxy.setAuthToken("mul_live_pat_123");
+    const signedIn = await httpJsonRequest(`${base}/v1/models`, {
+      method: "GET",
+      headers: auth,
+    });
+    expect(signedIn.status).toBe(200);
+    expect(upstream.requests).toHaveLength(1);
+
+    // Clear PAT -> instant cutoff
+    proxy.setAuthToken(null);
+    const afterSignOut = await httpJsonRequest(`${base}/v1/models`, {
+      method: "GET",
+      headers: auth,
+    });
+    expect(afterSignOut.status).toBe(401);
+    expect(JSON.parse(afterSignOut.body).error.code).toBe("not_signed_in");
+    expect(upstream.requests).toHaveLength(1);
+  });
+
+  it("enforces the route whitelist, swaps Authorization to PAT, and strips Cookie/Host/hop-by-hop headers", async () => {
+    const upstream = await startMockUpstream((req, res, body) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ method: req.method, url: req.url, body }));
+    });
+    cleanups.push(() => upstream.close());
+
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({
+      serverUrl: upstream.url,
+      endpoints: {
+        llmBasePath: "/api/ai/v1",
+        embeddingBasePath: "/api/ai/embed",
+        searchPath: "/api/ai/search",
+      },
+    });
+    proxy.setAuthToken("mul_secret_pat");
+
+    const base = proxy.getBaseUrl()!;
+    const authHeaders = {
+      Authorization: `Bearer ${proxy.getLocalToken()}`,
+      Cookie: "multica_auth=should-be-stripped",
+      Connection: "keep-alive, x-custom-hop",
+      "X-Custom-Hop": "strip-me",
+      "Content-Type": "application/json",
+    };
+
+    const routes: Array<[string, string, string]> = [
+      ["GET", "/v1/models", "/api/ai/v1/models"],
+      ["POST", "/v1/chat/completions", "/api/ai/v1/chat/completions"],
+      ["POST", "/v1/responses", "/api/ai/v1/responses"],
+      ["POST", "/v1/messages", "/api/ai/v1/messages"],
+      ["POST", "/v1/embeddings", "/api/ai/embed/embeddings"],
+      ["POST", "/search", "/api/ai/search"],
+    ];
+
+    for (const [method, localPath, expectedUpstreamPath] of routes) {
+      const res = await httpJsonRequest(`${base}${localPath}`, {
+        method,
+        headers: authHeaders,
+        ...(method === "POST" ? { body: JSON.stringify({ ok: true }) } : {}),
+      });
+      expect(res.status).toBe(200);
+      const parsed = JSON.parse(res.body) as { url: string; method: string };
+      expect(parsed.method).toBe(method);
+      expect(parsed.url).toBe(expectedUpstreamPath);
+    }
+
+    // Verify headers seen by upstream
+    const first = upstream.requests[0]!;
+    expect(first.headers.authorization).toBe("Bearer mul_secret_pat");
+    expect(first.headers.cookie).toBeUndefined();
+    expect(first.headers["x-custom-hop"]).toBeUndefined();
+
+    // Non-whitelisted routes and methods return 404
+    const unknownPath = await httpJsonRequest(`${base}/v1/files`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${proxy.getLocalToken()}` },
+    });
+    expect(unknownPath.status).toBe(404);
+
+    const wrongMethod = await httpJsonRequest(`${base}/search`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${proxy.getLocalToken()}` },
+    });
+    expect(wrongMethod.status).toBe(404);
+  });
+
+  it("streams SSE chunks without buffering", async () => {
+    let releaseSecondChunk: (() => void) | null = null;
+    const secondChunkGate = new Promise<void>((resolve) => {
+      releaseSecondChunk = resolve;
+    });
+
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+      });
+      res.flushHeaders();
+      res.write("data: {\"delta\":\"hello\"}\n\n");
+      void secondChunkGate.then(() => {
+        res.write("data: {\"delta\":\"world\"}\n\n");
+        res.write("data: [DONE]\n\n");
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("no addr");
+    cleanups.push(
+      () =>
+        new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections?.();
+        }),
+    );
+
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: `http://127.0.0.1:${addr.port}` });
+    proxy.setAuthToken("mul_sse_pat");
+
+    const received: string[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const parsed = new URL(`${proxy.getBaseUrl()}/v1/chat/completions`);
+      const req = http.request(
+        {
+          hostname: parsed.hostname,
+          port: parsed.port,
+          path: parsed.pathname,
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${proxy.getLocalToken()}`,
+            "Content-Type": "application/json",
+          },
+        },
+        (res) => {
+          expect(res.statusCode).toBe(200);
+          expect(res.headers["content-type"]).toContain("text/event-stream");
+          res.on("data", (chunk: Buffer) => {
+            const text = chunk.toString("utf8");
+            received.push(text);
+            // First chunk MUST arrive before we release the second chunk.
+            if (text.includes("hello") && releaseSecondChunk) {
+              const fn = releaseSecondChunk;
+              releaseSecondChunk = null;
+              fn();
+            }
+          });
+          res.on("end", () => resolve());
+          res.on("error", reject);
+        },
+      );
+      req.on("error", reject);
+      req.end(JSON.stringify({ stream: true }));
+    });
+
+    const combined = received.join("");
+    expect(combined).toContain("hello");
+    expect(combined).toContain("world");
+    expect(combined).toContain("[DONE]");
+  });
+
+  it("aborts the upstream request immediately when the local client disconnects mid-stream", async () => {
+    let markUpstreamAborted: (() => void) | null = null;
+    const upstreamAborted = new Promise<void>((resolve) => {
+      markUpstreamAborted = resolve;
+    });
+
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.flushHeaders();
+      res.write("data: {\"delta\":\"chunk1\"}\n\n");
+      res.on("close", () => {
+        if (!res.writableEnded) {
+          markUpstreamAborted?.();
+        }
+      });
+      req.on("aborted", () => {
+        markUpstreamAborted?.();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("no addr");
+    cleanups.push(
+      () =>
+        new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections?.();
+        }),
+    );
+
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: `http://127.0.0.1:${addr.port}` });
+    proxy.setAuthToken("mul_abort_pat");
+
+    const parsed = new URL(`${proxy.getBaseUrl()}/v1/chat/completions`);
+    const clientReq = http.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port,
+        path: parsed.pathname,
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${proxy.getLocalToken()}`,
+          "Content-Type": "application/json",
+        },
+      },
+      (res) => {
+        res.once("data", () => {
+          // Disconnect abruptly after receiving the first SSE chunk.
+          clientReq.destroy();
+          res.destroy();
+        });
+      },
+    );
+    clientReq.on("error", () => undefined);
+    clientReq.end(JSON.stringify({ stream: true }));
+
+    // Upstream must observe the disconnect promptly (not hang until timeout).
+    await Promise.race([
+      upstreamAborted,
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error("Upstream was not aborted")), 3000),
+      ),
+    ]);
+  });
+
+  it("ignores HTTP_PROXY/HTTPS_PROXY env vars and supports injected createConnection", async () => {
+    const upstream = await startMockUpstream((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ direct: true }));
+    });
+    cleanups.push(() => upstream.close());
+
+    const prevHttpProxy = process.env.HTTP_PROXY;
+    const prevHttpsProxy = process.env.HTTPS_PROXY;
+    process.env.HTTP_PROXY = "http://127.0.0.1:1";
+    process.env.HTTPS_PROXY = "http://127.0.0.1:1";
+    cleanups.push(async () => {
+      if (prevHttpProxy === undefined) delete process.env.HTTP_PROXY;
+      else process.env.HTTP_PROXY = prevHttpProxy;
+      if (prevHttpsProxy === undefined) delete process.env.HTTPS_PROXY;
+      else process.env.HTTPS_PROXY = prevHttpsProxy;
+    });
+
+    let customConnectionCalls = 0;
+    const proxy = new LocalAiProxy({
+      caCertPath: null,
+      createConnection: (options, callback) => {
+        customConnectionCalls += 1;
+        return net.createConnection(
+          options as net.NetConnectOpts,
+          callback as (() => void) | undefined,
+        );
+      },
+    });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    proxy.setAuthToken("mul_direct_pat");
+
+    const res = await httpJsonRequest(`${proxy.getBaseUrl()}/v1/models`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${proxy.getLocalToken()}` },
+    });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body)).toEqual({ direct: true });
+    expect(customConnectionCalls).toBe(1);
+  });
+});

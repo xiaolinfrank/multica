@@ -584,6 +584,7 @@ describe("UnifiedAuthManager", () => {
       identity: { userId: string; email: string; displayName: string },
     ) => Promise<{ ok: boolean; setCookies: string[] }>;
     onChanged?: (snapshot: unknown) => void;
+    onAuthTokenChanged?: (pat: string | null) => void;
     now?: () => Date;
   }) {
     const requestJsonMock = requestJson(overrides.route);
@@ -600,6 +601,9 @@ describe("UnifiedAuthManager", () => {
         ? { applyOwnerIdentity: overrides.applyOwnerIdentity }
         : {}),
       ...(overrides.onChanged ? { onChanged: overrides.onChanged } : {}),
+      ...(overrides.onAuthTokenChanged
+        ? { onAuthTokenChanged: overrides.onAuthTokenChanged }
+        : {}),
       ...(overrides.now ? { now: overrides.now } : {}),
       expiresInDays: 90,
     });
@@ -859,5 +863,61 @@ describe("UnifiedAuthManager", () => {
     await vi.advanceTimersByTimeAsync(1000);
     await vi.waitFor(() => expect(links).toBe(1));
     manager.dispose();
+  });
+
+  it("exposes getActivePat internally and notifies onAuthTokenChanged on login, renewal, and unlink without leaking PAT into snapshots", async () => {
+    const homeDir = await makeTempDir();
+    const userDataDir = await makeTempDir();
+    const tokenEvents: Array<string | null> = [];
+    const snapshots: unknown[] = [];
+
+    const route = (url: string): UnifiedAuthHttpResponse => {
+      if (url.endsWith("/api/desktop/session-link")) {
+        return { status: 200, body: jsonBody(linkPayload) };
+      }
+      if (url.endsWith("/api/tokens/current/renew")) {
+        return {
+          status: 200,
+          body: jsonBody({ renewed: true, expires_at: "2027-06-01T00:00:00Z" }),
+        };
+      }
+      if (url.endsWith("/api/desktop/session-unlink")) {
+        return { status: 200, body: jsonBody({ ok: true }) };
+      }
+      throw new Error(`unexpected ${url}`);
+    };
+
+    const { manager } = createManager({
+      homeDir,
+      userDataDir,
+      cookies: async () => sessionCookies,
+      route,
+      onChanged: (snap) => snapshots.push(snap),
+      onAuthTokenChanged: (pat) => tokenEvents.push(pat),
+      now: () => new Date("2026-12-31T12:00:00Z"),
+    });
+
+    await manager.syncFromSession();
+    expect(await manager.getActivePat()).toBe("mul_secret_token_value");
+    expect(tokenEvents).toEqual(["mul_secret_token_value"]);
+
+    await manager.renewIfNeeded();
+    expect(await manager.getActivePat()).toBe("mul_secret_token_value");
+    expect(tokenEvents).toEqual([
+      "mul_secret_token_value",
+      "mul_secret_token_value",
+    ]);
+
+    await manager.unlinkDevice();
+    expect(await manager.getActivePat()).toBeNull();
+    expect(tokenEvents).toEqual([
+      "mul_secret_token_value",
+      "mul_secret_token_value",
+      null,
+    ]);
+
+    for (const snap of [manager.getSnapshot(), ...snapshots]) {
+      expect(JSON.stringify(snap)).not.toContain("mul_secret_token_value");
+    }
   });
 });
