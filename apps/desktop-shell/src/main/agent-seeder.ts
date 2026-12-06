@@ -40,13 +40,15 @@ export interface BundledCaCertManifest {
 }
 
 export interface BundleManifest {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   appVersion: string;
   cli: BundledCliManifest | null;
   skills: BundledSkillManifest[];
   caCert?: BundledCaCertManifest | null;
   /** Optional bundled `hc` (herdr-core) binary; absent is valid. */
   herdrCore?: BundledCliManifest | null;
+  /** Optional bundled `bayclaw-netd` sidecar binary; absent is valid. */
+  netd?: BundledCliManifest | null;
 }
 
 export interface AgentSkillTarget {
@@ -1810,7 +1812,7 @@ export function readBundleManifest(
     return { manifest: null, error: "Invalid bundle manifest" };
   }
   const candidate = parsed as Partial<BundleManifest>;
-  if (candidate.schemaVersion !== 1) {
+  if (candidate.schemaVersion !== 1 && candidate.schemaVersion !== 2) {
     return { manifest: null, error: "Unsupported bundle manifest schema" };
   }
 
@@ -1898,14 +1900,38 @@ export function readBundleManifest(
     };
   }
 
+  let netd: BundledCliManifest | null = null;
+  if (candidate.netd !== null && candidate.netd !== undefined) {
+    const raw = candidate.netd as Partial<BundledCliManifest>;
+    if (
+      typeof raw.relativePath !== "string" ||
+      (raw.sha256 !== undefined && typeof raw.sha256 !== "string") ||
+      !resolveInside(resourcesDir, raw.relativePath)
+    ) {
+      return {
+        manifest: null,
+        error: "Bundle manifest references a path outside the resources directory",
+      };
+    }
+    netd = {
+      relativePath: raw.relativePath,
+      version: typeof raw.version === "string" ? raw.version : "unknown",
+      commit: typeof raw.commit === "string" ? raw.commit : "unknown",
+      ...(typeof raw.sha256 === "string" && raw.sha256 ? { sha256: raw.sha256 } : {}),
+      platform: typeof raw.platform === "string" ? raw.platform : "",
+      arch: typeof raw.arch === "string" ? raw.arch : "",
+    };
+  }
+
   return {
     manifest: {
-      schemaVersion: 1,
+      schemaVersion: candidate.schemaVersion,
       appVersion: typeof candidate.appVersion === "string" ? candidate.appVersion : "",
       cli,
       skills: skills as BundledSkillManifest[],
       ...(caCert ? { caCert } : {}),
       ...(herdrCore ? { herdrCore } : {}),
+      ...(netd ? { netd } : {}),
     },
   };
 }

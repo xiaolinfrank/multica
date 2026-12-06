@@ -1087,6 +1087,11 @@ export interface UnifiedAuthManagerOptions {
    * Never forward this value to any renderer or snapshot.
    */
   onAuthTokenChanged?: (pat: string | null) => void;
+  /**
+   * Returns true when the device is completely offline so transient missing
+   * browser session cookies do not wipe a valid historical unified-auth cache.
+   */
+  isOffline?: () => boolean;
   fs?: Partial<UnifiedAuthFs>;
   now?: () => Date;
   expiresInDays?: number;
@@ -1414,6 +1419,25 @@ export class UnifiedAuthManager {
     const session = extractBayClawSessionCookies(cookies);
 
     if (!session) {
+      if (
+        state?.user &&
+        state.serverUrl === this.options.serverUrl &&
+        this.options.isOffline?.() === true
+      ) {
+        const token = await this.readProfileToken();
+        this.updateActivePat(token);
+        this.set({
+          status: "signed_in",
+          user: state.user,
+          workspaces: state.workspaces,
+          activeWorkspaceId: state.activeWorkspaceId,
+          profileLinked: token !== null,
+          tokenExpiresAt: state.tokenExpiresAt,
+          lastSyncedAt: state.lastSyncedAt,
+          serverUrl: state.serverUrl,
+        });
+        return this.getSnapshot();
+      }
       if (state?.user) return this.performClear("signed_out");
       this.updateActivePat(null);
       this.set({

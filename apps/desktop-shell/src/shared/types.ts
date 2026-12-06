@@ -98,6 +98,39 @@ export interface HerdrConfig {
   autoDiscoverAgents: boolean;
 }
 
+export interface TunnelConfig {
+  /** Enable app-scoped LAN-direct + tsnet seamless tunnel via bayclaw-netd. */
+  enabled: boolean;
+  /** Canonical hostname routed through bayclaw-netd (e.g. "bayclaw.example.com"). */
+  canonicalHost?: string;
+  /** Office LAN direct host:port (e.g. "10.0.0.10:13000"). */
+  lanAddr?: string;
+  /** Optional public bootstrap login URL for first-time off-site sign-in. */
+  bootstrapAuthUrl?: string;
+}
+
+export type NetworkTransportState =
+  | "disabled"
+  | "starting"
+  | "lan"
+  | "tsnet_p2p"
+  | "tsnet_derp"
+  | "offline"
+  | "error";
+
+export interface NetworkTransportSnapshot {
+  state: NetworkTransportState;
+  enrolled: boolean;
+  tunnelReady: boolean;
+  relay: string | null;
+  lanBlockedByOSPermission: boolean;
+  canonicalHost: string | null;
+  proxyPort: number | null;
+  rttMs: number | null;
+  lastCheckedAt: string | null;
+  error?: string;
+}
+
 /** The persisted runtime configuration of the desktop shell. */
 export interface ShellConfig {
   /**
@@ -118,6 +151,8 @@ export interface ShellConfig {
   star?: StarConfig;
   /** Herdr local-agent orchestration configuration. */
   herdr?: HerdrConfig;
+  /** App-scoped LAN-direct + tsnet seamless tunnel configuration. */
+  tunnel?: TunnelConfig;
 }
 
 /** Lifecycle of the Star runtime as observed by the shell supervisor. */
@@ -345,6 +380,9 @@ export interface ShellViewBadgeSummary {
   unifiedAuthStatus?: UnifiedAuthStatus;
   unifiedUserName?: string | null;
   unifiedUserEmail?: string | null;
+  /** Drives the minimal 8px rail network dot when tunnel mode is enabled. */
+  tunnelEnabled?: boolean;
+  networkTransport?: NetworkTransportSnapshot;
 }
 
 /**

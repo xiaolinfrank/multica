@@ -68,6 +68,22 @@ describe("renderRailPageHtml", () => {
     expect(html).toContain("--star: #ff9f6e");
     expect(html).toContain("--bayclaw: #5aa9ff");
   });
+
+  it("renders a minimal 8px tunnel network status dot with formal Chinese tooltips", () => {
+    expect(html).toContain('id="network-indicator"');
+    expect(html).toContain('id="network-dot"');
+    expect(html).toContain("width: 8px");
+    expect(html).toContain("height: 8px");
+    expect(html).toContain("tunnelEnabled");
+    expect(html).toContain("networkTransport");
+    expect(html).toContain("内网直连");
+    expect(html).toContain("P2P 隧道直连");
+    expect(html).toContain("加密中继隧道");
+    expect(html).toContain("当前离线");
+    expect(html).toContain(
+      "本地网络权限未开启，请在系统设置 → 隐私与安全性 → 本地网络中允许 BayClaw",
+    );
+  });
 });
 
 describe("writeRailPageFile", () => {

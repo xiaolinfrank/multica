@@ -26,6 +26,8 @@ import type {
   ManagedCapabilitiesSnapshot,
   MonitorSnapshot,
   NativeNotificationPayload,
+  NetworkTransportSnapshot,
+  NetworkTransportState,
   OpenLocalPathOptions,
   OpenLocalPathResult,
   ShellConfig,
@@ -90,9 +92,23 @@ import {
   resolveStarProfileName,
   startStarCliConsentLogin,
 } from "./star-cli-link";
-import { UnifiedAuthManager } from "./unified-auth";
-import { LocalAiProxy } from "./local-ai-proxy";
+import {
+  UnifiedAuthManager,
+  extractBayClawSessionCookies,
+  linkDesktopSessionWithServer,
+  readUnifiedAuthState,
+} from "./unified-auth";
+import { LocalAiProxy, type LocalAiProxyUpstreamConfig } from "./local-ai-proxy";
 import { ManagedCapabilitiesController } from "./managed-capabilities";
+import {
+  NetdSupervisor,
+  buildCanonicalServerUrl,
+  defaultNetworkTransportSnapshot,
+  resolveEffectiveCanonicalHost,
+  shouldAllowOfflineStarAccess,
+  shouldSkipBackgroundLargeDownload,
+  shouldUseBootstrapAuth,
+} from "./netd-supervisor";
 import {
   buildEnableStarConfig,
   formatStarUpgradePrompt,
@@ -122,7 +138,10 @@ import {
 import { installContextMenu } from "./context-menu";
 import { downloadUrlSafely, installDownloadHandler } from "./downloads";
 import { buildApplicationMenuTemplate } from "./menu";
-import { openNasPathSafely } from "./nas-path";
+import {
+  EXTERNAL_TUNNEL_NAS_UNAVAILABLE_MESSAGE,
+  openNasPathSafely,
+} from "./nas-path";
 import { installSessionPermissionHandlers } from "./permissions";
 import { fetchCollabSpaceHost } from "./server-config";
 import {
@@ -211,7 +230,16 @@ let unifiedAuth: UnifiedAuthManager | null = null;
 let unifiedAuthRenewTimer: ReturnType<typeof setInterval> | null = null;
 let localAiProxy: LocalAiProxy | null = null;
 let localAiProxyStartPromise: Promise<number | null> | null = null;
+let lastLocalAiProxyUpstream: LocalAiProxyUpstreamConfig | null = null;
 let managedCapabilities: ManagedCapabilitiesController | null = null;
+let netdSupervisor: NetdSupervisor | null = null;
+let currentPacScript: string | null = null;
+let netdEverConfiguredProxy = false;
+let activeBootstrapAuthUrl: string | null = null;
+let bootstrapEnrollInFlight = false;
+let lastOnlineFlag: boolean | null = null;
+let networkOnlineWatchTimer: ReturnType<typeof setInterval> | null = null;
+const NETWORK_ONLINE_POLL_INTERVAL_MS = 5000;
 const UNIFIED_AUTH_COOKIE_NAMES = new Set([
   "multica_auth",
   "multica_csrf",
@@ -255,6 +283,10 @@ const updateScheduler = new UpdateCheckScheduler({
 });
 const onSystemResume = (): void => {
   updateScheduler.onSystemResume();
+  void netdSupervisor?.probeNow().catch(() => undefined);
+};
+const onScreenUnlock = (): void => {
+  void netdSupervisor?.probeNow().catch(() => undefined);
 };
 /** Close hides instead of destroying until a real quit is under way. */
 let isQuitting = false;
@@ -290,9 +322,304 @@ let mainNetTransport: ElectronNetTransport | null = null;
  */
 function getMainNetTransport(): ElectronNetTransport {
   if (!mainNetTransport) {
-    mainNetTransport = createElectronNetTransport({ net, session });
+    mainNetTransport = createElectronNetTransport(
+      { net, session },
+      {
+        getProxyConfig: () => {
+          if (currentPacScript) {
+            return { mode: "pac_script", pacScript: currentPacScript };
+          }
+          if (netdEverConfiguredProxy) {
+            return { mode: "direct" };
+          }
+          return null;
+        },
+      },
+    );
   }
   return mainNetTransport;
+}
+
+function currentNetworkTransportSnapshot(): NetworkTransportSnapshot {
+  return (
+    netdSupervisor?.getSnapshot() ??
+    defaultNetworkTransportSnapshot({ state: "disabled" })
+  );
+}
+
+function currentNetworkTransportState(): NetworkTransportState {
+  return currentNetworkTransportSnapshot().state;
+}
+
+function broadcastNetworkStatus(): void {
+  const snapshot = currentNetworkTransportSnapshot();
+  if (setupWindow && !setupWindow.isDestroyed()) {
+    setupWindow.webContents.send("shell:network-status-changed", snapshot);
+  }
+  broadcastBadgeSummary();
+}
+
+function applyLocalAiProxyUpstream(
+  upstream: LocalAiProxyUpstreamConfig | null,
+): void {
+  lastLocalAiProxyUpstream = upstream;
+  if (!upstream) {
+    localAiProxy?.setUpstreamConfig(null);
+    return;
+  }
+  const createConnection = netdSupervisor?.getCreateConnectionForServerUrl(
+    upstream.serverUrl,
+  );
+  localAiProxy?.setUpstreamConfig({
+    ...upstream,
+    ...(createConnection ? { createConnection } : {}),
+  });
+}
+
+async function applyProxyAcrossAllSessions(
+  pacScript: string | null,
+  config: ShellConfig | null,
+): Promise<void> {
+  currentPacScript = pacScript;
+  if (pacScript) {
+    netdEverConfiguredProxy = true;
+  }
+
+  const bayclawSes = getBayClawSession();
+  if (pacScript) {
+    await bayclawSes
+      .setProxy({ mode: "pac_script", pacScript })
+      .catch((error: unknown) => {
+        console.warn("[desktop-shell] Failed to apply PAC to persist:bayclaw:", error);
+      });
+  } else if (netdEverConfiguredProxy) {
+    await bayclawSes.setProxy({ mode: "system" }).catch(() => undefined);
+  }
+
+  const insecureHosts =
+    config?.allowSelfSignedCert === true && serverHostOf(config.serverUrl)
+      ? [serverHostOf(config.serverUrl)]
+      : [];
+  await getMainNetTransport()
+    .reapplyProxy(insecureHosts)
+    .catch((error) => {
+      console.warn("[desktop-shell] Failed to reapply PAC across net partitions:", error);
+    });
+
+  if (lastLocalAiProxyUpstream) {
+    applyLocalAiProxyUpstream(lastLocalAiProxyUpstream);
+  }
+}
+
+function stopNetworkOnlineWatcher(): void {
+  if (networkOnlineWatchTimer) {
+    clearInterval(networkOnlineWatchTimer);
+    networkOnlineWatchTimer = null;
+  }
+  lastOnlineFlag = null;
+}
+
+function startNetworkOnlineWatcher(): void {
+  stopNetworkOnlineWatcher();
+  lastOnlineFlag = net.isOnline();
+  networkOnlineWatchTimer = setInterval(() => {
+    const nextOnline = net.isOnline();
+    if (lastOnlineFlag !== null && nextOnline !== lastOnlineFlag) {
+      lastOnlineFlag = nextOnline;
+      void netdSupervisor?.probeNow().catch(() => undefined);
+    } else {
+      lastOnlineFlag = nextOnline;
+    }
+  }, NETWORK_ONLINE_POLL_INTERVAL_MS);
+  networkOnlineWatchTimer.unref?.();
+}
+
+async function stopNetd(): Promise<void> {
+  stopNetworkOnlineWatcher();
+  activeBootstrapAuthUrl = null;
+  bootstrapEnrollInFlight = false;
+  const supervisor = netdSupervisor;
+  netdSupervisor = null;
+  if (supervisor) {
+    await supervisor.stop().catch(() => undefined);
+  }
+  if (currentPacScript !== null || netdEverConfiguredProxy) {
+    await applyProxyAcrossAllSessions(null, currentConfig);
+  }
+  broadcastNetworkStatus();
+}
+
+async function triggerAutoTunnelEnroll(
+  pat: string | null,
+  overrideServerUrl?: string,
+): Promise<boolean> {
+  const config = currentConfig;
+  if (!config || config.tunnel?.enabled !== true || !netdSupervisor) {
+    return false;
+  }
+  const token = typeof pat === "string" ? pat.trim() : "";
+  if (!token) return false;
+
+  const targetServerUrl = overrideServerUrl ?? config.serverUrl;
+  const allowSelfSignedCert = overrideServerUrl ? false : config.allowSelfSignedCert;
+  const result = await netdSupervisor.enrollIfNeeded({
+    serverUrl: targetServerUrl,
+    pat: token,
+    deviceName: os.hostname(),
+    allowSelfSignedCert,
+    requestJson: (url, options) => getMainNetTransport().requestJson(url, options),
+  });
+  return result.enrolled;
+}
+
+async function revokeTunnelBestEffort(pat: string | null): Promise<void> {
+  if (!netdSupervisor) return;
+  const config = currentConfig;
+  await netdSupervisor
+    .revokeAndReset({
+      serverUrl: config?.serverUrl ?? null,
+      pat,
+      allowSelfSignedCert: config?.allowSelfSignedCert === true,
+      requestJson: (url, options) => getMainNetTransport().requestJson(url, options),
+    })
+    .catch(() => undefined);
+}
+
+function maybeUnlockOfflineStarFromCache(config: ShellConfig): void {
+  if (bayclawAuthUnlocked || !shouldGateDesktopOnBayClawLogin(config)) return;
+  void readUnifiedAuthState(app.getPath("userData"))
+    .then((cached) => {
+      const allowed = shouldAllowOfflineStarAccess({
+        config,
+        hasAuthCookie: false,
+        networkState: currentNetworkTransportState(),
+        cachedAuth: cached
+          ? {
+              serverUrl: cached.serverUrl,
+              hasUser: cached.user !== null,
+              tokenExpiresAt: cached.tokenExpiresAt,
+            }
+          : null,
+      });
+      if (allowed) {
+        updateBayClawAuthGate(true);
+        if (config.star?.enabled === true) {
+          setActiveView("star");
+        }
+      }
+    })
+    .catch(() => undefined);
+}
+
+function handleNetworkStatusTransition(snapshot: NetworkTransportSnapshot): void {
+  const config = currentConfig;
+  if (!config) return;
+  if (snapshot.state === "offline" && !bayclawAuthUnlocked) {
+    maybeUnlockOfflineStarFromCache(config);
+    const bootstrapUrl = shouldUseBootstrapAuth({
+      tunnel: config.tunnel,
+      networkSnapshot: snapshot,
+      isSignedIn: bayclawAuthUnlocked,
+    });
+    if (bootstrapUrl && activeBootstrapAuthUrl !== bootstrapUrl) {
+      activeBootstrapAuthUrl = bootstrapUrl;
+      const contents = bayclawContents();
+      if (contents && !contents.isDestroyed()) {
+        void contents.loadURL(bootstrapUrl).catch(() => undefined);
+      }
+    }
+  }
+}
+
+async function handleBootstrapLoginComplete(bootstrapUrl: string): Promise<void> {
+  if (bootstrapEnrollInFlight) return;
+  const config = currentConfig;
+  if (!config || !netdSupervisor || activeBootstrapAuthUrl !== bootstrapUrl) return;
+
+  bootstrapEnrollInFlight = true;
+  try {
+    const cookies = await getBayClawSession().cookies.get({ url: bootstrapUrl });
+    const sessionCookies = extractBayClawSessionCookies(
+      cookies.map((c) => ({ name: c.name, value: c.value })),
+    );
+    if (!sessionCookies) return;
+
+    const link = await linkDesktopSessionWithServer({
+      serverUrl: bootstrapUrl,
+      cookieHeader: sessionCookies.cookieHeader,
+      csrfToken: sessionCookies.csrfToken,
+      deviceName: os.hostname(),
+      profileName: starProfileName(),
+      allowSelfSignedCert: false,
+      expectedHost: serverHostOf(bootstrapUrl),
+      requestJson: (url, options) => getMainNetTransport().requestJson(url, options),
+    });
+    if (link.kind !== "linked") return;
+
+    const enrolled = await netdSupervisor.enrollIfNeeded({
+      serverUrl: bootstrapUrl,
+      pat: link.token,
+      patId: link.tokenId,
+      deviceName: os.hostname(),
+      allowSelfSignedCert: false,
+      requestJson: (url, options) => getMainNetTransport().requestJson(url, options),
+    });
+    if (!enrolled.enrolled) return;
+
+    await netdSupervisor.probeNow().catch(() => undefined);
+    activeBootstrapAuthUrl = null;
+    const pacScript = netdSupervisor.getPacScript();
+    if (pacScript) {
+      await applyProxyAcrossAllSessions(pacScript, config);
+    }
+
+    const canonicalUrl = buildCanonicalServerUrl(config);
+    const contents = bayclawContents();
+    if (contents && !contents.isDestroyed()) {
+      await contents.loadURL(canonicalUrl).catch(() => undefined);
+    }
+    unifiedAuth?.scheduleSync();
+  } catch (error) {
+    console.warn("[desktop-shell] Off-site bootstrap tunnel enrollment failed:", error);
+  } finally {
+    bootstrapEnrollInFlight = false;
+  }
+}
+
+async function startOrReconcileNetd(config: ShellConfig): Promise<void> {
+  if (config.tunnel?.enabled !== true) {
+    await stopNetd();
+    return;
+  }
+
+  await stopNetd();
+  const supervisor = new NetdSupervisor({
+    userDataDir: app.getPath("userData"),
+    resourcesDir: process.resourcesPath,
+    env: process.env,
+    platform: process.platform,
+    onProxyReady: ({ pacScript }) => {
+      void applyProxyAcrossAllSessions(pacScript, currentConfig).catch(() => undefined);
+    },
+    onStatusChange: (snapshot) => {
+      broadcastNetworkStatus();
+      handleNetworkStatusTransition(snapshot);
+    },
+  });
+  netdSupervisor = supervisor;
+
+  await supervisor.start(config.tunnel, {
+    fallbackCanonicalHost: resolveEffectiveCanonicalHost(config),
+  });
+  const pacScript = supervisor.getPacScript();
+  if (pacScript) {
+    await applyProxyAcrossAllSessions(pacScript, config);
+  }
+  if (supervisor.getSnapshot().state === "starting") {
+    await supervisor.probeNow().catch(() => undefined);
+  }
+  startNetworkOnlineWatcher();
+  broadcastNetworkStatus();
 }
 
 /** The configured server's `host[:port]`, or "" when the URL is unparsable. */
@@ -702,7 +1029,11 @@ function createUnifiedAuthManager(): UnifiedAuthManager | null {
     onAuthTokenChanged: (pat) => {
       localAiProxy?.setAuthToken(pat);
       void managedCapabilities?.handleAuthChanged(pat).catch(() => undefined);
+      if (pat) {
+        void triggerAutoTunnelEnroll(pat).catch(() => undefined);
+      }
     },
+    isOffline: () => currentNetworkTransportState() === "offline" || !net.isOnline(),
   });
 }
 
@@ -767,7 +1098,7 @@ function startManagedCapabilities(): void {
   const config = currentConfig;
   if (!config) return;
   const caCertPath = defaultBayClawCaCertPath();
-  localAiProxy?.setUpstreamConfig({
+  applyLocalAiProxyUpstream({
     serverUrl: config.serverUrl,
     allowSelfSignedCert: config.allowSelfSignedCert,
     caCertPath,
@@ -792,7 +1123,7 @@ function startManagedCapabilities(): void {
       baseUrl: localAiProxy?.getBaseUrl() ?? null,
     }),
     onUpdateProxyUpstream: (upstream) => {
-      localAiProxy?.setUpstreamConfig(upstream);
+      applyLocalAiProxyUpstream(upstream);
     },
     onUpdateProxyAuthToken: (pat) => {
       localAiProxy?.setAuthToken(pat);
@@ -1013,6 +1344,7 @@ function blockedAgentCount(): number {
 
 function badgeSummary(): ShellViewBadgeSummary {
   const auth = unifiedAuth?.getSnapshot();
+  const tunnelEnabled = currentConfig?.tunnel?.enabled === true;
   return {
     activeView,
     starEnabled: currentConfig?.star?.enabled === true,
@@ -1027,6 +1359,10 @@ function badgeSummary(): ShellViewBadgeSummary {
           unifiedUserName: auth.user?.name ?? null,
           unifiedUserEmail: auth.user?.email ?? null,
         }
+      : {}),
+    tunnelEnabled,
+    ...(tunnelEnabled
+      ? { networkTransport: currentNetworkTransportSnapshot() }
       : {}),
   };
 }
@@ -1311,17 +1647,27 @@ function attachNavigationGuards(
   win: BrowserWindow,
   contents: WebContents = win.webContents,
 ): void {
-  contents.on("will-navigate", (event, targetUrl) => {
+  const decideWithBootstrap = (targetUrl: string): "allow" | "external" | "block" => {
     const config = currentConfig;
-    const decision = config ? decideNavigation(targetUrl, config.serverUrl) : "block";
+    if (!config) return "block";
+    if (
+      activeBootstrapAuthUrl &&
+      isTrustedWebOrigin(targetUrl, activeBootstrapAuthUrl)
+    ) {
+      return "allow";
+    }
+    return decideNavigation(targetUrl, config.serverUrl);
+  };
+
+  contents.on("will-navigate", (event, targetUrl) => {
+    const decision = decideWithBootstrap(targetUrl);
     if (decision === "allow") return;
     event.preventDefault();
     if (decision === "external") void openExternalSafely(targetUrl);
   });
 
   contents.setWindowOpenHandler(({ url }) => {
-    const config = currentConfig;
-    const decision = config ? decideNavigation(url, config.serverUrl) : "block";
+    const decision = decideWithBootstrap(url);
     if (decision === "allow") {
       createChildWindow(url);
     } else if (decision === "external") {
@@ -1429,6 +1775,19 @@ function loadServerIntoWindow(
   let showingLoadError = false;
   let handledByDidFailLoad = false;
 
+  const bootstrapUrl = shouldUseBootstrapAuth({
+    tunnel: config.tunnel,
+    networkSnapshot: currentNetworkTransportSnapshot(),
+    isSignedIn: bayclawAuthUnlocked,
+  });
+  activeBootstrapAuthUrl = bootstrapUrl;
+  const initialUrl = bootstrapUrl ?? config.serverUrl;
+
+  const shouldDeferToOfflineStar = (): boolean =>
+    bayclawAuthUnlocked &&
+    config.star?.enabled === true &&
+    (currentNetworkTransportState() === "offline" || !net.isOnline());
+
   contents.on(
     "did-fail-load",
     (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -1436,6 +1795,10 @@ function loadServerIntoWindow(
       // ERR_ABORTED routinely fires on redirects and rapid navigation.
       if (errorCode === -3) return;
       if (win.isDestroyed() || showingLoadError) return;
+      if (shouldDeferToOfflineStar()) {
+        setActiveView("star");
+        return;
+      }
       handledByDidFailLoad = true;
       showingLoadError = true;
       showLoadFailure(win, config, validatedURL, errorDescription, () => {
@@ -1444,12 +1807,16 @@ function loadServerIntoWindow(
     },
   );
 
-  void contents.loadURL(config.serverUrl).catch((error: unknown) => {
+  void contents.loadURL(initialUrl).catch((error: unknown) => {
     if (win.isDestroyed() || handledByDidFailLoad || showingLoadError) return;
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes("ERR_ABORTED")) return;
+    if (shouldDeferToOfflineStar()) {
+      setActiveView("star");
+      return;
+    }
     showingLoadError = true;
-    showLoadFailure(win, config, config.serverUrl, message, () => {
+    showLoadFailure(win, config, initialUrl, message, () => {
       showingLoadError = false;
     });
   });
@@ -1605,12 +1972,34 @@ function hasBayClawAuthCookie(
 async function probeInitialBayClawAuth(config: ShellConfig): Promise<boolean> {
   await migrateLegacyDefaultSessionCookies(config);
   if (!shouldGateDesktopOnBayClawLogin(config)) return true;
+  let hasCookie = false;
   try {
     const cookies = await readBayClawSessionCookies(config);
-    return hasBayClawAuthCookie(cookies);
+    hasCookie = hasBayClawAuthCookie(cookies);
   } catch {
-    return false;
+    hasCookie = false;
   }
+  if (hasCookie) return true;
+
+  const cachedState = await readUnifiedAuthState(app.getPath("userData")).catch(
+    () => null,
+  );
+  const effectiveNetworkState: NetworkTransportState =
+    currentNetworkTransportState() === "offline" || !net.isOnline()
+      ? "offline"
+      : currentNetworkTransportState();
+  return shouldAllowOfflineStarAccess({
+    config,
+    hasAuthCookie: false,
+    networkState: effectiveNetworkState,
+    cachedAuth: cachedState
+      ? {
+          serverUrl: cachedState.serverUrl,
+          hasUser: cachedState.user !== null,
+          tokenExpiresAt: cachedState.tokenExpiresAt,
+        }
+      : null,
+  });
 }
 
 function setActiveView(viewId: DesktopViewId): void {
@@ -1920,6 +2309,13 @@ async function autoCheckAndUpdateStarRuntime(
   if (!config || config.star?.enabled !== true) return;
   if ((config.star.mode ?? "local") !== "local") return;
   if (starInstallInProgress) return;
+  const transportState = currentNetworkTransportState();
+  if (shouldSkipBackgroundLargeDownload(transportState)) {
+    console.log(
+      `[desktop-shell] Star runtime background auto-update (${reason}) skipped while connected via DERP relay.`,
+    );
+    return;
+  }
 
   const runtimeRoot = starRuntimeRoot();
   try {
@@ -1946,6 +2342,7 @@ async function autoCheckAndUpdateStarRuntime(
         currentlyInstalled: true,
         checkStatus: check.status,
         installInProgress: starInstallInProgress,
+        networkState: currentNetworkTransportState(),
       }) ||
       check.status !== "update-available"
     ) {
@@ -2306,9 +2703,17 @@ function createMainWindow(
       if (cause === "overwrite") return;
       if (name === "multica_auth") {
         updateBayClawAuthGate(false);
-        void unifiedAuth?.handleSessionCleared().catch(() => undefined);
+        void (async () => {
+          const pat = await unifiedAuth?.getActivePat().catch(() => null);
+          await revokeTunnelBestEffort(pat ?? null);
+          await unifiedAuth?.handleSessionCleared().catch(() => undefined);
+        })();
         return;
       }
+    }
+    if (!removed && activeBootstrapAuthUrl) {
+      void handleBootstrapLoginComplete(activeBootstrapAuthUrl);
+      return;
     }
     if (!removed && name === "multica_auth") {
       updateBayClawAuthGate(true);
@@ -2433,6 +2838,13 @@ function reportProtocolFailure(
   targetPath: string,
   detail?: string,
 ): void {
+  if (detail === EXTERNAL_TUNNEL_NAS_UNAVAILABLE_MESSAGE) {
+    dialog.showErrorBox(
+      `${APP_NAME} 无法访问内网共享盘`,
+      `${detail}\n\n${targetPath}`,
+    );
+    return;
+  }
   const guidance: Record<string, string> = {
     invalid:
       "This link does not name a NAS share path the desktop shell can open.",
@@ -2464,6 +2876,7 @@ async function openProtocolPath(targetPath: string): Promise<void> {
   const result = await openNasPathSafely(targetPath, {
     source: "protocol",
     trustedHost,
+    networkState: currentNetworkTransportState(),
   });
   if (!result.ok) {
     reportProtocolFailure(result.reason, targetPath, result.error);
@@ -2942,6 +3355,7 @@ async function applyConfig(config: ShellConfig): Promise<void> {
   destroyMainWindowPreservingState();
 
   await ensureLocalAiProxyStarted();
+  await startOrReconcileNetd(config);
   startManagedCapabilities();
   const initialAuthUnlocked = await probeInitialBayClawAuth(config);
   createMainWindow(config, initialAuthUnlocked);
@@ -2982,7 +3396,11 @@ function registerIpcHandlers(): void {
       const trustedHost = allowNasMount
         ? config.collabSpaceHostOverride?.trim() || (await ensureCollabSpaceHost())
         : "";
-      return openNasPathSafely(rawPath, { source: "ipc", trustedHost });
+      return openNasPathSafely(rawPath, {
+        source: "ipc",
+        trustedHost,
+        networkState: currentNetworkTransportState(),
+      });
     },
   );
 
@@ -3346,7 +3764,32 @@ function registerIpcHandlers(): void {
       if (!isTrustedSetupSender(event) || !unifiedAuth) {
         return emptyUnifiedAuthSnapshot();
       }
+      const pat = await unifiedAuth.getActivePat().catch(() => null);
+      await revokeTunnelBestEffort(pat);
       return unifiedAuth.unlinkDevice();
+    },
+  );
+
+  ipcMain.handle(
+    "setup:get-network-status",
+    (event): NetworkTransportSnapshot => {
+      if (!isTrustedSetupSender(event)) {
+        return defaultNetworkTransportSnapshot({ state: "disabled" });
+      }
+      return currentNetworkTransportSnapshot();
+    },
+  );
+
+  ipcMain.handle(
+    "setup:probe-network",
+    async (event): Promise<NetworkTransportSnapshot> => {
+      if (!isTrustedSetupSender(event)) {
+        return defaultNetworkTransportSnapshot({ state: "disabled" });
+      }
+      if (!netdSupervisor) {
+        return currentNetworkTransportSnapshot();
+      }
+      return netdSupervisor.probeNow();
     },
   );
 
@@ -4222,6 +4665,7 @@ async function start(): Promise<void> {
   if (!powerMonitorRegistered) {
     powerMonitorRegistered = true;
     powerMonitor.on("resume", onSystemResume);
+    powerMonitor.on("unlock-screen", onScreenUnlock);
   }
 
   const loaded = await loadShellConfig({
@@ -4243,6 +4687,7 @@ async function start(): Promise<void> {
 
   if (loaded.config) {
     currentConfig = loaded.config;
+    await startOrReconcileNetd(loaded.config);
     startManagedCapabilities();
     const initialAuthUnlocked = await probeInitialBayClawAuth(loaded.config);
     createMainWindow(loaded.config, initialAuthUnlocked);
@@ -4297,11 +4742,13 @@ if (!gotSingleInstanceLock) {
     stopUpdateScheduler();
     stopUnifiedAuth();
     stopManagedCapabilities();
+    void stopNetd();
     void stopLocalAiProxy();
     void stopStarAndHerdr();
     if (powerMonitorRegistered) {
       powerMonitorRegistered = false;
       powerMonitor.removeListener("resume", onSystemResume);
+      powerMonitor.removeListener("unlock-screen", onScreenUnlock);
     }
     clearStartupSeedTimer();
     clearStarRuntimeUpdateTimer();

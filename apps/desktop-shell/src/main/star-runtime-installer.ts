@@ -14,6 +14,7 @@ import {
 import { join, resolve, sep } from "node:path";
 import { isSameServerOrigin } from "../shared/url-protocol";
 import type {
+  NetworkTransportState,
   StarMode,
   StarRuntimeInstallProgress,
 } from "../shared/types";
@@ -402,11 +403,14 @@ export interface ShouldAutoUpdateStarRuntimeOptions {
   currentlyInstalled: boolean;
   checkStatus: StarRuntimeCheckResult["status"];
   installInProgress: boolean;
+  /** Optional active network transport state; DERP relay skips silent large downloads. */
+  networkState?: NetworkTransportState;
 }
 
 /**
  * True only for a managed, installed Star runtime that the feed reports as
- * behind, when automatic updates are not opted out and no install is running.
+ * behind, when automatic updates are not opted out, no install is running, and
+ * traffic is not flowing through a DERP relay (manual updates remain allowed).
  * Attached and remote modes are never touched by the updater.
  */
 export function shouldAutoUpdateStarRuntime(
@@ -418,7 +422,8 @@ export function shouldAutoUpdateStarRuntime(
     options.autoUpdate !== false &&
     options.currentlyInstalled &&
     options.checkStatus === "update-available" &&
-    !options.installInProgress
+    !options.installInProgress &&
+    options.networkState !== "tsnet_derp"
   );
 }
 

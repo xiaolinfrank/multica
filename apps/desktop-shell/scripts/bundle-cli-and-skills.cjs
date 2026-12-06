@@ -63,6 +63,40 @@ function hcBinaryNameForPlatform(platform) {
   return platform === "win32" || platform === "windows" ? "hc.exe" : "hc";
 }
 
+function netdBinaryNameForPlatform(platform) {
+  return platform === "win32" || platform === "windows"
+    ? "bayclaw-netd.exe"
+    : "bayclaw-netd";
+}
+
+const NETD_BUILD_TARGETS = new Set([
+  "darwin-arm64",
+  "darwin-x64",
+  "win32-x64",
+]);
+
+/** Compiles `apps/desktop-shell/netd/cmd/bayclaw-netd` for the target platform/arch. */
+function buildNetdBinary({
+  shellRoot,
+  goos,
+  goarch,
+  outputPath,
+  execFileSync = defaultExecFileSync,
+  env = process.env,
+}) {
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  execFileSync(
+    "go",
+    ["build", "-trimpath", "-o", outputPath, "./cmd/bayclaw-netd"],
+    {
+      cwd: path.join(shellRoot, "netd"),
+      stdio: "inherit",
+      env: { ...env, CGO_ENABLED: "0", GOOS: goos, GOARCH: goarch },
+    },
+  );
+  return outputPath;
+}
+
 /**
  * Finds the optional herdr-core (`hc`) binary. `BAYCLAW_HC_BINARY_PATH` wins;
  * otherwise a pre-staged `vendor/hc/<platform>-<arch>/hc[.exe]` is used. A
@@ -409,6 +443,90 @@ async function bundleCliAndSkills(context, options = {}) {
     }
   }
 
+  let netdManifest = null;
+  if (env.BAYCLAW_SKIP_NETD_BUNDLE === "1") {
+    console.warn(
+      "[desktop-shell] BAYCLAW_SKIP_NETD_BUNDLE=1; packaging without bayclaw-netd.",
+    );
+  } else {
+    const netdBinName = netdBinaryNameForPlatform(platform);
+    const explicitNetd =
+      typeof env.BAYCLAW_NETD_BINARY_PATH === "string"
+        ? env.BAYCLAW_NETD_BINARY_PATH.trim()
+        : "";
+    const targetKey = `${platform}-${archName}`;
+    const netdModuleDir = path.join(shellRoot, "netd");
+    const hasNetdSource =
+      fs.existsSync(path.join(netdModuleDir, "go.mod")) &&
+      fs.existsSync(path.join(netdModuleDir, "cmd", "bayclaw-netd"));
+
+    let netdBuiltPath = null;
+    let netdVersion = env.BAYCLAW_NETD_VERSION || "custom";
+    let netdCommit = env.BAYCLAW_NETD_COMMIT || "unknown";
+
+    if (explicitNetd) {
+      if (!fs.existsSync(explicitNetd)) {
+        throw new Error(
+          `BAYCLAW_NETD_BINARY_PATH does not exist: ${explicitNetd}`,
+        );
+      }
+      netdBuiltPath = explicitNetd;
+    } else if (NETD_BUILD_TARGETS.has(targetKey) && hasNetdSource) {
+      checkGoAvailable(execFileSync, env);
+      const meta = deriveCliBuildMeta({ repoRoot, execFileSync });
+      const cachePath = path.join(
+        netdModuleDir,
+        "bin",
+        `${goos}-${goarch}`,
+        netdBinName,
+      );
+      netdBuiltPath = buildNetdBinary({
+        shellRoot,
+        goos,
+        goarch,
+        outputPath: cachePath,
+        execFileSync,
+        env,
+      });
+      netdVersion = env.BAYCLAW_NETD_VERSION || meta.version;
+      netdCommit = env.BAYCLAW_NETD_COMMIT || meta.commit;
+    }
+
+    if (netdBuiltPath) {
+      const binDir = path.join(resourcesDir, "bin");
+      const destNetdPath = path.join(binDir, netdBinName);
+      copyFilePreservingMode(netdBuiltPath, destNetdPath);
+      if (platform !== "win32") fs.chmodSync(destNetdPath, 0o755);
+      if (platform === "darwin" && process.platform === "darwin") {
+        try {
+          execFileSync(
+            "codesign",
+            ["-s", "-", "--force", "--options", "runtime", destNetdPath],
+            {
+              stdio: "pipe",
+            },
+          );
+        } catch (error) {
+          console.warn(
+            `[desktop-shell] Could not ad-hoc sign the bundled bayclaw-netd: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+      netdManifest = {
+        relativePath: `bin/${netdBinName}`,
+        version: netdVersion,
+        commit: netdCommit,
+        platform,
+        arch: archName,
+      };
+      console.log(
+        `[desktop-shell] Bundled bayclaw-netd ${netdVersion} (${platform}/${archName}) into ${destNetdPath}`,
+      );
+    }
+  }
+
   const caFound = bundleDefaults.resolveCaCertSource({ shellRoot, env });
   let caCertManifest = null;  if (caFound) {
     const validated = bundleDefaults.loadAndValidateCaCertFile(caFound.sourcePath);
@@ -443,6 +561,7 @@ async function bundleCliAndSkills(context, options = {}) {
     ],
     ...(caCertManifest ? { caCert: caCertManifest } : {}),
     ...(herdrCoreManifest ? { herdrCore: herdrCoreManifest } : {}),
+    ...(netdManifest ? { netd: netdManifest } : {}),
   };
 
   const manifestPath = path.join(resourcesDir, "bundle-manifest.json");
@@ -459,6 +578,8 @@ bundleCliAndSkills.bundleCliAndSkills = bundleCliAndSkills;
 bundleCliAndSkills.resolveGoTarget = resolveGoTarget;
 bundleCliAndSkills.binaryNameForPlatform = binaryNameForPlatform;
 bundleCliAndSkills.hcBinaryNameForPlatform = hcBinaryNameForPlatform;
+bundleCliAndSkills.netdBinaryNameForPlatform = netdBinaryNameForPlatform;
+bundleCliAndSkills.buildNetdBinary = buildNetdBinary;
 bundleCliAndSkills.resolveHcBinarySource = resolveHcBinarySource;
 bundleCliAndSkills.collectSkillFiles = collectSkillFiles;
 bundleCliAndSkills.computeDirectorySha256 = computeDirectorySha256;
