@@ -309,6 +309,18 @@ export interface HerdrTerminalSummary {
   managedByBayclaw: boolean;
   agentId?: string;
   parent?: string;
+  title?: string;
+  runId?: string;
+  source?: string;
+  turn?: number;
+  exitCode?: number | null;
+  reason?: string;
+  where?: string;
+  createdAt?: string;
+  finishedAt?: string;
+  labels?: Record<string, string>;
+  machine?: string;
+  keep?: boolean;
   alive: boolean;
   updatedAt: string;
 }
@@ -339,6 +351,8 @@ export interface MonitorAgentPill {
   id: string;
   label: string;
   available: boolean;
+  binaryPath?: string | null;
+  capabilities?: string[];
   hint?: string;
 }
 
@@ -352,6 +366,20 @@ export interface MonitorTerminalView {
   agentId?: string;
   alive?: boolean;
   managedByBayclaw?: boolean;
+  title?: string;
+  runId?: string;
+  source?: string;
+  parent?: string;
+  turn?: number;
+  exitCode?: number | null;
+  reason?: string;
+  where?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  finishedAt?: string;
+  labels?: Record<string, string>;
+  machine?: string;
+  keep?: boolean;
 }
 
 /**
@@ -362,8 +390,184 @@ export interface MonitorTerminalView {
 export interface MonitorSnapshot {
   herdrAvailable: boolean;
   herdrAppAvailable: boolean;
+  hcBinary?: string | null;
+  hcVersion?: string | null;
+  managedActiveCount?: number;
+  managedBlockedCount?: number;
+  recentCompletedCount?: number;
+  drawerOpen?: boolean;
+  drawerAddress?: string | null;
   agents: MonitorAgentPill[];
   terminals: MonitorTerminalView[];
+}
+
+/** Payload sent to the Layer 1 global bottom activity bar. */
+export interface ActivityBarSnapshot {
+  visible: boolean;
+  drawerOpen: boolean;
+  drawerAddress: string | null;
+  activeCount: number;
+  blockedCount: number;
+  recentCompletedCount: number;
+  primaryTask: MonitorTerminalView | null;
+  tasks: MonitorTerminalView[];
+  latestLine: string;
+}
+
+export interface LocalRunArtifactEntry {
+  name: string;
+  path: string;
+  size: number;
+  isDirectory: boolean;
+  updatedAt: string;
+}
+
+export interface LocalRunSpecResult {
+  ok: boolean;
+  runId: string;
+  runDir: string;
+  specExists: boolean;
+  specPath: string;
+  specContent: string;
+  truncated?: boolean;
+  artifacts: LocalRunArtifactEntry[];
+  error?: string;
+}
+
+/** Narrow read-only task metadata pushed to Star chat view; never carries paths or commands. */
+export interface StarLocalAgentCardSummary {
+  address: string;
+  name: string;
+  title?: string;
+  runId?: string;
+  agentId?: string;
+  source?: string;
+  status: HerdrAgentStatus;
+  alive: boolean;
+  managedByBayclaw: boolean;
+  exitCode?: number | null;
+  turn?: number;
+  createdAt?: string;
+  updatedAt: string;
+  finishedAt?: string;
+}
+
+export interface ManualDispatchRequest {
+  agentId: string;
+  name?: string;
+  title?: string;
+  cwd?: string;
+  prompt?: string;
+}
+
+export interface HerdrPaneNode {
+  id: string;
+  type: "block" | "row" | "column";
+  content?: { terminal?: string; mod?: string; props?: Record<string, unknown> };
+  children?: HerdrPaneNode[];
+  weights?: number[];
+}
+
+export interface HerdrTabLayout {
+  id: string;
+  name: string;
+  root: HerdrPaneNode;
+}
+
+export interface HerdrSpaceLayout {
+  id: string;
+  name: string;
+  folder: string;
+  machine?: string | null;
+  tabs: HerdrTabLayout[];
+}
+
+export interface HerdrMachineInfo {
+  name: string;
+  host?: string;
+  state: string;
+  temporary?: boolean;
+  version?: string;
+}
+
+export interface HerdrWorkspaceDoc {
+  version: number;
+  spaces: HerdrSpaceLayout[];
+  machines: HerdrMachineInfo[];
+  machineVersions?: Record<string, number>;
+}
+
+export interface PtyAttachRequest {
+  terminal: string;
+  cols: number;
+  rows: number;
+  history?: number;
+  observe?: boolean;
+}
+
+export interface PtyAttachResult {
+  ok: boolean;
+  sessionId?: string;
+  cols?: number;
+  rows?: number;
+  error?: string;
+}
+
+export interface PtyDataEvent {
+  sessionId: string;
+  data: Uint8Array;
+}
+
+export interface PtyClosedEvent {
+  sessionId: string;
+  reason?: string;
+}
+
+export interface StartInteractiveSessionRequest {
+  program: string;
+  cwd?: string;
+  name?: string;
+  spaceId?: string;
+  tabId?: string;
+  splitDirection?: "right" | "down";
+  splitTargetPaneId?: string;
+  machine?: string;
+  prompt?: string;
+}
+
+export interface StartInteractiveSessionResult {
+  ok: boolean;
+  address?: string;
+  spaceId?: string;
+  tabId?: string;
+  paneId?: string;
+  error?: string;
+}
+
+export interface ClosePaneRequest {
+  spaceId: string;
+  tabId: string;
+  paneId: string;
+  machine?: string;
+}
+
+export interface CloseTabRequest {
+  spaceId: string;
+  tabId: string;
+  machine?: string;
+}
+
+export interface RenameSpaceRequest {
+  spaceId: string;
+  name: string;
+  machine?: string;
+}
+
+export interface RenameTabRequest {
+  spaceId: string;
+  tabId: string;
+  name: string;
+  machine?: string;
 }
 
 export type NotificationSource = "bayclaw" | "star" | "herdr";

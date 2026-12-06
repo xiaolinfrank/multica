@@ -95,6 +95,45 @@ describe("renderMonitorPageHtml", () => {
     expect(html).toContain('typeof result === "string"');
     expect(html).toContain('typeof result.output === "string"');
   });
+
+  it("exposes upgraded execution center controls, dispatch panel, hierarchy, ANSI, and spec/detail tabs", () => {
+    for (const token of [
+      "本机执行中心 · Local Agents",
+      "+ 发起任务",
+      "自检 hc",
+      "星舵派发",
+      "全部终端",
+      "任务规格与产物",
+      "任务详情",
+      "sendInput",
+      "sendKeys",
+      "removeTerminal",
+      "readSpec",
+      "revealPath",
+      "dispatchTask",
+      "onSelectTask",
+      "renderAnsiToElement",
+      "orderWithHierarchy",
+      "↓ 回到底部",
+      "--bg: #10282b",
+      "--panel: #163438",
+      "--border: #28494d",
+      "--accent: #f4ad82",
+      "--working: #87d8cd",
+      'id="ws-agent"',
+      'id="ws-source"',
+      "星舵触发",
+      "手动发起",
+      "本机终端",
+      "Antigravity",
+      "连通性自检",
+    ]) {
+      expect(html).toContain(token);
+    }
+    const match = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(match?.[1]).toBeTruthy();
+    expect(() => new Function(match?.[1] ?? "")).not.toThrow();
+  });
 });
 
 describe("writeMonitorPageFile", () => {

@@ -20,24 +20,40 @@ import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
 import type {
+  ActivityBarSnapshot,
+  ClosePaneRequest,
+  CloseTabRequest,
   DesktopViewId,
+  HerdrAgentStatus,
+  HerdrTerminalSummary,
+  HerdrWorkspaceDoc,
   InboxOpenPayload,
   LocalAgentRegistryFile,
+  LocalRunSpecResult,
   ManagedCapabilitiesSnapshot,
+  ManualDispatchRequest,
   MonitorSnapshot,
+  MonitorTerminalView,
   NativeNotificationPayload,
   NetworkTransportSnapshot,
   NetworkTransportState,
   OpenLocalPathOptions,
   OpenLocalPathResult,
+  PtyAttachRequest,
+  PtyAttachResult,
+  RenameSpaceRequest,
+  RenameTabRequest,
   ShellConfig,
   ShellInfo,
   ShellViewBadgeSummary,
   StarCapabilitiesConfig,
   StarInstallSnapshot,
+  StarLocalAgentCardSummary,
   StarOwnerIdentity,
   StarRuntimeStatus,
   StarStatusSnapshot,
+  StartInteractiveSessionRequest,
+  StartInteractiveSessionResult,
   UnifiedAuthSnapshot,
 } from "../shared/types";
 import {
@@ -66,7 +82,20 @@ import {
   windowForeground,
   type ViewForegroundHandle,
 } from "./window-foreground";
-import { HerdrBridge } from "./herdr-bridge";
+import { HerdrBridge, resolveHcBinary } from "./herdr-bridge";
+import {
+  HERDR_PTY_MAX_WRITE_BYTES,
+  HerdrPtyClient,
+  isValidHerdrAddress,
+} from "./herdr-pty-client";
+import {
+  closePane,
+  closeTab,
+  fetchAggregatedWorkspaceDoc,
+  renameSpace,
+  renameTab,
+  startInteractiveSession,
+} from "./herdr-workspace-doc";
 import {
   StarSupervisor,
   decideStarNavigation,
@@ -117,16 +146,34 @@ import {
 } from "./star-upgrade-prompt";
 import { writeStarStatusPageFile } from "./star-status-page";
 import {
+  buildExplicitAgentArgv,
   discoverLocalAgents,
   resolveLocalAgentRegistryPath,
   writeLocalAgentRegistry,
 } from "./agent-registry";
 import { writeRailPageFile } from "./rail-page";
 import { writeMonitorPageFile } from "./monitor-page";
+import { writeActivityBarPageFile } from "./activity-bar-page";
+import { writeDrawerPageFile } from "./drawer-page";
 import {
+  isPathWithinRunsRoot,
+  isValidRunId,
+  readLocalRunSpec,
+  resolveRunDir,
+} from "./local-run-reader";
+import { extractLatestOutputLine } from "./ansi-renderer";
+import {
+  extractLocalAgentRunIdFromUrl,
+  matchCardTerminal,
+  renderStarChatCardBootstrapScript,
+} from "./star-chat-cards";
+import {
+  RECENT_COMPLETED_WINDOW_MS,
+  computeActivityBarSignature,
   computeViewBounds,
   resolveInitialView,
   shouldGateDesktopOnBayClawLogin,
+  shouldShowActivityBar,
   shouldShowRail,
 } from "./view-manager";
 import {
@@ -206,13 +253,29 @@ let railView: WebContentsView | null = null;
 let starView: WebContentsView | null = null;
 let starStatusView: WebContentsView | null = null;
 let monitorView: WebContentsView | null = null;
+let activityBarView: WebContentsView | null = null;
+let drawerView: WebContentsView | null = null;
 let activeView: DesktopViewId = "bayclaw";
 let railVisible = false;
+let drawerOpen = false;
+let drawerAddress: string | null = null;
+let pendingMonitorSelectAddress: string | null = null;
+let activityBarDismissedKey: string | null = null;
+const recentCompletedMap = new Map<string, number>();
+let recentCompletedExpireTimer: ReturnType<typeof setTimeout> | null = null;
+const latestOutputCache = new Map<string, string>();
+let latestOutputPollTimer: ReturnType<typeof setInterval> | null = null;
+let latestOutputPollInFlight = false;
+const managedTerminalStates = new Map<string, HerdrAgentStatus>();
+let activeManagedAddresses = new Set<string>();
 let bayclawAuthUnlocked = false;
 let starServicesStarted = false;
 let bayclawForeground: ViewForegroundHandle | null = null;
 let starSupervisor: StarSupervisor | null = null;
 let herdrBridge: HerdrBridge | null = null;
+let herdrPtyClient: HerdrPtyClient | null = null;
+let workspaceDocPushInFlight = false;
+let workspaceDocPushPending = false;
 let localAgents: LocalAgentRegistryFile | null = null;
 let starStatus: StarRuntimeStatus = {
   state: "stopped",
@@ -248,7 +311,6 @@ const UNIFIED_AUTH_COOKIE_NAMES = new Set([
 const UNIFIED_AUTH_RENEW_INTERVAL_MS = 6 * 60 * 60 * 1000;
 let startupViewResolved = false;
 let lastDesktopView: DesktopViewId | null = null;
-let herdrBlockedAddresses = new Set<string>();
 let setupWindow: BrowserWindow | null = null;
 let windowStateFile = "";
 let ipcRegistered = false;
@@ -750,6 +812,24 @@ function isTrustedStarSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMa
   return origins.length > 0 && isTrustedStarOrigin(frameUrl, origins);
 }
 
+/**
+ * True only when the IPC came from a trusted loopback Star workbench/gateway
+ * origin (`http://127.0.0.1:<port>`). Remote Star origins and BayClaw remote
+ * web views can never invoke local-agent execution IPCs.
+ */
+function isTrustedStarLocalAgentsSender(
+  event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent,
+): boolean {
+  if (!isTrustedStarSender(event)) return false;
+  const frameUrl = event.senderFrame?.url ?? "";
+  try {
+    const parsed = new URL(frameUrl);
+    return parsed.protocol === "http:" && parsed.hostname === "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
+
 /** True only for the local `file://` Star status view. */
 function isTrustedStarStatusSender(
   event: Electron.IpcMainInvokeEvent,
@@ -829,6 +909,18 @@ function resolveStarExtraSkillTargets(
 
 function starEnabled(): boolean {
   return currentConfig?.star?.enabled === true;
+}
+
+/**
+ * True when Star is enabled and running locally/attached so its native
+ * `helixhelm-local-agents` plugin owns the in-Star local-execution UI.
+ */
+function isStarNativeUiActive(): boolean {
+  return (
+    starEnabled() &&
+    starStatus.state === "running" &&
+    starStatus.mode !== "remote"
+  );
 }
 
 /** Writes `Set-Cookie` strings from the Star handshake into `persist:star`. */
@@ -1332,14 +1424,88 @@ function openInboxFromTray(): void {
 
 function activeAgentCount(): number {
   return (herdrBridge?.getTerminals() ?? []).filter(
-    (terminal) => terminal.alive && terminal.status === "working",
+    (terminal) =>
+      terminal.managedByBayclaw && terminal.alive && terminal.status === "working",
   ).length;
 }
 
 function blockedAgentCount(): number {
   return (herdrBridge?.getTerminals() ?? []).filter(
-    (terminal) => terminal.alive && terminal.status === "blocked",
+    (terminal) =>
+      terminal.managedByBayclaw && terminal.alive && terminal.status === "blocked",
   ).length;
+}
+
+function pruneRecentCompleted(nowMs = Date.now()): void {
+  for (const [address, completedAt] of recentCompletedMap.entries()) {
+    if (nowMs - completedAt > RECENT_COMPLETED_WINDOW_MS || nowMs < completedAt) {
+      recentCompletedMap.delete(address);
+    }
+  }
+}
+
+function clearExecutionTimers(): void {
+  if (recentCompletedExpireTimer) {
+    clearTimeout(recentCompletedExpireTimer);
+    recentCompletedExpireTimer = null;
+  }
+  if (latestOutputPollTimer) {
+    clearInterval(latestOutputPollTimer);
+    latestOutputPollTimer = null;
+  }
+  latestOutputPollInFlight = false;
+}
+
+function scheduleRecentCompletedExpiry(): void {
+  if (recentCompletedExpireTimer) {
+    clearTimeout(recentCompletedExpireTimer);
+    recentCompletedExpireTimer = null;
+  }
+  const nowMs = Date.now();
+  pruneRecentCompleted(nowMs);
+  if (recentCompletedMap.size === 0) return;
+
+  let earliestExpiry = Number.POSITIVE_INFINITY;
+  for (const completedAt of recentCompletedMap.values()) {
+    const remaining = RECENT_COMPLETED_WINDOW_MS - (nowMs - completedAt);
+    if (remaining < earliestExpiry) earliestExpiry = remaining;
+  }
+  if (!Number.isFinite(earliestExpiry)) return;
+
+  recentCompletedExpireTimer = setTimeout(() => {
+    recentCompletedExpireTimer = null;
+    pruneRecentCompleted();
+    layoutViews();
+    pushAllExecutionViews();
+    scheduleRecentCompletedExpiry();
+  }, Math.max(50, earliestExpiry + 50));
+}
+
+function toMonitorTerminalView(terminal: HerdrTerminalSummary): MonitorTerminalView {
+  return {
+    address: terminal.address,
+    name: terminal.name,
+    status: terminal.status,
+    cwd: terminal.cwd,
+    command: terminal.command,
+    ...(terminal.agentId ? { agentId: terminal.agentId } : {}),
+    alive: terminal.alive,
+    managedByBayclaw: terminal.managedByBayclaw,
+    ...(terminal.title ? { title: terminal.title } : {}),
+    ...(terminal.runId ? { runId: terminal.runId } : {}),
+    ...(terminal.source ? { source: terminal.source } : {}),
+    ...(terminal.parent ? { parent: terminal.parent } : {}),
+    ...(terminal.turn !== undefined ? { turn: terminal.turn } : {}),
+    ...(terminal.exitCode !== undefined ? { exitCode: terminal.exitCode } : {}),
+    ...(terminal.reason ? { reason: terminal.reason } : {}),
+    ...(terminal.where ? { where: terminal.where } : {}),
+    ...(terminal.createdAt ? { createdAt: terminal.createdAt } : {}),
+    updatedAt: terminal.updatedAt,
+    ...(terminal.finishedAt ? { finishedAt: terminal.finishedAt } : {}),
+    ...(terminal.labels ? { labels: { ...terminal.labels } } : {}),
+    ...(terminal.machine ? { machine: terminal.machine } : {}),
+    ...(terminal.keep !== undefined ? { keep: terminal.keep } : {}),
+  };
 }
 
 function badgeSummary(): ShellViewBadgeSummary {
@@ -1376,32 +1542,250 @@ function broadcastBadgeSummary(): void {
 }
 
 function buildMonitorSnapshot(): MonitorSnapshot {
+  const nowMs = Date.now();
+  pruneRecentCompleted(nowMs);
   const terminals = herdrBridge?.getTerminals() ?? [];
   return {
     herdrAvailable: herdrBridge?.isAvailable() === true,
     herdrAppAvailable: localAgents?.herdrAppAvailable === true,
+    hcBinary: localAgents?.hcBinary ?? herdrBridge?.getHcBinary() ?? null,
+    hcVersion: herdrBridge?.getHcVersion() ?? null,
+    managedActiveCount: activeAgentCount(),
+    managedBlockedCount: blockedAgentCount(),
+    recentCompletedCount: recentCompletedMap.size,
+    drawerOpen,
+    drawerAddress,
     agents: (localAgents?.agents ?? []).map((agent) => ({
       id: agent.id,
       label: agent.label,
       available: agent.available,
+      binaryPath: agent.binaryPath,
+      capabilities: [...agent.capabilities],
       ...(agent.hint ? { hint: agent.hint } : {}),
     })),
-    terminals: terminals.map((terminal) => ({
-      address: terminal.address,
-      name: terminal.name,
-      status: terminal.status,
-      cwd: terminal.cwd,
-      command: terminal.command,
-      ...(terminal.agentId ? { agentId: terminal.agentId } : {}),
-      alive: terminal.alive,
-      managedByBayclaw: terminal.managedByBayclaw,
-    })),
+    terminals: terminals.map(toMonitorTerminalView),
   };
+}
+
+function buildActivityBarSnapshot(): ActivityBarSnapshot {
+  const nowMs = Date.now();
+  pruneRecentCompleted(nowMs);
+  const terminals = herdrBridge?.getTerminals() ?? [];
+  const managedActive = terminals.filter(
+    (terminal) =>
+      terminal.managedByBayclaw &&
+      terminal.alive &&
+      (terminal.status === "working" || terminal.status === "blocked"),
+  );
+  const managedBlocked = managedActive.filter((terminal) => terminal.status === "blocked");
+  const managedWorking = managedActive.filter((terminal) => terminal.status === "working");
+  const recentCompleted = terminals
+    .filter(
+      (terminal) =>
+        terminal.managedByBayclaw &&
+        !terminal.alive &&
+        recentCompletedMap.has(terminal.address),
+    )
+    .sort(
+      (a, b) =>
+        (recentCompletedMap.get(b.address) ?? 0) -
+        (recentCompletedMap.get(a.address) ?? 0),
+    );
+
+  const ordered = [...managedBlocked, ...managedWorking, ...recentCompleted];
+  const primary = ordered[0] ?? null;
+  const visible = shouldShowActivityBar({
+    bayclawAuthUnlocked,
+    railVisible,
+    activeView,
+    terminals,
+    recentCompletedAddresses: recentCompletedMap,
+    nowMs,
+    drawerOpen,
+    dismissedKey: activityBarDismissedKey,
+    starNativeUiActive: isStarNativeUiActive(),
+  });
+
+  return {
+    visible,
+    drawerOpen,
+    drawerAddress,
+    activeCount: managedWorking.length,
+    blockedCount: managedBlocked.length,
+    recentCompletedCount: recentCompleted.length,
+    primaryTask: primary ? toMonitorTerminalView(primary) : null,
+    tasks: ordered.map(toMonitorTerminalView),
+    latestLine: primary ? (latestOutputCache.get(primary.address) ?? "") : "",
+  };
+}
+
+function buildStarLocalAgentCards(): StarLocalAgentCardSummary[] {
+  const terminals = herdrBridge?.getTerminals() ?? [];
+  return terminals.map((terminal) => ({
+    address: terminal.address,
+    name: terminal.name,
+    ...(terminal.title ? { title: terminal.title } : {}),
+    ...(terminal.runId ? { runId: terminal.runId } : {}),
+    ...(terminal.agentId ? { agentId: terminal.agentId } : {}),
+    ...(terminal.source ? { source: terminal.source } : {}),
+    status: terminal.status,
+    alive: terminal.alive,
+    managedByBayclaw: terminal.managedByBayclaw,
+    ...(terminal.exitCode !== undefined ? { exitCode: terminal.exitCode } : {}),
+    ...(terminal.turn !== undefined ? { turn: terminal.turn } : {}),
+    ...(terminal.createdAt ? { createdAt: terminal.createdAt } : {}),
+    updatedAt: terminal.updatedAt,
+    ...(terminal.finishedAt ? { finishedAt: terminal.finishedAt } : {}),
+  }));
 }
 
 function pushMonitorSnapshot(): void {
   if (!monitorView || monitorView.webContents.isDestroyed()) return;
   monitorView.webContents.send("monitor:snapshot-changed", buildMonitorSnapshot());
+}
+
+function pushActivityBarSnapshot(): void {
+  if (!activityBarView || activityBarView.webContents.isDestroyed()) return;
+  activityBarView.webContents.send(
+    "activity-bar:snapshot-changed",
+    buildActivityBarSnapshot(),
+  );
+}
+
+function pushDrawerSnapshot(): void {
+  if (!drawerView || drawerView.webContents.isDestroyed()) return;
+  drawerView.webContents.send("drawer:snapshot-changed", buildMonitorSnapshot());
+}
+
+function pushStarLocalAgentCards(): void {
+  if (!starView || starView.webContents.isDestroyed()) return;
+  starView.webContents.send(
+    "star:local-agent-cards-changed",
+    buildStarLocalAgentCards(),
+  );
+}
+
+function emptyWorkspaceDoc(): HerdrWorkspaceDoc {
+  return { version: 0, spaces: [], machines: [] };
+}
+
+function ensureHerdrPtyClient(): HerdrPtyClient {
+  const resolvedHc =
+    localAgents?.hcBinary ??
+    herdrBridge?.getHcBinary() ??
+    resolveHcBinary({
+      resourcesPath: process.resourcesPath,
+      env: process.env,
+    });
+  if (!herdrPtyClient) {
+    herdrPtyClient = new HerdrPtyClient({
+      hcBinary: resolvedHc,
+      env: process.env,
+    });
+    herdrPtyClient.onData((payload) => {
+      if (!starView || starView.webContents.isDestroyed()) return;
+      starView.webContents.send("star:local-agents-pty-data", payload);
+    });
+    herdrPtyClient.onClosed((payload) => {
+      if (!starView || starView.webContents.isDestroyed()) return;
+      starView.webContents.send("star:local-agents-pty-closed", payload);
+    });
+  } else if (resolvedHc && !herdrPtyClient.getHcBinary()) {
+    herdrPtyClient.setHcBinary(resolvedHc);
+  }
+  return herdrPtyClient;
+}
+
+async function pushStarWorkspaceDocChanged(): Promise<void> {
+  if (!starView || starView.webContents.isDestroyed()) return;
+  if (workspaceDocPushInFlight) {
+    workspaceDocPushPending = true;
+    return;
+  }
+  workspaceDocPushInFlight = true;
+  try {
+    const client = ensureHerdrPtyClient();
+    if (!client.getHcBinary()) return;
+    const doc = await fetchAggregatedWorkspaceDoc(client);
+    if (!starView || starView.webContents.isDestroyed()) return;
+    starView.webContents.send("star:local-agents-workspace-changed", doc);
+  } catch {
+    // Best-effort push; hc may not be running yet.
+  } finally {
+    workspaceDocPushInFlight = false;
+    if (workspaceDocPushPending) {
+      workspaceDocPushPending = false;
+      void pushStarWorkspaceDocChanged();
+    }
+  }
+}
+
+function pushStarLocalAgentsSnapshot(): void {
+  if (!starView || starView.webContents.isDestroyed()) return;
+  starView.webContents.send(
+    "star:local-agents-snapshot-changed",
+    buildMonitorSnapshot(),
+  );
+}
+
+function pushAllExecutionViews(): void {
+  pushMonitorSnapshot();
+  pushActivityBarSnapshot();
+  pushDrawerSnapshot();
+  pushStarLocalAgentCards();
+  pushStarLocalAgentsSnapshot();
+}
+
+async function pollPrimaryLatestOutput(): Promise<void> {
+  if (latestOutputPollInFlight || !herdrBridge?.isAvailable()) return;
+  const snapshot = buildActivityBarSnapshot();
+  const primary = snapshot.primaryTask;
+  if (
+    !primary ||
+    primary.alive === false ||
+    (primary.status !== "working" && primary.status !== "blocked")
+  ) {
+    return;
+  }
+  latestOutputPollInFlight = true;
+  try {
+    const raw = await herdrBridge.readTerminal(primary.address, {
+      lines: 20,
+      maxChars: 8192,
+    });
+    const line = extractLatestOutputLine(raw, 120);
+    if (latestOutputCache.get(primary.address) !== line) {
+      latestOutputCache.set(primary.address, line);
+      pushActivityBarSnapshot();
+    }
+  } catch {
+    // Polling is best-effort; ignore transient RPC failures.
+  } finally {
+    latestOutputPollInFlight = false;
+  }
+}
+
+function syncLatestOutputPolling(): void {
+  const terminals = herdrBridge?.getTerminals() ?? [];
+  const hasActiveManaged = terminals.some(
+    (terminal) =>
+      terminal.managedByBayclaw &&
+      terminal.alive &&
+      (terminal.status === "working" || terminal.status === "blocked"),
+  );
+  if (!hasActiveManaged || !herdrBridge?.isAvailable()) {
+    if (latestOutputPollTimer) {
+      clearInterval(latestOutputPollTimer);
+      latestOutputPollTimer = null;
+    }
+    return;
+  }
+  if (!latestOutputPollTimer) {
+    void pollPrimaryLatestOutput();
+    latestOutputPollTimer = setInterval(() => {
+      void pollPrimaryLatestOutput();
+    }, 2000);
+  }
 }
 
 function refreshTray(): void {
@@ -1437,7 +1821,7 @@ function refreshTray(): void {
           ...(starEnabled
             ? {
                 openStar: () => setActiveView("star"),
-                openMonitor: () => setActiveView("monitor"),
+                openMonitor: () => openMonitorForTask(),
                 restartStar: () => {
                   void restartStar();
                 },
@@ -1832,9 +2216,35 @@ function layoutViews(): void {
   const win = mainWindow;
   if (!win || win.isDestroyed()) return;
   const [width, height] = win.getContentSize();
+  const terminals = herdrBridge?.getTerminals() ?? [];
+  const nowMs = Date.now();
+  pruneRecentCompleted(nowMs);
+  const starNativeUiActive = isStarNativeUiActive();
+  const showActivityBar = shouldShowActivityBar({
+    bayclawAuthUnlocked,
+    railVisible,
+    activeView,
+    terminals,
+    recentCompletedAddresses: recentCompletedMap,
+    nowMs,
+    drawerOpen,
+    dismissedKey: activityBarDismissedKey,
+    starNativeUiActive,
+  });
+  const showDrawer =
+    bayclawAuthUnlocked &&
+    railVisible &&
+    activeView !== "monitor" &&
+    !(starNativeUiActive && activeView === "star") &&
+    drawerOpen;
+
+  if (showActivityBar) ensureActivityBarView(win);
+  if (showDrawer) ensureDrawerView(win);
+
   const bounds = computeViewBounds(
     { width, height },
     railVisible && railView !== null,
+    { showActivityBar, showDrawer },
   );
   if (railView) {
     if (bounds.rail) {
@@ -1867,6 +2277,23 @@ function layoutViews(): void {
     starStatusView.setBounds(bounds.content);
     starStatusView.setVisible(starDestination && !showLiveStar);
   }
+
+  if (activityBarView && !activityBarView.webContents.isDestroyed()) {
+    if (bounds.activityBar) {
+      activityBarView.setBounds(bounds.activityBar);
+      activityBarView.setVisible(true);
+    } else {
+      activityBarView.setVisible(false);
+    }
+  }
+  if (drawerView && !drawerView.webContents.isDestroyed()) {
+    if (bounds.drawer) {
+      drawerView.setBounds(bounds.drawer);
+      drawerView.setVisible(true);
+    } else {
+      drawerView.setVisible(false);
+    }
+  }
 }
 
 function ensureMonitorView(): void {
@@ -1877,13 +2304,143 @@ function ensureMonitorView(): void {
   });
   mainWindow.contentView.addChildView(monitorView);
   monitorView.setVisible(false);
+  monitorView.webContents.on("will-navigate", (event) => event.preventDefault());
+  monitorView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   monitorView.webContents.once("did-finish-load", () => {
     pushMonitorSnapshot();
     monitorView?.webContents.send("chrome:state-changed", badgeSummary());
+    if (pendingMonitorSelectAddress) {
+      const target = pendingMonitorSelectAddress;
+      pendingMonitorSelectAddress = null;
+      monitorView?.webContents.send("monitor:select-task", target);
+    }
   });
   void writeMonitorPageFile(app.getPath("userData"))
     .then((pagePath) => monitorView?.webContents.loadFile(pagePath))
     .catch(() => undefined);
+}
+
+function ensureActivityBarView(win: BrowserWindow): void {
+  if (activityBarView && !activityBarView.webContents.isDestroyed()) return;
+  activityBarView = new WebContentsView({
+    webPreferences: secureWebPreferences("activity-bar.js"),
+  });
+  win.contentView.addChildView(activityBarView);
+  activityBarView.setVisible(false);
+  activityBarView.webContents.on("will-navigate", (event) => event.preventDefault());
+  activityBarView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  activityBarView.webContents.once("did-finish-load", () => {
+    pushActivityBarSnapshot();
+  });
+  void writeActivityBarPageFile(app.getPath("userData"))
+    .then((pagePath) => activityBarView?.webContents.loadFile(pagePath))
+    .catch(() => undefined);
+}
+
+function ensureDrawerView(win: BrowserWindow): void {
+  if (drawerView && !drawerView.webContents.isDestroyed()) return;
+  drawerView = new WebContentsView({
+    webPreferences: secureWebPreferences("drawer.js"),
+  });
+  win.contentView.addChildView(drawerView);
+  drawerView.setVisible(false);
+  drawerView.webContents.on("will-navigate", (event) => event.preventDefault());
+  drawerView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  drawerView.webContents.once("did-finish-load", () => {
+    pushDrawerSnapshot();
+    if (drawerAddress) {
+      drawerView?.webContents.send("drawer:select-task", drawerAddress);
+    }
+  });
+  void writeDrawerPageFile(app.getPath("userData"))
+    .then((pagePath) => drawerView?.webContents.loadFile(pagePath))
+    .catch(() => undefined);
+}
+
+function resolveTerminalAddress(addressOrRunId?: string): string | null {
+  const cards = buildStarLocalAgentCards();
+  if (typeof addressOrRunId === "string" && addressOrRunId.trim()) {
+    const matched = matchCardTerminal(addressOrRunId.trim(), cards);
+    return matched ? matched.address : addressOrRunId.trim();
+  }
+  const primary = buildActivityBarSnapshot().primaryTask;
+  if (primary) return primary.address;
+  return cards[0]?.address ?? null;
+}
+
+function openDrawerForTask(addressOrRunId?: string): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  if (!bayclawAuthUnlocked || !railVisible) return;
+  const resolved = resolveTerminalAddress(addressOrRunId);
+  activityBarDismissedKey = null;
+
+  if (isStarNativeUiActive() && starView && !starView.webContents.isDestroyed()) {
+    drawerOpen = false;
+    if (resolved) drawerAddress = resolved;
+    if (activeView !== "star") {
+      setActiveView("star");
+    } else {
+      layoutViews();
+    }
+    pushAllExecutionViews();
+    starView.webContents.send("star:local-agents-open-drawer", resolved ?? "");
+    return;
+  }
+
+  if (activeView === "monitor") {
+    if (resolved) {
+      pendingMonitorSelectAddress = resolved;
+      if (monitorView && !monitorView.webContents.isDestroyed()) {
+        monitorView.webContents.send("monitor:select-task", resolved);
+      }
+    }
+    return;
+  }
+
+  drawerOpen = true;
+  if (resolved) drawerAddress = resolved;
+  ensureDrawerView(win);
+  layoutViews();
+  pushAllExecutionViews();
+  if (drawerAddress && drawerView && !drawerView.webContents.isDestroyed()) {
+    drawerView.webContents.send("drawer:select-task", drawerAddress);
+  }
+}
+
+function toggleDrawer(address?: string): void {
+  const resolved = typeof address === "string" && address.trim()
+    ? resolveTerminalAddress(address)
+    : null;
+  if (drawerOpen && (!resolved || resolved === drawerAddress)) {
+    drawerOpen = false;
+    layoutViews();
+    pushAllExecutionViews();
+    return;
+  }
+  openDrawerForTask(resolved ?? undefined);
+}
+
+function openMonitorForTask(address?: string): void {
+  const resolved = resolveTerminalAddress(address);
+  drawerOpen = false;
+  if (isStarNativeUiActive() && starView && !starView.webContents.isDestroyed()) {
+    if (resolved) drawerAddress = resolved;
+    if (activeView !== "star") {
+      setActiveView("star");
+    } else {
+      layoutViews();
+    }
+    pushAllExecutionViews();
+    starView.webContents.send("star:local-agents-open-page", resolved ?? undefined);
+    return;
+  }
+  if (resolved) pendingMonitorSelectAddress = resolved;
+  setActiveView("monitor");
+  if (resolved && monitorView && !monitorView.webContents.isDestroyed()) {
+    monitorView.webContents.send("monitor:select-task", resolved);
+  }
+  pushAllExecutionViews();
 }
 
 function ensureStarStatusView(): void {
@@ -1954,6 +2511,8 @@ function updateBayClawAuthGate(unlocked: boolean): void {
   }
 
   railVisible = false;
+  drawerOpen = false;
+  drawerAddress = null;
   activeView = "bayclaw";
   layoutViews();
   bayclawForeground?.notify();
@@ -2037,6 +2596,11 @@ function showStarStatusPage(status: StarRuntimeStatus): void {
 }
 
 function handleStarNavigation(targetUrl: string): boolean {
+  const localRunId = extractLocalAgentRunIdFromUrl(targetUrl);
+  if (localRunId) {
+    openDrawerForTask(localRunId);
+    return false;
+  }
   const config = currentConfig;
   const supervisorOptions = starSupervisor?.getNavigationOptions() ?? {
     starOrigins: [],
@@ -2158,6 +2722,24 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
     return { action: "deny" };
   });
   starView.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  starView.webContents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument) {
+      void herdrPtyClient?.detachAllForOwner("star");
+    }
+  });
+  starView.webContents.on("destroyed", () => {
+    void herdrPtyClient?.detachAllForOwner("star");
+  });
+  starView.webContents.on("did-finish-load", () => {
+    if (!starView || starView.webContents.isDestroyed()) return;
+    void starView.webContents
+      .executeJavaScript(renderStarChatCardBootstrapScript())
+      .then(() => {
+        pushStarLocalAgentCards();
+        pushStarLocalAgentsSnapshot();
+      })
+      .catch(() => undefined);
+  });
 
   void startStar(config);
 }
@@ -2504,23 +3086,13 @@ async function linkStarToTeamWorkspace(): Promise<void> {
   });
 }
 
-function handleTerminalChanges(): void {
-  const terminals = herdrBridge?.getTerminals() ?? [];
-  const blocked = new Set(
-    terminals
-      .filter((terminal) => terminal.alive && terminal.status === "blocked")
-      .map((terminal) => terminal.address),
-  );
-  const newlyBlocked = [...blocked].filter((address) => !herdrBlockedAddresses.has(address));
-  herdrBlockedAddresses = blocked;
-  pushMonitorSnapshot();
-  broadcastBadgeSummary();
-  refreshTray();
-  if (newlyBlocked.length === 0 || !Notification.isSupported()) return;
-  const notification = new Notification({
-    title: "本机 Agent 需要确认",
-    body: `${newlyBlocked.length} 个任务正在等待确认。`,
-  });
+function notifyLocalAgentEvent(
+  title: string,
+  body: string,
+  address: string,
+): void {
+  if (!Notification.isSupported()) return;
+  const notification = new Notification({ title, body });
   const release = (): void => {
     activeNotifications.delete(notification);
   };
@@ -2529,10 +3101,93 @@ function handleTerminalChanges(): void {
   notification.on("click", () => {
     release();
     focusMainWindow();
-    setActiveView("monitor");
+    openDrawerForTask(address);
   });
   rememberActiveNotification(notification);
   notification.show();
+}
+
+function handleTerminalChanges(): void {
+  const terminals = herdrBridge?.getTerminals() ?? [];
+  const nowMs = Date.now();
+  pruneRecentCompleted(nowMs);
+
+  const managed = terminals.filter((terminal) => terminal.managedByBayclaw);
+  const nextActiveManaged = new Set<string>();
+  const newlyBlocked: HerdrTerminalSummary[] = [];
+  const newlyCompleted: HerdrTerminalSummary[] = [];
+  let hasNewStartedTask = false;
+
+  for (const terminal of managed) {
+    const prevStatus = managedTerminalStates.get(terminal.address);
+    const isWorkingOrBlocked =
+      terminal.alive &&
+      (terminal.status === "working" || terminal.status === "blocked");
+    if (isWorkingOrBlocked) {
+      nextActiveManaged.add(terminal.address);
+      if (!activeManagedAddresses.has(terminal.address)) {
+        hasNewStartedTask = true;
+      }
+    }
+    if (terminal.alive && terminal.status === "blocked" && prevStatus !== "blocked") {
+      newlyBlocked.push(terminal);
+    }
+    const wasActive = prevStatus === "working" || prevStatus === "blocked";
+    const isCompletedNow =
+      !terminal.alive || terminal.status === "done" || terminal.status === "exited";
+    if (wasActive && isCompletedNow) {
+      recentCompletedMap.set(terminal.address, nowMs);
+      newlyCompleted.push(terminal);
+    }
+    managedTerminalStates.set(terminal.address, terminal.status);
+  }
+
+  const currentManagedAddresses = new Set(managed.map((t) => t.address));
+  for (const existingAddress of [...managedTerminalStates.keys()]) {
+    if (!currentManagedAddresses.has(existingAddress)) {
+      managedTerminalStates.delete(existingAddress);
+      latestOutputCache.delete(existingAddress);
+    }
+  }
+  activeManagedAddresses = nextActiveManaged;
+
+  if (hasNewStartedTask || newlyBlocked.length > 0) {
+    activityBarDismissedKey = null;
+  }
+
+  if (newlyCompleted.length > 0) {
+    scheduleRecentCompletedExpiry();
+  }
+
+  layoutViews();
+  pushAllExecutionViews();
+  broadcastBadgeSummary();
+  refreshTray();
+  syncLatestOutputPolling();
+
+  for (const terminal of newlyBlocked) {
+    const label = terminal.title || terminal.name || terminal.address;
+    notifyLocalAgentEvent(
+      "本机 Agent 需要确认",
+      `${label} 正在等待你的确认`,
+      terminal.address,
+    );
+  }
+
+  const windowFocused = Boolean(
+    mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused(),
+  );
+  if (!windowFocused) {
+    for (const terminal of newlyCompleted) {
+      const label = terminal.title || terminal.name || terminal.address;
+      const failed = typeof terminal.exitCode === "number" && terminal.exitCode !== 0;
+      notifyLocalAgentEvent(
+        failed ? "任务异常退出" : "本机 Agent 任务已完成",
+        failed ? `${label}（退出码 ${terminal.exitCode}）` : label,
+        terminal.address,
+      );
+    }
+  }
 }
 
 function notifyStarError(status: StarRuntimeStatus): void {
@@ -2572,8 +3227,12 @@ async function startLocalAgents(config: ShellConfig): Promise<void> {
       resourcesPath: process.resourcesPath,
       env: process.env,
       onTerminalsChanged: () => handleTerminalChanges(),
+      onWorkspaceDocChange: () => {
+        void pushStarWorkspaceDocChanged();
+      },
     });
   }
+  ensureHerdrPtyClient();
   void herdrBridge
     .start()
     .then(() => {
@@ -2584,6 +3243,11 @@ async function startLocalAgents(config: ShellConfig): Promise<void> {
 
 /** Stops the Star supervisor and Herdr bridge, bounded so quit never hangs. */
 async function stopStarAndHerdr(): Promise<void> {
+  clearExecutionTimers();
+  if (herdrPtyClient) {
+    herdrPtyClient.dispose();
+    herdrPtyClient = null;
+  }
   const tasks: Array<Promise<unknown>> = [];
   if (starSupervisor) tasks.push(starSupervisor.stop({ timeoutMs: 2500 }));
   if (herdrBridge) tasks.push(herdrBridge.stop());
@@ -2612,7 +3276,7 @@ function createMainWindow(
     minHeight: MIN_WINDOW_HEIGHT,
     show: false,
     title: APP_NAME,
-    backgroundColor: "#0b0f14",
+    backgroundColor: "#122e32",
     // The empty window hosts WebContentsView children; it holds no content.
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
@@ -2625,7 +3289,13 @@ function createMainWindow(
     ? resolveInitialView(config, lastDesktopView, bayclawAuthUnlocked)
     : resolveInitialView(config, null, bayclawAuthUnlocked);
   startupViewResolved = true;
-  herdrBlockedAddresses = new Set();
+  managedTerminalStates.clear();
+  activeManagedAddresses = new Set();
+  recentCompletedMap.clear();
+  latestOutputCache.clear();
+  drawerOpen = false;
+  drawerAddress = null;
+  activityBarDismissedKey = null;
 
   const reveal = (): void => {
     if (win.isDestroyed() || win.isVisible()) return;
@@ -2655,6 +3325,7 @@ function createMainWindow(
   win.on("enter-full-screen", () => layoutViews());
   win.on("leave-full-screen", () => layoutViews());
   win.on("closed", () => {
+    clearExecutionTimers();
     bayclawForeground?.dispose();
     bayclawForeground = null;
     bayclawView = null;
@@ -2662,6 +3333,8 @@ function createMainWindow(
     starView = null;
     starStatusView = null;
     monitorView = null;
+    activityBarView = null;
+    drawerView = null;
     if (mainWindow === win) mainWindow = null;
   });
 
@@ -2904,6 +3577,7 @@ function flushPendingProtocolPaths(): void {
  * servers in Server Settings does not reset the window position.
  */
 function destroyMainWindowPreservingState(): void {
+  clearExecutionTimers();
   if (!mainWindow || mainWindow.isDestroyed()) {
     mainWindow = null;
     bayclawView = null;
@@ -2911,6 +3585,8 @@ function destroyMainWindowPreservingState(): void {
     starView = null;
     starStatusView = null;
     monitorView = null;
+    activityBarView = null;
+    drawerView = null;
     return;
   }
   if (windowStateFile) {
@@ -2926,6 +3602,8 @@ function destroyMainWindowPreservingState(): void {
   starView = null;
   starStatusView = null;
   monitorView = null;
+  activityBarView = null;
+  drawerView = null;
 }
 
 /** Persists geometry before the process exits for an update. */
@@ -3910,6 +4588,28 @@ function registerIpcHandlers(): void {
     return localAgents;
   });
 
+  ipcMain.handle(
+    "star:get-local-agent-cards",
+    (event): StarLocalAgentCardSummary[] => {
+      if (!isTrustedStarSender(event)) return [];
+      return buildStarLocalAgentCards();
+    },
+  );
+
+  ipcMain.handle(
+    "star:open-local-agent-drawer",
+    (event, rawAddressOrName: unknown): { ok: boolean } => {
+      if (!isTrustedStarSender(event)) return { ok: false };
+      if (typeof rawAddressOrName !== "string" || !rawAddressOrName.trim()) {
+        return { ok: false };
+      }
+      const target = rawAddressOrName.trim();
+      if (target.length > 128) return { ok: false };
+      openDrawerForTask(target);
+      return { ok: true };
+    },
+  );
+
   ipcMain.on("star:show-notification", (event, value: unknown) => {
     if (!isTrustedStarSender(event)) return;
     if (!value || typeof value !== "object") return;
@@ -3980,15 +4680,1004 @@ function registerIpcHandlers(): void {
     openTeamLogin();
   });
 
-  // Monitor bridge: reachable only from the monitor view.
+  const emptyMonitorSnapshot = (): MonitorSnapshot => ({
+    herdrAvailable: false,
+    herdrAppAvailable: false,
+    agents: [],
+    terminals: [],
+  });
+
+  const emptyActivityBarSnapshot = (): ActivityBarSnapshot => ({
+    visible: false,
+    drawerOpen: false,
+    drawerAddress: null,
+    activeCount: 0,
+    blockedCount: 0,
+    recentCompletedCount: 0,
+    primaryTask: null,
+    tasks: [],
+    latestLine: "",
+  });
+
+  const invalidSpecResult = (error: string): LocalRunSpecResult => ({
+    ok: false,
+    runId: "",
+    runDir: "",
+    specExists: false,
+    specPath: "",
+    specContent: "",
+    artifacts: [],
+    error,
+  });
+
+  const sanitizeLines = (rawLines: unknown): number | undefined => {
+    if (typeof rawLines !== "number" || !Number.isFinite(rawLines)) return undefined;
+    const clamped = Math.floor(rawLines);
+    if (clamped < 10) return 10;
+    if (clamped > 2000) return 2000;
+    return clamped;
+  };
+
+  const revealAllowedExecutionPath = async (
+    rawPath: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (typeof rawPath !== "string" || !rawPath.trim() || !path.isAbsolute(rawPath)) {
+      return { ok: false, error: "Invalid target path." };
+    }
+    let realTarget: string;
+    try {
+      realTarget = fs.realpathSync(rawPath);
+    } catch {
+      return { ok: false, error: "Target path does not exist." };
+    }
+
+    let allowed = isPathWithinRunsRoot(realTarget);
+    if (!allowed) {
+      const terminals = herdrBridge?.getTerminals() ?? [];
+      for (const terminal of terminals) {
+        if (!terminal.cwd || !path.isAbsolute(terminal.cwd)) continue;
+        try {
+          if (fs.realpathSync(terminal.cwd) === realTarget) {
+            allowed = true;
+            break;
+          }
+        } catch {
+          // Ignore disappeared working directories.
+        }
+      }
+    }
+    if (!allowed) {
+      return {
+        ok: false,
+        error: "Path is outside allowed run and workspace directories.",
+      };
+    }
+
+    try {
+      const stats = fs.statSync(realTarget);
+      if (stats.isDirectory()) {
+        const err = await shell.openPath(realTarget);
+        return err ? { ok: false, error: err } : { ok: true };
+      }
+      shell.showItemInFolder(realTarget);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const writeManualRunSpec = (
+    runId: string,
+    meta: { title: string; agentId: string; cwd: string; prompt: string },
+  ): void => {
+    const runDir = resolveRunDir(runId);
+    if (!runDir) return;
+    try {
+      fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
+      const lines = [
+        `# ${meta.title}`,
+        "",
+        `- Run ID: \`${runId}\``,
+        `- Agent: \`${meta.agentId}\``,
+        `- Working Directory: \`${meta.cwd}\``,
+        `- Created At: ${new Date().toISOString()}`,
+        "",
+        "## Goal",
+        "",
+        meta.prompt,
+        "",
+      ];
+      fs.writeFileSync(path.join(runDir, "spec.md"), lines.join("\n"), {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+    } catch {
+      // Best-effort spec record; never block task launch.
+    }
+  };
+
+  const dispatchManualExecutionTask = async (
+    rawRequest: unknown,
+  ): Promise<{ ok: boolean; address?: string; error?: string }> => {
+    if (!herdrBridge || !herdrBridge.isAvailable()) {
+      return { ok: false, error: "herdr-core 未连接，无法发起本机任务。" };
+    }
+    if (!rawRequest || typeof rawRequest !== "object" || Array.isArray(rawRequest)) {
+      return { ok: false, error: "Invalid dispatch request." };
+    }
+    const req = rawRequest as Partial<ManualDispatchRequest>;
+    const agentId = typeof req.agentId === "string" ? req.agentId.trim() : "";
+    if (!agentId) {
+      return { ok: false, error: "请选择执行 Agent。" };
+    }
+
+    if (agentId === "self-check") {
+      const runId = `self-check-${Date.now().toString(36)}`;
+      const title =
+        typeof req.title === "string" && req.title.trim()
+          ? req.title.trim().slice(0, 120)
+          : "hc 连通性自检";
+      const cwd = os.homedir();
+      // Static argv with zero user interpolation; stays working ~2s so all three UI layers transition visibly.
+      const argv =
+        process.platform === "win32"
+          ? [
+              "cmd.exe",
+              "/c",
+              "echo [BayClaw 自检] hc 通道连接正常 && ping -n 3 127.0.0.1 >nul && echo [BayClaw 自检] 本机执行监控联调通过",
+            ]
+          : [
+              "/bin/sh",
+              "-c",
+              "printf '[BayClaw 自检] hc 通道连接正常\\n'; sleep 2; printf '[BayClaw 自检] 本机执行监控联调通过\\n'",
+            ];
+      writeManualRunSpec(runId, {
+        title,
+        agentId: "self-check",
+        cwd,
+        prompt: "运行 BayClaw 与 herdr-core (hc) 本地执行监控链路自检。",
+      });
+      try {
+        const { address } = await herdrBridge.runTerminal({
+          name: runId,
+          cwd,
+          argv,
+          bg: true,
+          labels: {
+            "bayclaw.managed": "true",
+            "bayclaw.source": "manual",
+            "bayclaw.agent": "self-check",
+            "bayclaw.title": title,
+            "bayclaw.run_id": runId,
+          },
+        });
+        void herdrBridge.listTerminals().catch(() => undefined);
+        return { ok: true, address };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
+
+    const descriptor = (localAgents?.agents ?? []).find(
+      (agent) => agent.id === agentId,
+    );
+    if (!descriptor || !descriptor.available || !descriptor.binaryPath) {
+      return {
+        ok: false,
+        error: `本机未检测到可用的 ${agentId} 可执行文件。`,
+      };
+    }
+
+    const prompt = typeof req.prompt === "string" ? req.prompt.trim() : "";
+    if (!prompt) {
+      return { ok: false, error: "请输入任务指令 Prompt。" };
+    }
+
+    const requestedCwd =
+      typeof req.cwd === "string" && req.cwd.trim() ? req.cwd.trim() : os.homedir();
+    const resolvedCwd = path.resolve(requestedCwd);
+    try {
+      if (!fs.statSync(resolvedCwd).isDirectory()) {
+        return { ok: false, error: "工作目录必须是已存在的文件夹。" };
+      }
+    } catch {
+      return { ok: false, error: `工作目录不存在：${resolvedCwd}` };
+    }
+
+    const title =
+      typeof req.title === "string" && req.title.trim()
+        ? req.title.trim().slice(0, 120)
+        : prompt.slice(0, 60);
+    const safeAgentSlug = descriptor.id
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, "")
+      .slice(0, 14);
+    const runId = `manual-${safeAgentSlug || "agent"}-${Date.now().toString(36)}`.slice(0, 32);
+    if (!isValidRunId(runId)) {
+      return { ok: false, error: "Failed to generate a valid runId." };
+    }
+
+    const expandedArgs = buildExplicitAgentArgv(descriptor, {
+      title,
+      cwd: resolvedCwd,
+      prompt,
+    });
+    writeManualRunSpec(runId, {
+      title,
+      agentId: descriptor.id,
+      cwd: resolvedCwd,
+      prompt,
+    });
+
+    try {
+      const { address } = await herdrBridge.runTerminal({
+        name: runId,
+        cwd: resolvedCwd,
+        argv: [descriptor.binaryPath, ...expandedArgs],
+        bg: true,
+        labels: {
+          "bayclaw.managed": "true",
+          "bayclaw.source": "manual",
+          "bayclaw.agent": descriptor.id,
+          "bayclaw.title": title,
+          "bayclaw.run_id": runId,
+        },
+      });
+      void herdrBridge.listTerminals().catch(() => undefined);
+      return { ok: true, address };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runReadOutput = async (
+    rawAddress: unknown,
+    rawLines: unknown,
+  ): Promise<{ ok: boolean; output: string; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, output: "", error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, output: "", error: "Invalid terminal address." };
+    }
+    try {
+      const lines = sanitizeLines(rawLines);
+      const output = await herdrBridge.readTerminal(
+        rawAddress,
+        lines !== undefined ? { lines } : undefined,
+      );
+      return { ok: true, output };
+    } catch (error) {
+      return {
+        ok: false,
+        output: "",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runSendInput = async (
+    rawAddress: unknown,
+    rawText: unknown,
+    rawForce: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    if (typeof rawText !== "string" || rawText.length === 0 || rawText.length > 8192) {
+      return { ok: false, error: "Invalid terminal input." };
+    }
+    try {
+      await herdrBridge.sendTerminalInput(rawAddress, rawText, {
+        force: rawForce === true,
+      });
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runSendKeys = async (
+    rawAddress: unknown,
+    rawKeys: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    if (
+      !Array.isArray(rawKeys) ||
+      rawKeys.length === 0 ||
+      rawKeys.length > 16 ||
+      rawKeys.some((k) => typeof k !== "string" || !k.trim() || k.length > 32)
+    ) {
+      return { ok: false, error: "Invalid key sequence." };
+    }
+    try {
+      await herdrBridge.sendTerminalKeys(rawAddress, rawKeys as string[]);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runInterrupt = async (
+    rawAddress: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    try {
+      await herdrBridge.interruptTerminal(rawAddress);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runKill = async (
+    rawAddress: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    try {
+      await herdrBridge.killTerminal(rawAddress);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runRemoveTerminal = async (
+    rawAddress: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    try {
+      await herdrBridge.removeTerminal(rawAddress);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runOpenInHerdr = async (
+    rawAddress: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    return herdrBridge.openInHerdrApp(rawAddress);
+  };
+
+  const runRefreshAgents = async (): Promise<LocalAgentRegistryFile | null> => {
+    try {
+      localAgents = discoverLocalAgents({
+        resourcesPath: process.resourcesPath,
+        env: process.env,
+      });
+      await writeLocalAgentRegistry(resolveLocalAgentRegistryPath(), localAgents);
+    } catch {
+      // Keep the previous registry when discovery cannot be persisted.
+    }
+    handleTerminalChanges();
+    return localAgents;
+  };
+
+  // Star native local-agents plugin bridge: reachable ONLY from loopback Star
+  // (`http://127.0.0.1:<workbench|gateway>`) inside `starView`.
+  ipcMain.handle("star:local-agents-get-snapshot", (event): MonitorSnapshot => {
+    if (!isTrustedStarLocalAgentsSender(event)) {
+      return emptyMonitorSnapshot();
+    }
+    return buildMonitorSnapshot();
+  });
+
+  ipcMain.handle(
+    "star:local-agents-read-output",
+    async (
+      event,
+      rawAddress: unknown,
+      rawLines: unknown,
+    ): Promise<{ ok: boolean; output: string; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, output: "", error: "Local agents bridge is unavailable." };
+      }
+      return runReadOutput(rawAddress, rawLines);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-send-input",
+    async (
+      event,
+      rawAddress: unknown,
+      rawText: unknown,
+      rawForce: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runSendInput(rawAddress, rawText, rawForce);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-send-keys",
+    async (
+      event,
+      rawAddress: unknown,
+      rawKeys: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runSendKeys(rawAddress, rawKeys);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-interrupt",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runInterrupt(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-kill",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runKill(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-remove-terminal",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runRemoveTerminal(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-read-spec",
+    async (event, rawRunId: unknown): Promise<LocalRunSpecResult> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return invalidSpecResult("Local agents bridge is unavailable.");
+      }
+      if (typeof rawRunId !== "string" || !isValidRunId(rawRunId)) {
+        return invalidSpecResult("Invalid runId.");
+      }
+      return readLocalRunSpec(rawRunId);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-reveal-path",
+    async (event, rawPath: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return revealAllowedExecutionPath(rawPath);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-open-in-herdr",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runOpenInHerdr(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-dispatch-task",
+    async (
+      event,
+      rawRequest: unknown,
+    ): Promise<{ ok: boolean; address?: string; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return dispatchManualExecutionTask(rawRequest);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-refresh-agents",
+    async (event): Promise<LocalAgentRegistryFile | null> => {
+      if (!isTrustedStarLocalAgentsSender(event)) return null;
+      return runRefreshAgents();
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-pty-attach",
+    async (event, rawReq: unknown): Promise<PtyAttachResult> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid PTY attach request." };
+      }
+      const req = rawReq as Partial<PtyAttachRequest>;
+      if (!isValidHerdrAddress(req.terminal)) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      if (
+        typeof req.cols !== "number" ||
+        !Number.isFinite(req.cols) ||
+        typeof req.rows !== "number" ||
+        !Number.isFinite(req.rows)
+      ) {
+        return { ok: false, error: "Invalid PTY dimensions." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      return client.attach(
+        {
+          terminal: req.terminal,
+          cols: req.cols,
+          rows: req.rows,
+          ...(typeof req.history === "number" ? { history: req.history } : {}),
+          ...(typeof req.observe === "boolean" ? { observe: req.observe } : {}),
+        },
+        "star",
+      );
+    },
+  );
+
+  ipcMain.on(
+    "star:local-agents-pty-write",
+    (event, rawSessionId: unknown, rawData: unknown): void => {
+      if (!isTrustedStarLocalAgentsSender(event)) return;
+      if (
+        typeof rawSessionId !== "string" ||
+        rawSessionId.length === 0 ||
+        rawSessionId.length > 128
+      ) {
+        return;
+      }
+      if (typeof rawData === "string") {
+        if (Buffer.byteLength(rawData, "utf8") > HERDR_PTY_MAX_WRITE_BYTES) return;
+        herdrPtyClient?.write(rawSessionId, rawData);
+        return;
+      }
+      if (rawData instanceof Uint8Array) {
+        if (rawData.byteLength > HERDR_PTY_MAX_WRITE_BYTES) return;
+        herdrPtyClient?.write(rawSessionId, rawData);
+      }
+    },
+  );
+
+  ipcMain.on(
+    "star:local-agents-pty-resize",
+    (event, rawSessionId: unknown, rawCols: unknown, rawRows: unknown): void => {
+      if (!isTrustedStarLocalAgentsSender(event)) return;
+      if (
+        typeof rawSessionId !== "string" ||
+        rawSessionId.length === 0 ||
+        rawSessionId.length > 128
+      ) {
+        return;
+      }
+      if (
+        typeof rawCols !== "number" ||
+        !Number.isFinite(rawCols) ||
+        typeof rawRows !== "number" ||
+        !Number.isFinite(rawRows)
+      ) {
+        return;
+      }
+      herdrPtyClient?.resize(rawSessionId, rawCols, rawRows);
+    },
+  );
+
+  ipcMain.on(
+    "star:local-agents-pty-focus",
+    (event, rawSessionId: unknown, rawFocused: unknown): void => {
+      if (!isTrustedStarLocalAgentsSender(event)) return;
+      if (
+        typeof rawSessionId !== "string" ||
+        rawSessionId.length === 0 ||
+        rawSessionId.length > 128
+      ) {
+        return;
+      }
+      if (typeof rawFocused !== "boolean") return;
+      herdrPtyClient?.setFocus(rawSessionId, rawFocused);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-pty-detach",
+    async (
+      event,
+      rawSessionId: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (
+        typeof rawSessionId !== "string" ||
+        rawSessionId.length === 0 ||
+        rawSessionId.length > 128
+      ) {
+        return { ok: false, error: "Invalid PTY sessionId." };
+      }
+      await herdrPtyClient?.detach(rawSessionId);
+      return { ok: true };
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-get-workspace-doc",
+    async (event): Promise<HerdrWorkspaceDoc> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return emptyWorkspaceDoc();
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return emptyWorkspaceDoc();
+      }
+      try {
+        return await fetchAggregatedWorkspaceDoc(client);
+      } catch {
+        return emptyWorkspaceDoc();
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-start-session",
+    async (event, rawReq: unknown): Promise<StartInteractiveSessionResult> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid session request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await startInteractiveSession(
+        client,
+        localAgents,
+        rawReq as StartInteractiveSessionRequest,
+      );
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+        void herdrBridge?.listTerminals().catch(() => undefined);
+      }
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-close-pane",
+    async (
+      event,
+      rawReq: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid closePane request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await closePane(client, rawReq as ClosePaneRequest);
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+        void herdrBridge?.listTerminals().catch(() => undefined);
+      }
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-close-tab",
+    async (
+      event,
+      rawReq: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid closeTab request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await closeTab(client, rawReq as CloseTabRequest);
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+        void herdrBridge?.listTerminals().catch(() => undefined);
+      }
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-rename-space",
+    async (
+      event,
+      rawReq: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid renameSpace request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await renameSpace(client, rawReq as RenameSpaceRequest);
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+      }
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-rename-tab",
+    async (
+      event,
+      rawReq: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      if (!rawReq || typeof rawReq !== "object" || Array.isArray(rawReq)) {
+        return { ok: false, error: "Invalid renameTab request." };
+      }
+      const client = ensureHerdrPtyClient();
+      if (!client.getHcBinary()) {
+        return { ok: false, error: "hc binary is not available." };
+      }
+      const result = await renameTab(client, rawReq as RenameTabRequest);
+      if (result.ok) {
+        void pushStarWorkspaceDocChanged();
+      }
+      return result;
+    },
+  );
+
+  // Layer 1 Activity Bar bridge: reachable only from activityBarView.
+  ipcMain.handle("activity-bar:get-snapshot", (event): ActivityBarSnapshot => {
+    if (!senderMatchesView(event.sender, activityBarView)) {
+      return emptyActivityBarSnapshot();
+    }
+    return buildActivityBarSnapshot();
+  });
+
+  ipcMain.handle(
+    "activity-bar:toggle-drawer",
+    (event, rawAddress: unknown): void => {
+      if (!senderMatchesView(event.sender, activityBarView)) return;
+      toggleDrawer(typeof rawAddress === "string" ? rawAddress : undefined);
+    },
+  );
+
+  ipcMain.handle(
+    "activity-bar:open-monitor",
+    (event, rawAddress: unknown): void => {
+      if (!senderMatchesView(event.sender, activityBarView)) return;
+      openMonitorForTask(typeof rawAddress === "string" ? rawAddress : undefined);
+    },
+  );
+
+  ipcMain.handle("activity-bar:dismiss", (event): void => {
+    if (!senderMatchesView(event.sender, activityBarView)) return;
+    drawerOpen = false;
+    const terminals = herdrBridge?.getTerminals() ?? [];
+    activityBarDismissedKey = computeActivityBarSignature(
+      terminals,
+      recentCompletedMap,
+      Date.now(),
+    );
+    layoutViews();
+    pushAllExecutionViews();
+  });
+
+  // Layer 2 Live Drawer bridge: reachable only from drawerView.
+  ipcMain.handle("drawer:get-snapshot", (event): MonitorSnapshot => {
+    if (!senderMatchesView(event.sender, drawerView)) {
+      return emptyMonitorSnapshot();
+    }
+    return buildMonitorSnapshot();
+  });
+
+  ipcMain.handle(
+    "drawer:read-output",
+    async (event, rawAddress: unknown, rawLines: unknown) => {
+      if (!senderMatchesView(event.sender, drawerView)) {
+        return { ok: false, output: "", error: "The drawer is unavailable." };
+      }
+      return runReadOutput(rawAddress, rawLines);
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:send-input",
+    async (event, rawAddress: unknown, rawText: unknown, rawForce: unknown) => {
+      if (!senderMatchesView(event.sender, drawerView)) {
+        return { ok: false, error: "The drawer is unavailable." };
+      }
+      return runSendInput(rawAddress, rawText, rawForce);
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:send-keys",
+    async (event, rawAddress: unknown, rawKeys: unknown) => {
+      if (!senderMatchesView(event.sender, drawerView)) {
+        return { ok: false, error: "The drawer is unavailable." };
+      }
+      return runSendKeys(rawAddress, rawKeys);
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:interrupt",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, drawerView) || !herdrBridge) {
+        return { ok: false, error: "The drawer is unavailable." };
+      }
+      if (typeof rawAddress !== "string" || !rawAddress) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      try {
+        await herdrBridge.interruptTerminal(rawAddress);
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:kill",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, drawerView) || !herdrBridge) {
+        return { ok: false, error: "The drawer is unavailable." };
+      }
+      if (typeof rawAddress !== "string" || !rawAddress) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      try {
+        await herdrBridge.killTerminal(rawAddress);
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:read-spec",
+    async (event, rawRunId: unknown): Promise<LocalRunSpecResult> => {
+      if (!senderMatchesView(event.sender, drawerView)) {
+        return invalidSpecResult("The drawer is unavailable.");
+      }
+      if (typeof rawRunId !== "string" || !isValidRunId(rawRunId)) {
+        return invalidSpecResult("Invalid runId.");
+      }
+      return readLocalRunSpec(rawRunId);
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:reveal-path",
+    async (event, rawPath: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, drawerView)) {
+        return { ok: false, error: "The drawer is unavailable." };
+      }
+      return revealAllowedExecutionPath(rawPath);
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:open-in-herdr",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, drawerView) || !herdrBridge) {
+        return { ok: false, error: "The drawer is unavailable." };
+      }
+      if (typeof rawAddress !== "string" || !rawAddress) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      return herdrBridge.openInHerdrApp(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "drawer:expand-to-monitor",
+    (event, rawAddress: unknown): void => {
+      if (!senderMatchesView(event.sender, drawerView)) return;
+      openMonitorForTask(typeof rawAddress === "string" ? rawAddress : undefined);
+    },
+  );
+
+  ipcMain.handle("drawer:close", (event): void => {
+    if (!senderMatchesView(event.sender, drawerView)) return;
+    drawerOpen = false;
+    layoutViews();
+    pushAllExecutionViews();
+  });
+
+  // Layer 3 Monitor bridge: reachable only from the monitor view.
   ipcMain.handle("monitor:get-snapshot", (event) => {
     if (!senderMatchesView(event.sender, monitorView)) {
-      return {
-        herdrAvailable: false,
-        herdrAppAvailable: false,
-        agents: [],
-        terminals: [],
-      } satisfies MonitorSnapshot;
+      return emptyMonitorSnapshot();
     }
     return buildMonitorSnapshot();
   });
@@ -3998,23 +5687,32 @@ function registerIpcHandlers(): void {
     async (
       event,
       rawAddress: unknown,
+      rawLines: unknown,
     ): Promise<{ ok: boolean; output: string; error?: string }> => {
-      if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
+      if (!senderMatchesView(event.sender, monitorView)) {
         return { ok: false, output: "", error: "The monitor is unavailable." };
       }
-      if (typeof rawAddress !== "string" || !rawAddress) {
-        return { ok: false, output: "", error: "Invalid terminal address." };
+      return runReadOutput(rawAddress, rawLines);
+    },
+  );
+
+  ipcMain.handle(
+    "monitor:send-input",
+    async (event, rawAddress: unknown, rawText: unknown, rawForce: unknown) => {
+      if (!senderMatchesView(event.sender, monitorView)) {
+        return { ok: false, error: "The monitor is unavailable." };
       }
-      try {
-        const output = await herdrBridge.readTerminal(rawAddress);
-        return { ok: true, output };
-      } catch (error) {
-        return {
-          ok: false,
-          output: "",
-          error: error instanceof Error ? error.message : String(error),
-        };
+      return runSendInput(rawAddress, rawText, rawForce);
+    },
+  );
+
+  ipcMain.handle(
+    "monitor:send-keys",
+    async (event, rawAddress: unknown, rawKeys: unknown) => {
+      if (!senderMatchesView(event.sender, monitorView)) {
+        return { ok: false, error: "The monitor is unavailable." };
       }
+      return runSendKeys(rawAddress, rawKeys);
     },
   );
 
@@ -4061,6 +5759,50 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle(
+    "monitor:remove-terminal",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
+        return { ok: false, error: "The monitor is unavailable." };
+      }
+      if (typeof rawAddress !== "string" || !rawAddress) {
+        return { ok: false, error: "Invalid terminal address." };
+      }
+      try {
+        await herdrBridge.removeTerminal(rawAddress);
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "monitor:read-spec",
+    async (event, rawRunId: unknown): Promise<LocalRunSpecResult> => {
+      if (!senderMatchesView(event.sender, monitorView)) {
+        return invalidSpecResult("The monitor is unavailable.");
+      }
+      if (typeof rawRunId !== "string" || !isValidRunId(rawRunId)) {
+        return invalidSpecResult("Invalid runId.");
+      }
+      return readLocalRunSpec(rawRunId);
+    },
+  );
+
+  ipcMain.handle(
+    "monitor:reveal-path",
+    async (event, rawPath: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!senderMatchesView(event.sender, monitorView)) {
+        return { ok: false, error: "The monitor is unavailable." };
+      }
+      return revealAllowedExecutionPath(rawPath);
+    },
+  );
+
+  ipcMain.handle(
     "monitor:open-in-herdr",
     async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
       if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
@@ -4070,6 +5812,19 @@ function registerIpcHandlers(): void {
         return { ok: false, error: "Invalid terminal address." };
       }
       return herdrBridge.openInHerdrApp(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "monitor:dispatch-task",
+    async (
+      event,
+      rawRequest: unknown,
+    ): Promise<{ ok: boolean; address?: string; error?: string }> => {
+      if (!senderMatchesView(event.sender, monitorView)) {
+        return { ok: false, error: "The monitor is unavailable." };
+      }
+      return dispatchManualExecutionTask(rawRequest);
     },
   );
 

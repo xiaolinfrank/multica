@@ -63,10 +63,26 @@ describe("renderRailPageHtml", () => {
     expect(html).not.toContain("outerHTML");
   });
 
-  it("keeps the rail at 52px and the Star accent warm", () => {
+  it("keeps the rail at 52px and harmonizes with Star's botanical teal palette", () => {
     expect(html).toContain("width: 52px");
-    expect(html).toContain("--star: #ff9f6e");
-    expect(html).toContain("--bayclaw: #5aa9ff");
+    expect(html).toContain("--rail-bg: #122e32");
+    expect(html).toContain("--rail-border: #254347");
+    expect(html).toContain("--icon: #9cb5b2");
+    expect(html).toContain("--icon-active: #edefe7");
+    expect(html).toContain("--star: #f4ad82");
+    expect(html).toContain("--bayclaw: #7cc4fa");
+    expect(html).toContain("--monitor: #87d8cd");
+    expect(html).toContain("--danger: #f4ad82");
+    expect(html).toContain("background: #1d3c40");
+    expect(html).toContain("background: #24474b");
+  });
+
+  it("hides the redundant monitor icon when Star is enabled while keeping it visible when Star is disabled", () => {
+    expect(html).toContain("buttons.monitor.hidden = state.starEnabled === true");
+    expect(html).toContain("buttons.star.hidden = state.starEnabled === false");
+    const match = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(match?.[1]).toBeTruthy();
+    expect(() => new Function(match?.[1] ?? "")).not.toThrow();
   });
 
   it("renders a minimal 8px tunnel network status dot with formal Chinese tooltips", () => {
