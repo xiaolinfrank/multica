@@ -538,20 +538,68 @@ async function applyStarOwnerIdentity(
   return { ok: true, setCookies: result.setCookies };
 }
 
-function readBayClawSessionCookies(): Promise<
-  Array<{ name: string; value: string }>
-> {
+const BAYCLAW_SESSION_PARTITION = "persist:bayclaw";
+
+function getBayClawSession(): Electron.Session {
   const contents = bayclawView?.webContents;
-  const config = currentConfig;
-  if (!contents || contents.isDestroyed() || !config) {
+  if (contents && !contents.isDestroyed()) return contents.session;
+  return session.fromPartition(BAYCLAW_SESSION_PARTITION);
+}
+
+function readBayClawSessionCookies(
+  configOverride?: ShellConfig,
+): Promise<Array<{ name: string; value: string }>> {
+  const config = configOverride ?? currentConfig;
+  if (!config) {
     return Promise.resolve([]);
   }
-  return contents.session.cookies
-    .get({ url: config.serverUrl })
+  return getBayClawSession()
+    .cookies.get({ url: config.serverUrl })
     .then((cookies) =>
       cookies.map((cookie) => ({ name: cookie.name, value: cookie.value })),
     )
     .catch(() => []);
+}
+
+/**
+ * Copies BayClaw session cookies from pre-0.4.0 `session.defaultSession` into
+ * `persist:bayclaw` once when `persist:bayclaw` does not yet hold `multica_auth`.
+ * Keeps upgrading users seamlessly signed in across the session-partition move.
+ */
+async function migrateLegacyDefaultSessionCookies(
+  config: ShellConfig,
+): Promise<void> {
+  try {
+    const targetSession = session.fromPartition(BAYCLAW_SESSION_PARTITION);
+    const existing = await targetSession.cookies.get({ url: config.serverUrl });
+    if (hasBayClawAuthCookie(existing)) return;
+    const legacy = await session.defaultSession.cookies.get({
+      url: config.serverUrl,
+    });
+    if (!hasBayClawAuthCookie(legacy)) return;
+    for (const cookie of legacy) {
+      const details: Electron.CookiesSetDetails = {
+        url: config.serverUrl,
+        name: cookie.name,
+        value: cookie.value,
+        path: cookie.path ?? "/",
+        secure: Boolean(cookie.secure),
+        httpOnly: Boolean(cookie.httpOnly),
+        ...(cookie.hostOnly === false && cookie.domain
+          ? { domain: cookie.domain }
+          : {}),
+        ...(typeof cookie.expirationDate === "number"
+          ? { expirationDate: cookie.expirationDate }
+          : {}),
+        ...(cookie.sameSite && cookie.sameSite !== "unspecified"
+          ? { sameSite: cookie.sameSite }
+          : {}),
+      };
+      await targetSession.cookies.set(details).catch(() => undefined);
+    }
+  } catch {
+    // Best effort: never block startup if the legacy cookie jar is unreadable.
+  }
 }
 
 function emptyUnifiedAuthSnapshot(): UnifiedAuthSnapshot {
@@ -1413,9 +1461,10 @@ function hasBayClawAuthCookie(
 }
 
 async function probeInitialBayClawAuth(config: ShellConfig): Promise<boolean> {
+  await migrateLegacyDefaultSessionCookies(config);
   if (!shouldGateDesktopOnBayClawLogin(config)) return true;
   try {
-    const cookies = await readBayClawSessionCookies();
+    const cookies = await readBayClawSessionCookies(config);
     return hasBayClawAuthCookie(cookies);
   } catch {
     return false;
@@ -1525,6 +1574,7 @@ async function startStar(config: ShellConfig): Promise<void> {
       if (handshake.ok) {
         await applyStarHandshakeCookies(handshake.setCookies, workbenchOrigin);
         entryUrl = handshake.browserUrl;
+        if (!ownerIdentity) unifiedAuth?.scheduleSync();
       }
     }
     try {
@@ -2078,7 +2128,7 @@ function createMainWindow(
 
   bayclawView = new WebContentsView({
     webPreferences: secureWebPreferences("index.js", {
-      partition: "persist:bayclaw",
+      partition: BAYCLAW_SESSION_PARTITION,
       backgroundThrottling: false,
     }),
   });
