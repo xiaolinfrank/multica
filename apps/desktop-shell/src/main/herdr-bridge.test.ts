@@ -844,6 +844,102 @@ describe("HerdrBridge", () => {
     ]);
   });
 
+  it("handles real hc 0.1.23 event packets (created, foreground, labels, finished, removed) and promotes live managed runs to working", async () => {
+    const { children, spawnConnect } = twinChildren([]);
+    const bridge = new HerdrBridge({ ...baseOptions, spawnConnect });
+    await bridge.start();
+    const eventChild = children[1] as FakeConnect;
+
+    eventChild.emitData(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "created",
+          terminal: "t8p",
+          seq: 1,
+          data: {
+            address: "t8p",
+            name: "hc-demo-1",
+            state: "live",
+            status: null,
+            cwd: "/work",
+            argv: ["/bin/sh", "-c", "sleep 2"],
+            labels: {
+              "bayclaw.managed": "true",
+              "bayclaw.agent": "self-check",
+              "bayclaw.title": "实时联调任务",
+              "bayclaw.run_id": "hc-demo-1",
+            },
+          },
+        },
+      })}\n`,
+    );
+
+    let t = bridge.getTerminals().find((x) => x.address === "t8p");
+    expect(t).toMatchObject({
+      address: "t8p",
+      name: "hc-demo-1",
+      title: "实时联调任务",
+      agentId: "self-check",
+      managedByBayclaw: true,
+      alive: true,
+      status: "working",
+    });
+
+    // foreground event must NOT overwrite terminal name or status
+    eventChild.emitData(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "foreground",
+          terminal: "t8p",
+          seq: 2,
+          data: { name: "bash", cwd: "/work/sub", argv: ["/bin/sh", "-c", "sleep 2"] },
+        },
+      })}\n`,
+    );
+    t = bridge.getTerminals().find((x) => x.address === "t8p");
+    expect(t?.name).toBe("hc-demo-1");
+    expect(t?.cwd).toBe("/work/sub");
+    expect(t?.status).toBe("working");
+
+    // finished event marks exited with exitCode and alive=false without clobbering name/title
+    eventChild.emitData(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event",
+        params: {
+          type: "finished",
+          terminal: "t8p",
+          seq: 3,
+          data: { exit_code: 0, finished_ms: 1796568144384, reason: "exited" },
+        },
+      })}\n`,
+    );
+    t = bridge.getTerminals().find((x) => x.address === "t8p");
+    expect(t).toMatchObject({
+      name: "hc-demo-1",
+      title: "实时联调任务",
+      alive: false,
+      status: "exited",
+      exitCode: 0,
+      managedByBayclaw: true,
+    });
+
+    // removed event deletes terminal from cache
+    eventChild.emitData(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "removed", terminal: "t8p", seq: 4, data: {} },
+      })}\n`,
+    );
+    expect(bridge.getTerminals().find((x) => x.address === "t8p")).toBeUndefined();
+    await bridge.stop();
+  });
+
   it("reports a helpful error when Herdr.app is missing", async () => {
     const bridge = new HerdrBridge({
       homeDir: "/Users/example",

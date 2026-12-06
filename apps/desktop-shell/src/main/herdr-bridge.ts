@@ -246,16 +246,18 @@ export function mapHerdrTerminal(
   const name = firstString(record?.name, record?.title, address);
 
   // Real `hc 0.1.23` reports status as null, a string, or an object
-  // `{ state: "idle" | "working" | "done" | "blocked" | "error", ... }`.
+  // `{ state: "idle" | "working" | "done" | "blocked" | "error", app?: string, ... }`.
   const labelStatus =
     labelValue(labels, "bayclaw.status") ??
     labelValue(labels, "helixhelm.status");
   const rawStatus = record?.status;
-  const objectStatus =
-    rawStatus && typeof rawStatus === "object" && !Array.isArray(rawStatus)
-      ? (rawStatus as Record<string, unknown>).state
-      : undefined;
+  const statusRecord = asRecord(rawStatus);
+  const objectStatus = statusRecord?.state;
+  const foregroundRecord = asRecord(record?.foreground);
   const lifecycle = typeof record?.state === "string" ? record.state : undefined;
+  const managedByBayclaw =
+    labelValue(labels, "bayclaw.managed") === "true" ||
+    record?.managedByBayclaw === true;
 
   let status = normalizeHerdrAgentStatus(
     labelStatus ??
@@ -267,6 +269,9 @@ export function mapHerdrTerminal(
   if (status === "unknown") {
     // A finished process that never labelled itself is exited, not unknown.
     if (lifecycle === "finished") status = "exited";
+    // Non-interactive BayClaw-managed runs (e.g. `opencode run --auto`, `codex exec`,
+    // `claude -p`, self-check) do not emit OSC 7501; while live they are actively working.
+    else if (lifecycle === "live" && managedByBayclaw) status = "working";
   }
 
   const argv = Array.isArray(record?.argv)
@@ -274,12 +279,14 @@ export function mapHerdrTerminal(
     : [];
   const command = firstString(record?.command, record?.cmd, argv.join(" "));
   const cwd = firstString(record?.cwd, record?.workdir, record?.workingDirectory);
-  const managedByBayclaw =
-    labelValue(labels, "bayclaw.managed") === "true" ||
-    record?.managedByBayclaw === true;
   const agentId =
     labelValue(labels, "bayclaw.agent") ??
-    (firstString(record?.agentId, record?.agent) || null);
+    (firstString(
+      record?.agentId,
+      record?.agent,
+      statusRecord?.app,
+      foregroundRecord?.name,
+    ) || null);
   const parent =
     labelValue(labels, "bayclaw.parent") ??
     (firstString(record?.parent) || null);
@@ -303,7 +310,7 @@ export function mapHerdrTerminal(
           ? null
           : undefined;
   const reason = firstString(record?.reason) || undefined;
-  const where = firstString(record?.where) || undefined;
+  const where = firstString(record?.where, labelValue(labels, "where")) || undefined;
   const createdAt =
     epochIso(record?.created_ms) ??
     (firstString(record?.createdAt, record?.created_at) || undefined);
@@ -988,17 +995,19 @@ export class HerdrBridge {
   private handleNotification(notification: HerdrRpcNotification): void {
     this.options.onTerminalEvent?.(notification);
     const params = asRecord(notification.params);
-    // `hc` wraps event-specific data in `params.params`; a terminal update also
-    // arrives either as `params.terminal` (object or address string) or as
-    // direct terminal fields.
+    // Real `hc 0.1.23` emits `{ method: "event", params: { type: "created"|"foreground"|"labels"|"status"|"finished"|"removed", terminal: "t8p", data: {...} } }`.
+    // Legacy/custom wrappers may also place fields under `params.params` or `params.terminal`.
+    const eventType =
+      typeof params?.type === "string" ? params.type.trim().toLowerCase() : "";
+    const dataRecord = asRecord(params?.data);
     const inner = asRecord(params?.params);
     const method = String(inner?.method ?? params?.method ?? notification.method);
     const rawTerminal = params?.terminal ?? inner?.terminal;
     const nestedTerminal = asRecord(rawTerminal);
 
-    const directRecord = nestedTerminal ?? inner ?? params;
+    const directRecord = nestedTerminal ?? dataRecord ?? inner ?? params;
     if (!directRecord) {
-      if (/terminal|missed/i.test(method)) this.scheduleMissedRefresh();
+      if (/terminal|missed|event/i.test(method)) this.scheduleMissedRefresh();
       return;
     }
 
@@ -1011,33 +1020,97 @@ export class HerdrBridge {
       typeof params?.address === "string" ? params.address : undefined,
     );
     if (!address) {
-      if (/terminal|missed/i.test(method)) this.scheduleMissedRefresh();
+      if (/terminal|missed|event/i.test(method)) this.scheduleMissedRefresh();
+      return;
+    }
+
+    const now = this.options.now ?? (() => new Date());
+    const index = this.terminals.findIndex((terminal) => terminal.address === address);
+
+    if (eventType === "removed" || eventType === "deleted") {
+      if (index !== -1) {
+        this.terminals = this.terminals.filter((terminal) => terminal.address !== address);
+        this.emitTerminals();
+      }
+      return;
+    }
+
+    if (eventType === "foreground") {
+      if (index === -1) return;
+      const current = this.terminals[index] as HerdrTerminalSummary;
+      const fgCwd = firstString(dataRecord?.cwd);
+      const fgArgv = Array.isArray(dataRecord?.argv)
+        ? dataRecord.argv.filter((value): value is string => typeof value === "string")
+        : [];
+      const fgCmd = fgArgv.join(" ");
+      const fgApp = firstString(dataRecord?.name);
+      this.terminals = this.terminals.map((terminal, terminalIndex) =>
+        terminalIndex === index
+          ? {
+              ...current,
+              updatedAt: now().toISOString(),
+              ...(fgCwd ? { cwd: fgCwd } : {}),
+              ...(fgCmd ? { command: fgCmd } : {}),
+              ...(!current.agentId && fgApp ? { agentId: fgApp } : {}),
+            }
+          : terminal,
+      );
+      this.emitTerminals();
       return;
     }
 
     const record: Record<string, unknown> = { ...directRecord, address };
+    if (eventType === "finished") {
+      record.state = "finished";
+      record.alive = false;
+    } else if (eventType === "created" && record.state === undefined) {
+      record.state = "live";
+    }
     if (record.status === undefined && params?.status !== undefined) {
       record.status = params.status;
     }
-    const mapped = mapHerdrTerminal(
-      record,
-      this.options.now ?? (() => new Date()),
-    );
+    if (eventType === "status" && record.status === undefined && dataRecord?.state !== undefined) {
+      record.status = dataRecord;
+    }
+    const mapped = mapHerdrTerminal(record, now);
 
-    const index = this.terminals.findIndex((terminal) => terminal.address === address);
     if (index === -1) {
       this.terminals = boundHerdrTerminals([...this.terminals, mapped]);
     } else {
       const current = this.terminals[index] as HerdrTerminalSummary;
+      const isLabelOnlyEvent = eventType === "labels";
+      const nextManaged = current.managedByBayclaw || mapped.managedByBayclaw;
+      const nextAlive =
+        eventType === "finished"
+          ? false
+          : isLabelOnlyEvent || eventType === "status"
+            ? current.alive
+            : mapped.alive;
+      let nextStatus =
+        eventType === "finished"
+          ? "exited"
+          : mapped.status === "unknown"
+            ? current.status
+            : mapped.status;
+      if (nextAlive && nextManaged && nextStatus === "unknown") {
+        nextStatus = "working";
+      }
+      const nextName =
+        isLabelOnlyEvent || eventType === "finished" || eventType === "status"
+          ? current.name
+          : mapped.name && mapped.name !== address
+            ? mapped.name
+            : current.name;
+
       this.terminals = boundHerdrTerminals(
         this.terminals.map((terminal, terminalIndex) =>
           terminalIndex === index
             ? {
                 ...current,
-                name: mapped.name || current.name,
-                status: mapped.status === "unknown" ? current.status : mapped.status,
-                alive: mapped.alive,
-                managedByBayclaw: current.managedByBayclaw || mapped.managedByBayclaw,
+                name: nextName,
+                status: nextStatus,
+                alive: nextAlive,
+                managedByBayclaw: nextManaged,
                 updatedAt: mapped.updatedAt,
                 ...(mapped.cwd ? { cwd: mapped.cwd } : {}),
                 ...(mapped.command ? { command: mapped.command } : {}),
