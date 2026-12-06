@@ -11,6 +11,12 @@ export const DEFAULT_RPC_TIMEOUT_MS = 10_000;
 export const DEFAULT_RECONNECT_BASE_MS = 250;
 export const DEFAULT_RECONNECT_MAX_MS = 8_000;
 export const DEFAULT_MAX_RECONNECT_ATTEMPTS = 5;
+export const DEFAULT_READ_LINES = 300;
+export const DEFAULT_READ_MAX_CHARS = 120_000;
+export const MAX_FINISHED_TERMINALS = 30;
+export const TRUNCATED_OUTPUT_PREFIX = "[已截断更早输出，仅展示最近内容]\n";
+const MAX_SAFE_LABELS = 24;
+const MAX_SAFE_LABEL_VALUE_CHARS = 200;
 
 const VALID_STATUSES: readonly HerdrAgentStatus[] = [
   "working",
@@ -170,6 +176,65 @@ function labelValue(
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
+function copySafeLabels(
+  labels: Record<string, unknown> | null,
+): Record<string, string> | undefined {
+  if (!labels) return undefined;
+  const result: Record<string, string> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(labels)) {
+    if (count >= MAX_SAFE_LABELS) break;
+    if (typeof key !== "string" || !key || typeof value !== "string") continue;
+    result[key] =
+      value.length > MAX_SAFE_LABEL_VALUE_CHARS
+        ? value.slice(0, MAX_SAFE_LABEL_VALUE_CHARS)
+        : value;
+    count += 1;
+  }
+  return count > 0 ? result : undefined;
+}
+
+function parseTimestampMs(iso?: string): number {
+  if (!iso) return 0;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Keeps every live terminal plus up to `MAX_FINISHED_TERMINALS` finished ones,
+ * prioritizing BayClaw-managed tasks and newest finish/update timestamps.
+ */
+export function boundHerdrTerminals(
+  terminals: readonly HerdrTerminalSummary[],
+  maxFinished = MAX_FINISHED_TERMINALS,
+): HerdrTerminalSummary[] {
+  const alive: HerdrTerminalSummary[] = [];
+  const finished: HerdrTerminalSummary[] = [];
+  for (const terminal of terminals) {
+    if (terminal.alive) alive.push(terminal);
+    else finished.push(terminal);
+  }
+  if (finished.length <= maxFinished) {
+    return [...alive, ...finished];
+  }
+  finished.sort((a, b) => {
+    if (a.managedByBayclaw !== b.managedByBayclaw) {
+      return a.managedByBayclaw ? -1 : 1;
+    }
+    const timeA = parseTimestampMs(a.finishedAt ?? a.updatedAt);
+    const timeB = parseTimestampMs(b.finishedAt ?? b.updatedAt);
+    return timeB - timeA;
+  });
+  return [...alive, ...finished.slice(0, Math.max(0, maxFinished))];
+}
+
+function parseHcVersion(stdout: string): string | null {
+  const firstLine = stdout.trim().split(/\r?\n/)[0]?.trim() ?? "";
+  if (!firstLine) return null;
+  const match = firstLine.match(/\b(\d+\.\d+(?:\.\d+[^\s]*)?)/);
+  return match ? `hc ${match[1]}` : null;
+}
+
 /** Maps one raw `hc` terminal record into the shell's summary shape. */
 export function mapHerdrTerminal(
   raw: unknown,
@@ -214,10 +279,38 @@ export function mapHerdrTerminal(
     record?.managedByBayclaw === true;
   const agentId =
     labelValue(labels, "bayclaw.agent") ??
-    (typeof record?.agentId === "string" ? record.agentId : null);
+    (firstString(record?.agentId, record?.agent) || null);
   const parent =
     labelValue(labels, "bayclaw.parent") ??
-    (typeof record?.parent === "string" ? record.parent : null);
+    (firstString(record?.parent) || null);
+  const title =
+    labelValue(labels, "bayclaw.title") ??
+    labelValue(labels, "helixhelm.title");
+  const runId =
+    labelValue(labels, "bayclaw.run_id") ??
+    (firstString(record?.name) || null);
+  const source = labelValue(labels, "bayclaw.source");
+  const turn =
+    typeof record?.turn === "number" && Number.isFinite(record.turn)
+      ? record.turn
+      : undefined;
+  const exitCode =
+    typeof record?.exit_code === "number"
+      ? record.exit_code
+      : typeof record?.exitCode === "number"
+        ? record.exitCode
+        : record?.exit_code === null || record?.exitCode === null
+          ? null
+          : undefined;
+  const reason = firstString(record?.reason) || undefined;
+  const where = firstString(record?.where) || undefined;
+  const createdAt =
+    epochIso(record?.created_ms) ??
+    (firstString(record?.createdAt, record?.created_at) || undefined);
+  const finishedAt =
+    epochIso(record?.finished_ms) ??
+    (firstString(record?.finishedAt, record?.finished_at) || undefined);
+  const safeLabels = copySafeLabels(labels);
 
   let alive: boolean;
   if (record?.alive === false || record?.exited === true) alive = false;
@@ -229,8 +322,7 @@ export function mapHerdrTerminal(
     epochIso(record?.status_ms) ??
     epochIso(record?.finished_ms) ??
     epochIso(record?.created_ms) ??
-    firstString(record?.updatedAt, record?.updated_at) ??
-    now().toISOString();
+    (firstString(record?.updatedAt, record?.updated_at) || now().toISOString());
 
   return {
     address,
@@ -241,6 +333,16 @@ export function mapHerdrTerminal(
     managedByBayclaw,
     ...(agentId ? { agentId } : {}),
     ...(parent ? { parent } : {}),
+    ...(title ? { title } : {}),
+    ...(runId ? { runId } : {}),
+    ...(source ? { source } : {}),
+    ...(turn !== undefined ? { turn } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
+    ...(reason ? { reason } : {}),
+    ...(where ? { where } : {}),
+    ...(createdAt ? { createdAt } : {}),
+    ...(finishedAt ? { finishedAt } : {}),
+    ...(safeLabels ? { labels: safeLabels } : {}),
     alive,
     updatedAt,
   };
@@ -614,6 +716,7 @@ export class HerdrBridge {
   private eventConnectProcess: HerdrConnectProcess | null = null;
   private terminals: HerdrTerminalSummary[] = [];
   private available = false;
+  private hcVersion: string | null = null;
   private starting: Promise<void> | null = null;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -631,8 +734,15 @@ export class HerdrBridge {
     return this.available;
   }
 
+  getHcVersion(): string | null {
+    return this.hcVersion;
+  }
+
   getTerminals(): HerdrTerminalSummary[] {
-    return this.terminals.map((terminal) => ({ ...terminal }));
+    return this.terminals.map((terminal) => ({
+      ...terminal,
+      ...(terminal.labels ? { labels: { ...terminal.labels } } : {}),
+    }));
   }
 
   getHcBinary(): string | null {
@@ -657,7 +767,16 @@ export class HerdrBridge {
     const hcBinary = this.getHcBinary();
     if (!hcBinary) {
       this.available = false;
+      this.hcVersion = null;
       return;
+    }
+    if (!this.hcVersion) {
+      try {
+        const versionResult = await this.runCommand(hcBinary, ["-V"]);
+        this.hcVersion = parseHcVersion(versionResult.stdout);
+      } catch {
+        // Best-effort version probe; never blocks startup.
+      }
     }
     await this.ensureServer(hcBinary);
     try {
@@ -732,7 +851,9 @@ export class HerdrBridge {
       .catch(() => undefined);
     const initial = subscription === undefined ? [] : extractTerminalList(subscription);
     const now = this.options.now ?? (() => new Date());
-    const initialTerminals = initial.map((raw) => mapHerdrTerminal(raw, now));
+    const initialTerminals = boundHerdrTerminals(
+      initial.map((raw) => mapHerdrTerminal(raw, now)),
+    );
     if (initialTerminals.length > 0) {
       this.terminals = initialTerminals;
       this.emitTerminals();
@@ -836,9 +957,7 @@ export class HerdrBridge {
   }
 
   private emitTerminals(): void {
-    this.options.onTerminalsChanged?.(
-      this.terminals.map((terminal) => ({ ...terminal })),
-    );
+    this.options.onTerminalsChanged?.(this.getTerminals());
   }
 
   private clearMissedRefreshTimer(): void {
@@ -907,21 +1026,36 @@ export class HerdrBridge {
 
     const index = this.terminals.findIndex((terminal) => terminal.address === address);
     if (index === -1) {
-      this.terminals = [...this.terminals, mapped];
+      this.terminals = boundHerdrTerminals([...this.terminals, mapped]);
     } else {
       const current = this.terminals[index] as HerdrTerminalSummary;
-      this.terminals = this.terminals.map((terminal, terminalIndex) =>
-        terminalIndex === index
-          ? {
-              ...current,
-              name: mapped.name || current.name,
-              status: mapped.status === "unknown" ? current.status : mapped.status,
-              alive: mapped.alive,
-              updatedAt: mapped.updatedAt,
-              ...(mapped.cwd ? { cwd: mapped.cwd } : {}),
-              ...(mapped.command ? { command: mapped.command } : {}),
-            }
-          : terminal,
+      this.terminals = boundHerdrTerminals(
+        this.terminals.map((terminal, terminalIndex) =>
+          terminalIndex === index
+            ? {
+                ...current,
+                name: mapped.name || current.name,
+                status: mapped.status === "unknown" ? current.status : mapped.status,
+                alive: mapped.alive,
+                managedByBayclaw: current.managedByBayclaw || mapped.managedByBayclaw,
+                updatedAt: mapped.updatedAt,
+                ...(mapped.cwd ? { cwd: mapped.cwd } : {}),
+                ...(mapped.command ? { command: mapped.command } : {}),
+                ...(mapped.agentId ? { agentId: mapped.agentId } : {}),
+                ...(mapped.parent ? { parent: mapped.parent } : {}),
+                ...(mapped.title ? { title: mapped.title } : {}),
+                ...(mapped.runId ? { runId: mapped.runId } : {}),
+                ...(mapped.source ? { source: mapped.source } : {}),
+                ...(mapped.turn !== undefined ? { turn: mapped.turn } : {}),
+                ...(mapped.exitCode !== undefined ? { exitCode: mapped.exitCode } : {}),
+                ...(mapped.reason ? { reason: mapped.reason } : {}),
+                ...(mapped.where ? { where: mapped.where } : {}),
+                ...(mapped.createdAt ? { createdAt: mapped.createdAt } : {}),
+                ...(mapped.finishedAt ? { finishedAt: mapped.finishedAt } : {}),
+                ...(mapped.labels ? { labels: mapped.labels } : {}),
+              }
+            : terminal,
+        ),
       );
     }
     this.emitTerminals();
@@ -929,18 +1063,74 @@ export class HerdrBridge {
 
   async listTerminals(): Promise<HerdrTerminalSummary[]> {
     if (!this.client) return this.getTerminals();
-    const result = await this.client.request("terminal.list");
+    const result = await this.client.request("terminal.list", { all: true });
     const list = extractTerminalList(result);
     const now = this.options.now ?? (() => new Date());
-    this.terminals = list.map((raw) => mapHerdrTerminal(raw, now));
+    this.terminals = boundHerdrTerminals(
+      list.map((raw) => mapHerdrTerminal(raw, now)),
+    );
     this.emitTerminals();
     return this.getTerminals();
   }
 
-  async readTerminal(address: string): Promise<string> {
+  async readTerminal(
+    address: string,
+    options?: { lines?: number; maxChars?: number },
+  ): Promise<string> {
     if (!this.client) return "";
-    const result = await this.client.request("terminal.read", { terminal: address });
-    return extractTerminalText(result);
+    const lines =
+      typeof options?.lines === "number" && Number.isFinite(options.lines) && options.lines > 0
+        ? Math.floor(options.lines)
+        : DEFAULT_READ_LINES;
+    const maxChars =
+      typeof options?.maxChars === "number" &&
+      Number.isFinite(options.maxChars) &&
+      options.maxChars > 0
+        ? Math.floor(options.maxChars)
+        : DEFAULT_READ_MAX_CHARS;
+    const result = await this.client.request("terminal.read", {
+      terminal: address,
+      lines,
+    });
+    const text = extractTerminalText(result);
+    if (text.length > maxChars) {
+      return `${TRUNCATED_OUTPUT_PREFIX}${text.slice(text.length - maxChars)}`;
+    }
+    return text;
+  }
+
+  async sendTerminalInput(
+    address: string,
+    text: string,
+    options?: { force?: boolean },
+  ): Promise<void> {
+    if (!this.client) {
+      throw new HerdrRpcDisconnectedError();
+    }
+    await this.client.request("terminal.send", {
+      terminal: address,
+      text,
+      force: Boolean(options?.force),
+      wait: false,
+    });
+  }
+
+  async sendTerminalKeys(address: string, keys: string[]): Promise<void> {
+    if (!this.client) {
+      throw new HerdrRpcDisconnectedError();
+    }
+    await this.client.request("terminal.keys", {
+      terminal: address,
+      keys,
+    });
+  }
+
+  async removeTerminal(address: string): Promise<void> {
+    if (!this.client) {
+      throw new HerdrRpcDisconnectedError();
+    }
+    await this.client.request("terminal.rm", { terminal: address });
+    void this.refresh();
   }
 
   /** Runs an Agent with an explicit argv array; no shell string is built. */

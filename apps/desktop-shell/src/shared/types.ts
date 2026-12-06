@@ -208,6 +208,16 @@ export interface HerdrTerminalSummary {
   managedByBayclaw: boolean;
   agentId?: string;
   parent?: string;
+  title?: string;
+  runId?: string;
+  source?: string;
+  turn?: number;
+  exitCode?: number | null;
+  reason?: string;
+  where?: string;
+  createdAt?: string;
+  finishedAt?: string;
+  labels?: Record<string, string>;
   alive: boolean;
   updatedAt: string;
 }
@@ -238,6 +248,8 @@ export interface MonitorAgentPill {
   id: string;
   label: string;
   available: boolean;
+  binaryPath?: string | null;
+  capabilities?: string[];
   hint?: string;
 }
 
@@ -251,6 +263,18 @@ export interface MonitorTerminalView {
   agentId?: string;
   alive?: boolean;
   managedByBayclaw?: boolean;
+  title?: string;
+  runId?: string;
+  source?: string;
+  parent?: string;
+  turn?: number;
+  exitCode?: number | null;
+  reason?: string;
+  where?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  finishedAt?: string;
+  labels?: Record<string, string>;
 }
 
 /**
@@ -261,8 +285,73 @@ export interface MonitorTerminalView {
 export interface MonitorSnapshot {
   herdrAvailable: boolean;
   herdrAppAvailable: boolean;
+  hcBinary?: string | null;
+  hcVersion?: string | null;
+  managedActiveCount?: number;
+  managedBlockedCount?: number;
+  recentCompletedCount?: number;
+  drawerOpen?: boolean;
+  drawerAddress?: string | null;
   agents: MonitorAgentPill[];
   terminals: MonitorTerminalView[];
+}
+
+/** Payload sent to the Layer 1 global bottom activity bar. */
+export interface ActivityBarSnapshot {
+  visible: boolean;
+  drawerOpen: boolean;
+  drawerAddress: string | null;
+  activeCount: number;
+  blockedCount: number;
+  recentCompletedCount: number;
+  primaryTask: MonitorTerminalView | null;
+  tasks: MonitorTerminalView[];
+  latestLine: string;
+}
+
+export interface LocalRunArtifactEntry {
+  name: string;
+  path: string;
+  size: number;
+  isDirectory: boolean;
+  updatedAt: string;
+}
+
+export interface LocalRunSpecResult {
+  ok: boolean;
+  runId: string;
+  runDir: string;
+  specExists: boolean;
+  specPath: string;
+  specContent: string;
+  truncated?: boolean;
+  artifacts: LocalRunArtifactEntry[];
+  error?: string;
+}
+
+/** Narrow read-only task metadata pushed to Star chat view; never carries paths or commands. */
+export interface StarLocalAgentCardSummary {
+  address: string;
+  name: string;
+  title?: string;
+  runId?: string;
+  agentId?: string;
+  status: HerdrAgentStatus;
+  alive: boolean;
+  managedByBayclaw: boolean;
+  exitCode?: number | null;
+  turn?: number;
+  createdAt?: string;
+  updatedAt: string;
+  finishedAt?: string;
+}
+
+export interface ManualDispatchRequest {
+  agentId: string;
+  name?: string;
+  title?: string;
+  cwd?: string;
+  prompt?: string;
 }
 
 export type NotificationSource = "bayclaw" | "star" | "herdr";

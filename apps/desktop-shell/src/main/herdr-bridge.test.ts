@@ -6,6 +6,8 @@ import {
   HerdrRpcClient,
   HerdrRpcDisconnectedError,
   HerdrRpcError,
+  TRUNCATED_OUTPUT_PREFIX,
+  boundHerdrTerminals,
   computeReconnectDelay,
   createStdioTransport,
   mapHerdrTerminal,
@@ -248,9 +250,99 @@ describe("mapHerdrTerminal", () => {
       managedByBayclaw: true,
       agentId: "opencode",
       parent: "run-1",
+      runId: "Fix tests",
+      labels: {
+        "bayclaw.managed": "true",
+        "bayclaw.agent": "opencode",
+        "bayclaw.parent": "run-1",
+      },
       alive: true,
       updatedAt: "2026-12-05T00:00:00.000Z",
     });
+  });
+
+  it("extracts enriched hc 0.1.23 metadata, title, exit_code, turn, and bounded labels", () => {
+    const manyLabels: Record<string, unknown> = {
+      "bayclaw.managed": "true",
+      "bayclaw.title": "生成市场研究报告",
+      "bayclaw.run_id": "run-42",
+      "bayclaw.source": "star",
+      long: "x".repeat(300),
+      nonString: 123,
+    };
+    for (let i = 0; i < 30; i += 1) {
+      manyLabels[`extra.${i}`] = `val-${i}`;
+    }
+    const summary = mapHerdrTerminal({
+      address: "t20",
+      name: "worker-20",
+      agent: "claude-code",
+      state: "finished",
+      status: { state: "done" },
+      turn: 4,
+      exit_code: 0,
+      reason: "completed",
+      where: "local",
+      created_ms: Date.parse("2026-12-05T01:00:00.000Z"),
+      finished_ms: Date.parse("2026-12-05T01:05:00.000Z"),
+      labels: manyLabels,
+    });
+    expect(summary).toMatchObject({
+      address: "t20",
+      name: "worker-20",
+      agentId: "claude-code",
+      title: "生成市场研究报告",
+      runId: "run-42",
+      source: "star",
+      turn: 4,
+      exitCode: 0,
+      reason: "completed",
+      where: "local",
+      createdAt: "2026-12-05T01:00:00.000Z",
+      finishedAt: "2026-12-05T01:05:00.000Z",
+      alive: false,
+      status: "done",
+    });
+    expect(Object.keys(summary.labels ?? {})).toHaveLength(24);
+    expect(summary.labels?.long?.length).toBe(200);
+    expect(summary.labels?.nonString).toBeUndefined();
+  });
+
+  it("bounds finished terminals to 30 while keeping all live terminals and prioritizing managed", () => {
+    const live = Array.from({ length: 3 }, (_, idx) =>
+      mapHerdrTerminal({
+        address: `live-${idx}`,
+        alive: true,
+        status: "working",
+      }),
+    );
+    const unmanagedFinished = Array.from({ length: 35 }, (_, idx) =>
+      mapHerdrTerminal({
+        address: `unmanaged-${idx}`,
+        alive: false,
+        status: "exited",
+        finished_ms: Date.parse("2026-12-05T01:00:00.000Z") + idx * 1000,
+      }),
+    );
+    const managedFinished = Array.from({ length: 5 }, (_, idx) =>
+      mapHerdrTerminal({
+        address: `managed-${idx}`,
+        alive: false,
+        status: "done",
+        labels: { "bayclaw.managed": "true" },
+        finished_ms: Date.parse("2026-12-05T00:00:00.000Z") + idx * 1000,
+      }),
+    );
+    const bounded = boundHerdrTerminals([
+      ...live,
+      ...unmanagedFinished,
+      ...managedFinished,
+    ]);
+    expect(bounded.filter((t) => t.alive)).toHaveLength(3);
+    const finished = bounded.filter((t) => !t.alive);
+    expect(finished).toHaveLength(30);
+    expect(finished.filter((t) => t.managedByBayclaw)).toHaveLength(5);
+    expect(finished[0]?.address).toBe("managed-4");
   });
 
   it("normalizes aliases and tolerates unknown records", () => {
@@ -524,7 +616,10 @@ describe("HerdrBridge", () => {
     expect(runMessage?.params).not.toHaveProperty("bg");
 
     const readMessage = messages.find((message) => message.method === "terminal.read");
-    expect(readMessage?.params).toEqual({ terminal: "t1" });
+    expect(readMessage?.params).toEqual({ terminal: "t1", lines: 300 });
+
+    const listMessage = messages.find((message) => message.method === "terminal.list");
+    expect(listMessage?.params).toEqual({ all: true });
 
     await expect(bridge.interruptTerminal("t1")).resolves.toBeUndefined();
     await expect(bridge.killTerminal("t1")).resolves.toBeUndefined();
@@ -534,6 +629,60 @@ describe("HerdrBridge", () => {
     ).toEqual({ terminal: "t1" });
     expect(
       finalMessages.find((message) => message.method === "terminal.kill")?.params,
+    ).toEqual({ terminal: "t1" });
+    await bridge.stop();
+  });
+
+  it("supports custom lines, output tail-truncation, send input, keys, remove, and hc version", async () => {
+    const longOutput = "A".repeat(200) + "TAIL_END";
+    const children: FakeConnect[] = [];
+    const spawnConnect = vi.fn(() => {
+      const child = fakeConnect((message, current) => {
+        if (typeof message.id !== "number") return;
+        let result: unknown = { ok: true };
+        if (message.method === "terminal.list") result = { terminals: [] };
+        else if (message.method === "terminal.read") result = { text: longOutput };
+        else if (message.method === "events.subscribe") result = { seq: 1, terminals: [] };
+        current.emitData(
+          `${JSON.stringify({ jsonrpc: "2.0", id: message.id, result })}\n`,
+        );
+      });
+      children.push(child);
+      return child;
+    });
+    const runCommand = vi.fn(async (_file: string, args: string[]) => {
+      if (args[0] === "-V") return { stdout: "hc 0.1.23\n" };
+      return { stdout: "running" };
+    });
+    const bridge = new HerdrBridge({
+      ...baseOptions,
+      runCommand,
+      spawnConnect,
+    });
+    await bridge.start();
+    expect(bridge.getHcVersion()).toBe("hc 0.1.23");
+
+    const truncated = await bridge.readTerminal("t1", { lines: 500, maxChars: 20 });
+    expect(truncated.startsWith(TRUNCATED_OUTPUT_PREFIX)).toBe(true);
+    expect(truncated.endsWith("TAIL_END")).toBe(true);
+    expect(truncated.length).toBe(TRUNCATED_OUTPUT_PREFIX.length + 20);
+
+    await bridge.sendTerminalInput("t1", "y", { force: true });
+    await bridge.sendTerminalKeys("t1", ["enter"]);
+    await bridge.removeTerminal("t1");
+
+    const rpcMessages = writeMessages(children[0] as FakeConnect);
+    expect(
+      rpcMessages.find((message) => message.method === "terminal.read")?.params,
+    ).toEqual({ terminal: "t1", lines: 500 });
+    expect(
+      rpcMessages.find((message) => message.method === "terminal.send")?.params,
+    ).toEqual({ terminal: "t1", text: "y", force: true, wait: false });
+    expect(
+      rpcMessages.find((message) => message.method === "terminal.keys")?.params,
+    ).toEqual({ terminal: "t1", keys: ["enter"] });
+    expect(
+      rpcMessages.find((message) => message.method === "terminal.rm")?.params,
     ).toEqual({ terminal: "t1" });
     await bridge.stop();
   });
