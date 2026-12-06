@@ -1987,6 +1987,19 @@ type DataEncryptionKey struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
+type DesktopTunnelNode struct {
+	ID                pgtype.UUID        `json:"id"`
+	UserID            pgtype.UUID        `json:"user_id"`
+	PatID             pgtype.UUID        `json:"pat_id"`
+	DeviceKey         string             `json:"device_key"`
+	DeviceName        string             `json:"device_name"`
+	HeadscaleNodeName string             `json:"headscale_node_name"`
+	HeadscaleNodeID   string             `json:"headscale_node_id"`
+	RevokedAt         pgtype.Timestamptz `json:"revoked_at"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
 type DingtalkBotIdentity struct {
 	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
 	InstallationID   pgtype.UUID        `json:"installation_id"`

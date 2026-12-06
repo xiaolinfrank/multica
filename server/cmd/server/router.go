@@ -52,6 +52,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/seed"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/service/aigateway"
+	"github.com/multica-ai/multica/server/internal/service/tunnel"
 	"github.com/multica-ai/multica/server/internal/storage"
 	"github.com/multica-ai/multica/server/internal/themestore"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -317,6 +318,9 @@ type RouterOptions struct {
 	// AIGateway optionally overrides the environment-loaded managed AI gateway
 	// service (primarily for tests).
 	AIGateway *aigateway.Service
+	// DesktopTunnel optionally overrides the environment-loaded desktop tunnel
+	// service (primarily for tests).
+	DesktopTunnel *tunnel.Service
 }
 
 func buildChannelSupervisor(
@@ -569,6 +573,17 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			h.AIGateway = aigateway.NewService(aigateway.Config{})
 		} else {
 			h.AIGateway = aigateway.NewService(aiGatewayCfg)
+		}
+	}
+	if opts.DesktopTunnel != nil {
+		h.DesktopTunnel = opts.DesktopTunnel
+	} else {
+		tunnelCfg, err := tunnel.LoadConfigFromEnv()
+		if err != nil {
+			slog.Error("desktop_tunnel: invalid configuration; tunnel disabled", "error", err)
+			h.DesktopTunnel = tunnel.NewService(tunnel.Config{}, nil)
+		} else {
+			h.DesktopTunnel = tunnel.NewService(tunnelCfg, nil)
 		}
 	}
 	h.TaskService.FeatureFlags = opts.FeatureFlags
@@ -1839,6 +1854,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 	// Public API
 	r.Get("/api/config", h.GetConfig)
+	r.Get("/api/desktop/tunnel-info", h.GetDesktopTunnelInfo)
 	r.With(contactSalesRL).Post("/api/contact-sales", h.CreateContactSales)
 	// The marketing site's shared footer star. Reads and spins live on
 	// separate paths because the limiter keys on path and IP.
@@ -2379,6 +2395,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.With(handler.RequireHumanActor).Post("/api/desktop/session-link", h.LinkDesktopSession)
 		r.With(handler.RequireHumanActor).Post("/api/desktop/session-unlink", h.UnlinkDesktopSession)
 		r.With(handler.RequireHumanActor).Get("/api/desktop/managed-config", h.GetDesktopManagedConfig)
+		r.With(handler.RequireHumanActor).Post("/api/desktop/tunnel-enroll", h.EnrollDesktopTunnel)
+		r.With(handler.RequireHumanActor).Post("/api/desktop/tunnel-revoke", h.RevokeDesktopTunnel)
 		r.With(handler.RequireHumanActor).Post("/api/local-dashboard", h.OpenLocalDashboard)
 
 		// Managed AI gateway control plane (LLM/embedding proxy, managed web
@@ -2404,6 +2422,13 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Get("/policies", h.AdminListAIGatewayPolicies)
 			r.Put("/policies/{userId}", h.AdminUpsertAIGatewayPolicy)
 			r.Get("/usage", h.AdminGetAIGatewayUsage)
+		})
+
+		// Desktop tunnel operator controls. Reuses RequireHumanActor plus
+		// AI_GATEWAY_ADMIN_EMAILS fail-closed admin gate.
+		r.Route("/api/admin/desktop-tunnel", func(r chi.Router) {
+			r.Use(handler.RequireHumanActor)
+			r.Delete("/users/{userId}", h.AdminRevokeDesktopTunnelUser)
 		})
 
 		// Cloud Billing proxy. multica-cloud serves billing on its
