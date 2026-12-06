@@ -115,6 +115,18 @@ describe("renderMonitorPageHtml", () => {
       "renderAnsiToElement",
       "orderWithHierarchy",
       "↓ 回到底部",
+      "--bg: #10282b",
+      "--panel: #163438",
+      "--border: #28494d",
+      "--accent: #f4ad82",
+      "--working: #87d8cd",
+      'id="ws-agent"',
+      'id="ws-source"',
+      "星舵触发",
+      "手动发起",
+      "本机终端",
+      "Antigravity",
+      "连通性自检",
     ]) {
       expect(html).toContain(token);
     }

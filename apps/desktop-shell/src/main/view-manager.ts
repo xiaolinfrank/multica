@@ -51,6 +51,7 @@ export interface ActivityBarVisibilityInput {
   nowMs: number;
   drawerOpen: boolean;
   dismissedKey: string | null;
+  starNativeUiActive?: boolean;
 }
 
 /**
@@ -217,6 +218,7 @@ export function computeActivityBarSignature(
 export function shouldShowActivityBar(input: ActivityBarVisibilityInput): boolean {
   if (!input.bayclawAuthUnlocked || !input.railVisible) return false;
   if (input.activeView === "monitor") return false;
+  if (input.starNativeUiActive && input.activeView === "star") return false;
 
   const hasActiveManaged = input.terminals.some(
     (terminal) =>

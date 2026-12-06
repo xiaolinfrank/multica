@@ -336,6 +336,7 @@ export interface StarLocalAgentCardSummary {
   title?: string;
   runId?: string;
   agentId?: string;
+  source?: string;
   status: HerdrAgentStatus;
   alive: boolean;
   managedByBayclaw: boolean;

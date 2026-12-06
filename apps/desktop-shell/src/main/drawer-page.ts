@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { renderAnsiScriptSnippet } from "./ansi-renderer";
+import { renderLocalAgentDisplayScriptSnippet } from "./local-agent-display";
 
 const FILE_NAME = "bayclaw-shell-drawer.html";
 
@@ -23,17 +24,17 @@ export function renderDrawerPageHtml(): string {
     <style>
       :root {
         color-scheme: dark;
-        --bg: #0b0f14;
-        --panel: #111923;
-        --panel-2: #0d141c;
-        --border: #22303f;
-        --text: #e6edf5;
-        --muted: #8fa2b8;
-        --accent: #5aa9ff;
-        --working: #57d6a4;
-        --blocked: #ffb357;
-        --done: #8b9bb0;
-        --error: #f87171;
+        --bg: #10282b;
+        --panel: #163438;
+        --panel-2: #122e32;
+        --border: #28494d;
+        --text: #edefe7;
+        --muted: #9cb5b2;
+        --accent: #f4ad82;
+        --working: #87d8cd;
+        --blocked: #f4ad82;
+        --done: #9cb5b2;
+        --error: #f88989;
       }
       * { box-sizing: border-box; }
       html, body {
@@ -83,14 +84,14 @@ export function renderDrawerPageHtml(): string {
       button {
         border: 1px solid var(--border);
         border-radius: 6px;
-        background: #16202b;
+        background: #1b3d42;
         color: var(--text);
         font: 11px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         padding: 5px 9px;
         cursor: pointer;
         white-space: nowrap;
       }
-      button:hover { background: #1d2b3a; }
+      button:hover { background: #224a50; }
       button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       button:disabled { opacity: 0.45; cursor: default; }
       button.close-btn {
@@ -104,18 +105,18 @@ export function renderDrawerPageHtml(): string {
       }
       button.close-btn:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
       button.danger {
-        border-color: #5b2525;
-        background: #2c1518;
-        color: #fca5a5;
+        border-color: #6f3535;
+        background: #361c1f;
+        color: #fbb4b4;
       }
-      button.danger:hover { background: #3b1a1f; }
+      button.danger:hover { background: #462327; }
       button.amber {
-        border-color: #9e651d;
-        background: #5a3811;
-        color: #fff2dc;
+        border-color: var(--accent);
+        background: rgba(244, 173, 130, 0.22);
+        color: #ffe3d1;
         font-weight: 600;
       }
-      button.amber:hover { background: #734715; }
+      button.amber:hover { background: rgba(244, 173, 130, 0.32); }
       .task-strip {
         display: flex;
         align-items: center;
@@ -135,15 +136,15 @@ export function renderDrawerPageHtml(): string {
         padding: 4px 8px;
         border-radius: 999px;
         border: 1px solid var(--border);
-        background: #131c27;
+        background: #163438;
         color: var(--muted);
         font-size: 11px;
         cursor: pointer;
         flex: 0 0 auto;
       }
       .task-pill[data-selected="true"] {
-        border-color: #366da3;
-        background: #18324d;
+        border-color: rgba(135, 216, 205, 0.55);
+        background: #1e464b;
         color: var(--text);
         font-weight: 600;
       }
@@ -170,7 +171,7 @@ export function renderDrawerPageHtml(): string {
         gap: 6px 8px;
         padding: 8px 12px;
         border-bottom: 1px solid var(--border);
-        background: #0d131b;
+        background: var(--panel-2);
         flex: 0 0 auto;
       }
       .meta-strip[hidden] { display: none; }
@@ -179,11 +180,37 @@ export function renderDrawerPageHtml(): string {
         align-items: center;
         padding: 2px 7px;
         border-radius: 999px;
-        border: 1px solid var(--border);
-        background: #152130;
-        color: var(--accent);
+        border: 1px solid rgba(135, 216, 205, 0.35);
+        background: rgba(135, 216, 205, 0.14);
+        color: var(--working);
         font-size: 11px;
         font-weight: 600;
+      }
+      .source-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 7px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: rgba(156, 181, 178, 0.12);
+        color: var(--text);
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .source-badge[data-source="star"] {
+        border-color: rgba(244, 173, 130, 0.45);
+        background: rgba(244, 173, 130, 0.16);
+        color: var(--accent);
+      }
+      .source-badge[data-source="manual"] {
+        border-color: rgba(124, 196, 250, 0.4);
+        background: rgba(124, 196, 250, 0.14);
+        color: #9cd4fc;
+      }
+      .source-badge[data-source="local"] {
+        border-color: var(--border);
+        background: rgba(156, 181, 178, 0.12);
+        color: var(--muted);
       }
       .status-pill {
         display: inline-flex;
@@ -195,10 +222,10 @@ export function renderDrawerPageHtml(): string {
         font-size: 11px;
         color: var(--muted);
       }
-      .status-pill[data-status="working"] { border-color: #225444; color: var(--working); background: rgba(87, 214, 164, 0.08); }
-      .status-pill[data-status="blocked"] { border-color: #7a4f1b; color: var(--blocked); background: rgba(255, 179, 87, 0.12); }
-      .status-pill[data-status="done"] { border-color: #2b3c4f; color: #b7c6d8; }
-      .status-pill[data-status="exited"] { border-color: #4f2a2a; color: #fca5a5; }
+      .status-pill[data-status="working"] { border-color: rgba(135, 216, 205, 0.4); color: var(--working); background: rgba(135, 216, 205, 0.1); }
+      .status-pill[data-status="blocked"] { border-color: rgba(244, 173, 130, 0.5); color: var(--blocked); background: rgba(244, 173, 130, 0.14); }
+      .status-pill[data-status="done"] { border-color: var(--border); color: #c7dad7; }
+      .status-pill[data-status="exited"] { border-color: #6f3535; color: #fbb4b4; }
       .meta-text {
         color: var(--muted);
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -261,7 +288,7 @@ export function renderDrawerPageHtml(): string {
         margin: 0;
         padding: 12px;
         overflow: auto;
-        background: #080c11;
+        background: #0b1e21;
         color: var(--text);
         font: 11.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         white-space: pre-wrap;
@@ -271,9 +298,9 @@ export function renderDrawerPageHtml(): string {
         position: absolute;
         right: 14px;
         bottom: 12px;
-        border-color: #366da3;
-        background: rgba(24, 50, 77, 0.94);
-        color: #d9ecff;
+        border-color: rgba(135, 216, 205, 0.55);
+        background: rgba(22, 52, 56, 0.94);
+        color: #d6f7f2;
         border-radius: 999px;
         padding: 4px 10px;
         box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
@@ -283,7 +310,7 @@ export function renderDrawerPageHtml(): string {
         min-height: 0;
         overflow: auto;
         padding: 12px;
-        background: #090e14;
+        background: #0d2225;
       }
       .spec-section-title {
         font-size: 11px;
@@ -297,7 +324,7 @@ export function renderDrawerPageHtml(): string {
         padding: 10px;
         border: 1px solid var(--border);
         border-radius: 8px;
-        background: #0d141c;
+        background: var(--panel-2);
         color: var(--text);
         font: 11.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         white-space: pre-wrap;
@@ -342,8 +369,8 @@ export function renderDrawerPageHtml(): string {
         gap: 8px;
       }
       .controls[data-blocked="true"] {
-        background: #1d150b;
-        border-top-color: #6b4415;
+        background: #2b2219;
+        border-top-color: #8c5a37;
       }
       .quick-row {
         display: flex;
@@ -363,7 +390,7 @@ export function renderDrawerPageHtml(): string {
         padding: 0 10px;
         border-radius: 7px;
         border: 1px solid var(--border);
-        background: #0a0f15;
+        background: #0d2225;
         color: var(--text);
         font: 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       }
@@ -396,6 +423,7 @@ export function renderDrawerPageHtml(): string {
 
       <div id="meta-strip" class="meta-strip" hidden>
         <span id="meta-agent" class="badge"></span>
+        <span id="meta-source" class="source-badge" data-source="star"></span>
         <span id="meta-status" class="status-pill"></span>
         <span id="meta-elapsed" class="meta-text"></span>
         <span id="meta-cwd" class="meta-text"></span>
@@ -450,12 +478,14 @@ export function renderDrawerPageHtml(): string {
       (function () {
         var api = window.drawerAPI;
         ${renderAnsiScriptSnippet()}
+        ${renderLocalAgentDisplayScriptSnippet()}
 
         var expandBtn = document.getElementById("expand-btn");
         var closeBtn = document.getElementById("close-btn");
         var taskStrip = document.getElementById("task-strip");
         var metaStrip = document.getElementById("meta-strip");
         var metaAgent = document.getElementById("meta-agent");
+        var metaSource = document.getElementById("meta-source");
         var metaStatus = document.getElementById("meta-status");
         var metaElapsed = document.getElementById("meta-elapsed");
         var metaCwd = document.getElementById("meta-cwd");
@@ -488,16 +518,6 @@ export function renderDrawerPageHtml(): string {
         var lastRawOutput = "";
         var lastSpecRunId = "";
         var readNonce = 0;
-
-        var AGENT_LABELS = {
-          opencode: "OpenCode",
-          codex: "Codex",
-          "claude-code": "Claude Code",
-          "kimi-cli": "Kimi CLI",
-          "gemini-cli": "Gemini CLI",
-          pi: "Pi",
-          "self-check": "连通性自检"
-        };
 
         function statusLabel(status) {
           if (status === "working") return "运行中";
@@ -607,7 +627,10 @@ export function renderDrawerPageHtml(): string {
             return;
           }
           metaStrip.hidden = false;
-          metaAgent.textContent = AGENT_LABELS[t.agentId] || t.agentId || "本机执行";
+          metaAgent.textContent = resolveAgentBadgeLabel(t, "Shell");
+          var sourceBadge = resolveTriggerSourceBadge(t, "local");
+          metaSource.textContent = sourceBadge.label;
+          metaSource.setAttribute("data-source", sourceBadge.tone);
           metaStatus.textContent = statusLabel(t.status);
           metaStatus.setAttribute("data-status", t.status || "unknown");
           var elapsed = formatElapsed(t.createdAt || t.updatedAt, t.alive === false ? t.finishedAt : null);

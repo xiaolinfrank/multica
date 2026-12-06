@@ -1,4 +1,5 @@
 import type { StarLocalAgentCardSummary } from "../shared/types";
+import { renderLocalAgentDisplayScriptSnippet } from "./local-agent-display";
 import { isValidRunId } from "./local-run-reader";
 
 /**
@@ -103,6 +104,7 @@ export function matchCardTerminal(
  */
 export function renderStarChatCardBootstrapScript(): string {
   return `(function () {
+  if (window.__bayclawNativeLocalAgentsPluginActive) return;
   if (window.__bayclawStarChatCardsInstalled) return;
   window.__bayclawStarChatCardsInstalled = true;
 
@@ -115,45 +117,43 @@ export function renderStarChatCardBootstrapScript(): string {
   var cardsCache = [];
   var mountedCards = [];
   var scanTimer = null;
+  var observer = null;
+  var refreshTimer = null;
 
-  var AGENT_LABELS = {
-    opencode: "OpenCode",
-    codex: "Codex",
-    "claude-code": "Claude Code",
-    "kimi-cli": "Kimi CLI",
-    "gemini-cli": "Gemini CLI",
-    pi: "Pi",
-    "self-check": "连通性自检"
-  };
+  ${renderLocalAgentDisplayScriptSnippet()}
 
   var CARD_CSS = [
     ":host { display: block; margin: 8px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }",
     ".card {",
     "  display: flex; align-items: center; justify-content: space-between; gap: 10px;",
-    "  padding: 10px 12px; border-radius: 10px; border: 1px solid #22303f;",
-    "  background: #111923; color: #e6edf5; cursor: pointer;",
-    "  transition: border-color 140ms ease, background 140ms ease;",
+    "  padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border, #dddcd1);",
+    "  background: var(--popover, #fbf9f4); color: var(--foreground, #183a37); cursor: pointer;",
+    "  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;",
     "  width: 100%; text-align: left; font: inherit;",
     "}",
-    ".card:hover { border-color: #3a5d82; background: #152130; }",
-    ".card[data-tone='blocked'] { border-color: #7a4f1b; background: #21180d; }",
-    ".card[data-tone='blocked']:hover { border-color: #a16820; background: #291e10; }",
+    ".card:hover { border-color: var(--accent, #f4ad82); box-shadow: 0 2px 10px rgba(18, 46, 50, 0.08); }",
+    ".card[data-tone='blocked'] { border-color: var(--accent, #f4ad82); background: color-mix(in srgb, var(--accent, #f4ad82) 14%, var(--popover, #fbf9f4)); }",
+    ".card[data-tone='blocked']:hover { border-color: var(--accent, #f4ad82); }",
     ".left { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }",
-    ".dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; background: #8fa2b8; }",
-    ".dot[data-tone='working'] { background: #57d6a4; box-shadow: 0 0 0 0 rgba(87, 214, 164, 0.55); animation: bc-pulse 1.8s infinite; }",
-    ".dot[data-tone='blocked'] { background: #ffb357; box-shadow: 0 0 0 0 rgba(255, 179, 87, 0.65); animation: bc-pulse-amber 1.4s infinite; }",
-    ".dot[data-tone='done'] { background: #57d6a4; }",
-    ".dot[data-tone='error'] { background: #f87171; }",
-    ".dot[data-tone='archived'] { background: #8fa2b8; }",
-    "@keyframes bc-pulse { 0% { box-shadow: 0 0 0 0 rgba(87, 214, 164, 0.55); } 70% { box-shadow: 0 0 0 6px rgba(87, 214, 164, 0); } 100% { box-shadow: 0 0 0 0 rgba(87, 214, 164, 0); } }",
-    "@keyframes bc-pulse-amber { 0% { box-shadow: 0 0 0 0 rgba(255, 179, 87, 0.65); } 70% { box-shadow: 0 0 0 6px rgba(255, 179, 87, 0); } 100% { box-shadow: 0 0 0 0 rgba(255, 179, 87, 0); } }",
-    ".info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }",
-    ".top { display: flex; align-items: center; gap: 6px; min-width: 0; }",
-    ".agent { padding: 1px 6px; border-radius: 4px; background: #18293c; color: #5aa9ff; font-size: 10.5px; font-weight: 600; white-space: nowrap; flex: 0 0 auto; }",
-    ".title { font-size: 12.5px; font-weight: 600; color: #e6edf5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
-    ".sub { font-size: 11px; color: #8fa2b8; display: flex; align-items: center; gap: 8px; }",
-    ".cta { padding: 4px 9px; border-radius: 6px; border: 1px solid #2b425a; background: #162637; color: #cfe6ff; font-size: 11px; font-weight: 600; white-space: nowrap; flex: 0 0 auto; }",
-    ".card[data-tone='blocked'] .cta { border-color: #9e651d; background: #6b4415; color: #fff2dc; }"
+    ".dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; background: #7f9a97; }",
+    ".dot[data-tone='working'] { background: #1d9a8a; box-shadow: 0 0 0 0 rgba(29, 154, 138, 0.45); animation: bc-pulse 1.8s infinite; }",
+    ".dot[data-tone='blocked'] { background: var(--accent, #f4ad82); box-shadow: 0 0 0 0 rgba(244, 173, 130, 0.65); animation: bc-pulse-amber 1.4s infinite; }",
+    ".dot[data-tone='done'] { background: #1d9a8a; }",
+    ".dot[data-tone='error'] { background: #dc5b5b; }",
+    ".dot[data-tone='archived'] { background: #7f9a97; }",
+    "@keyframes bc-pulse { 0% { box-shadow: 0 0 0 0 rgba(29, 154, 138, 0.45); } 70% { box-shadow: 0 0 0 6px rgba(29, 154, 138, 0); } 100% { box-shadow: 0 0 0 0 rgba(29, 154, 138, 0); } }",
+    "@keyframes bc-pulse-amber { 0% { box-shadow: 0 0 0 0 rgba(244, 173, 130, 0.65); } 70% { box-shadow: 0 0 0 6px rgba(244, 173, 130, 0); } 100% { box-shadow: 0 0 0 0 rgba(244, 173, 130, 0); } }",
+    ".info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }",
+    ".top { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: nowrap; }",
+    ".agent { padding: 1px 6px; border-radius: 999px; border: 1px solid rgba(18, 46, 50, 0.22); background: rgba(18, 46, 50, 0.1); color: var(--foreground, #183a37); font-size: 10.5px; font-weight: 600; white-space: nowrap; flex: 0 0 auto; }",
+    ".source { padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border, #dddcd1); font-size: 10.5px; font-weight: 600; white-space: nowrap; flex: 0 0 auto; }",
+    ".source[data-source='star'] { border-color: rgba(244, 173, 130, 0.7); background: rgba(244, 173, 130, 0.22); color: #8c461f; }",
+    ".source[data-source='manual'] { border-color: rgba(29, 154, 138, 0.4); background: rgba(135, 216, 205, 0.28); color: #124c46; }",
+    ".source[data-source='local'] { border-color: var(--border, #dddcd1); background: rgba(18, 46, 50, 0.06); color: var(--foreground, #183a37); }",
+    ".title { font-size: 12.5px; font-weight: 600; color: var(--foreground, #183a37); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
+    ".sub { font-size: 11px; color: var(--muted-foreground, #5d7471); display: flex; align-items: center; gap: 8px; }",
+    ".cta { padding: 4px 10px; border-radius: 7px; border: 1px solid var(--border, #dddcd1); background: rgba(18, 46, 50, 0.08); color: var(--foreground, #183a37); font-size: 11px; font-weight: 600; white-space: nowrap; flex: 0 0 auto; }",
+    ".card[data-tone='blocked'] .cta { border-color: var(--accent, #f4ad82); background: var(--accent, #f4ad82); color: #122e32; }"
   ].join("\\n");
 
   var sharedSheet = null;
@@ -164,6 +164,38 @@ export function renderStarChatCardBootstrapScript(): string {
     }
   } catch (_e) {
     sharedSheet = null;
+  }
+
+  function yieldToNativePluginIfActive() {
+    if (!window.__bayclawNativeLocalAgentsPluginActive) return false;
+    if (observer) {
+      try { observer.disconnect(); } catch (_e) {}
+      observer = null;
+    }
+    if (refreshTimer) {
+      clearInterval(refreshTimer);
+      refreshTimer = null;
+    }
+    if (scanTimer) {
+      clearTimeout(scanTimer);
+      scanTimer = null;
+    }
+    for (var i = 0; i < mountedCards.length; i += 1) {
+      var entry = mountedCards[i];
+      if (!entry) continue;
+      if (entry.host && entry.host.parentNode) {
+        entry.host.parentNode.removeChild(entry.host);
+      }
+      if (entry.anchor) {
+        entry.anchor.style.display = "";
+        entry.anchor.removeAttribute(ENHANCED_ATTR);
+      }
+      if (entry.sourceEl) {
+        entry.sourceEl.removeAttribute(ENHANCED_ATTR);
+      }
+    }
+    mountedCards = [];
+    return true;
   }
 
   function validRunId(id) {
@@ -271,16 +303,23 @@ export function renderStarChatCardBootstrapScript(): string {
       }
     }
 
+    var badgeTarget = card || { runId: entry.runId, name: entry.runId, managedByBayclaw: true };
+    var agentLabel = resolveAgentBadgeLabel(badgeTarget, "Shell");
+    var fallbackSourceTone = entry.runId.indexOf("manual-") === 0 || entry.runId.indexOf("self-check-") === 0 ? "manual" : "star";
+    var sourceBadge = resolveTriggerSourceBadge(badgeTarget, fallbackSourceTone);
+
     entry.button.setAttribute("data-tone", tone);
     entry.dot.setAttribute("data-tone", tone);
-    entry.agentEl.textContent = card && card.agentId ? (AGENT_LABELS[card.agentId] || card.agentId) : "本机执行";
+    entry.agentEl.textContent = agentLabel;
+    entry.sourceBadgeEl.textContent = sourceBadge.label;
+    entry.sourceBadgeEl.setAttribute("data-source", sourceBadge.tone);
     entry.titleEl.textContent = (card && (card.title || card.name)) || entry.runId;
     entry.statusEl.textContent = statusText;
     entry.elapsedEl.textContent = elapsed ? "已运行 " + elapsed : "";
     entry.ctaEl.textContent = ctaText;
   }
 
-  function createCardHost(runId) {
+  function createCardHost(runId, anchorEl, sourceEl) {
     var host = document.createElement("div");
     host.setAttribute(HOST_ATTR, runId);
     var root = host.attachShadow({ mode: "closed" });
@@ -313,9 +352,12 @@ export function renderStarChatCardBootstrapScript(): string {
     top.className = "top";
     var agentEl = document.createElement("span");
     agentEl.className = "agent";
+    var sourceBadgeEl = document.createElement("span");
+    sourceBadgeEl.className = "source";
     var titleEl = document.createElement("span");
     titleEl.className = "title";
     top.appendChild(agentEl);
+    top.appendChild(sourceBadgeEl);
     top.appendChild(titleEl);
 
     var sub = document.createElement("div");
@@ -340,9 +382,12 @@ export function renderStarChatCardBootstrapScript(): string {
     var entry = {
       runId: runId,
       host: host,
+      anchor: anchorEl || null,
+      sourceEl: sourceEl || null,
       button: button,
       dot: dot,
       agentEl: agentEl,
+      sourceBadgeEl: sourceBadgeEl,
       titleEl: titleEl,
       statusEl: statusEl,
       elapsedEl: elapsedEl,
@@ -363,6 +408,7 @@ export function renderStarChatCardBootstrapScript(): string {
   }
 
   function refreshAllCards() {
+    if (yieldToNativePluginIfActive()) return;
     var aliveEntries = [];
     for (var i = 0; i < mountedCards.length; i += 1) {
       var entry = mountedCards[i];
@@ -375,6 +421,10 @@ export function renderStarChatCardBootstrapScript(): string {
   }
 
   function scanDom() {
+    if (window.__bayclawNativeLocalAgentsPluginActive) {
+      yieldToNativePluginIfActive();
+      return;
+    }
     if (!document.body) return;
 
     var anchors = document.body.querySelectorAll("a[href]");
@@ -385,7 +435,7 @@ export function renderStarChatCardBootstrapScript(): string {
       var runId = extractRunIdFromHref(anchor.getAttribute("href") || anchor.href || "");
       if (!runId) continue;
       anchor.setAttribute(ENHANCED_ATTR, "1");
-      var cardHost = createCardHost(runId);
+      var cardHost = createCardHost(runId, anchor, anchor);
       if (anchor.parentNode) {
         anchor.parentNode.insertBefore(cardHost, anchor.nextSibling);
         anchor.style.display = "none";
@@ -401,7 +451,7 @@ export function renderStarChatCardBootstrapScript(): string {
       var snippetRunId = extractRunNameFromSnippet(el.textContent || "");
       if (!snippetRunId) continue;
       el.setAttribute(ENHANCED_ATTR, "1");
-      var snippetHost = createCardHost(snippetRunId);
+      var snippetHost = createCardHost(snippetRunId, null, el);
       if (el.parentNode) {
         el.parentNode.insertBefore(snippetHost, el.nextSibling);
       }
@@ -409,6 +459,7 @@ export function renderStarChatCardBootstrapScript(): string {
   }
 
   function scheduleScan() {
+    if (yieldToNativePluginIfActive()) return;
     if (scanTimer) return;
     scanTimer = setTimeout(function () {
       scanTimer = null;
@@ -438,10 +489,10 @@ export function renderStarChatCardBootstrapScript(): string {
   }
 
   if (typeof MutationObserver === "function" && document.body) {
-    var observer = new MutationObserver(scheduleScan);
+    observer = new MutationObserver(scheduleScan);
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  setInterval(refreshAllCards, 1000);
+  refreshTimer = setInterval(refreshAllCards, 1000);
 })();`;
 }

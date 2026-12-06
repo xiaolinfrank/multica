@@ -60,6 +60,21 @@ describe("renderDrawerPageHtml", () => {
     expect(html).toContain("输入回复或指令，按 Enter 发送到终端…");
   });
 
+  it("uses botanical teal tokens and renders prominent Agent and Trigger Source badges", () => {
+    expect(html).toContain("--bg: #10282b");
+    expect(html).toContain("--panel: #163438");
+    expect(html).toContain("--border: #28494d");
+    expect(html).toContain("--accent: #f4ad82");
+    expect(html).toContain("--working: #87d8cd");
+    expect(html).toContain('id="meta-agent"');
+    expect(html).toContain('id="meta-source"');
+    expect(html).toContain("星舵触发");
+    expect(html).toContain("手动发起");
+    expect(html).toContain("本机终端");
+    expect(html).toContain("Antigravity");
+    expect(html).toContain("连通性自检");
+  });
+
   it("embeds syntactically valid inline JavaScript", () => {
     const match = html.match(/<script>([\s\S]*?)<\/script>/);
     expect(match?.[1]).toBeTruthy();

@@ -47,6 +47,21 @@ describe("renderActivityBarPageHtml", () => {
     expect(html).toContain("个任务待确认");
   });
 
+  it("uses botanical teal theme tokens and renders Agent + Trigger Source badges", () => {
+    expect(html).toContain("--bg: #10282b");
+    expect(html).toContain("--panel: #163438");
+    expect(html).toContain("--border: #28494d");
+    expect(html).toContain("--accent: #f4ad82");
+    expect(html).toContain("--working: #87d8cd");
+    expect(html).toContain('id="agent-badge"');
+    expect(html).toContain('id="source-badge"');
+    expect(html).toContain("星舵触发");
+    expect(html).toContain("手动发起");
+    expect(html).toContain("本机终端");
+    expect(html).toContain("Antigravity");
+    expect(html).toContain("连通性自检");
+  });
+
   it("embeds syntactically valid inline JavaScript", () => {
     const match = html.match(/<script>([\s\S]*?)<\/script>/);
     expect(match?.[1]).toBeTruthy();

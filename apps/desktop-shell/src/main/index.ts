@@ -452,6 +452,24 @@ function isTrustedStarSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMa
   return origins.length > 0 && isTrustedStarOrigin(frameUrl, origins);
 }
 
+/**
+ * True only when the IPC came from a trusted loopback Star workbench/gateway
+ * origin (`http://127.0.0.1:<port>`). Remote Star origins and BayClaw remote
+ * web views can never invoke local-agent execution IPCs.
+ */
+function isTrustedStarLocalAgentsSender(
+  event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent,
+): boolean {
+  if (!isTrustedStarSender(event)) return false;
+  const frameUrl = event.senderFrame?.url ?? "";
+  try {
+    const parsed = new URL(frameUrl);
+    return parsed.protocol === "http:" && parsed.hostname === "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
+
 /** True only for the local `file://` Star status view. */
 function isTrustedStarStatusSender(
   event: Electron.IpcMainInvokeEvent,
@@ -531,6 +549,18 @@ function resolveStarExtraSkillTargets(
 
 function starEnabled(): boolean {
   return currentConfig?.star?.enabled === true;
+}
+
+/**
+ * True when Star is enabled and running locally/attached so its native
+ * `helixhelm-local-agents` plugin owns the in-Star local-execution UI.
+ */
+function isStarNativeUiActive(): boolean {
+  return (
+    starEnabled() &&
+    starStatus.state === "running" &&
+    starStatus.mode !== "remote"
+  );
 }
 
 /** Writes `Set-Cookie` strings from the Star handshake into `persist:star`. */
@@ -1068,6 +1098,7 @@ function buildActivityBarSnapshot(): ActivityBarSnapshot {
     nowMs,
     drawerOpen,
     dismissedKey: activityBarDismissedKey,
+    starNativeUiActive: isStarNativeUiActive(),
   });
 
   return {
@@ -1091,6 +1122,7 @@ function buildStarLocalAgentCards(): StarLocalAgentCardSummary[] {
     ...(terminal.title ? { title: terminal.title } : {}),
     ...(terminal.runId ? { runId: terminal.runId } : {}),
     ...(terminal.agentId ? { agentId: terminal.agentId } : {}),
+    ...(terminal.source ? { source: terminal.source } : {}),
     status: terminal.status,
     alive: terminal.alive,
     managedByBayclaw: terminal.managedByBayclaw,
@@ -1128,11 +1160,20 @@ function pushStarLocalAgentCards(): void {
   );
 }
 
+function pushStarLocalAgentsSnapshot(): void {
+  if (!starView || starView.webContents.isDestroyed()) return;
+  starView.webContents.send(
+    "star:local-agents-snapshot-changed",
+    buildMonitorSnapshot(),
+  );
+}
+
 function pushAllExecutionViews(): void {
   pushMonitorSnapshot();
   pushActivityBarSnapshot();
   pushDrawerSnapshot();
   pushStarLocalAgentCards();
+  pushStarLocalAgentsSnapshot();
 }
 
 async function pollPrimaryLatestOutput(): Promise<void> {
@@ -1220,7 +1261,7 @@ function refreshTray(): void {
           ...(starEnabled
             ? {
                 openStar: () => setActiveView("star"),
-                openMonitor: () => setActiveView("monitor"),
+                openMonitor: () => openMonitorForTask(),
                 restartStar: () => {
                   void restartStar();
                 },
@@ -1587,6 +1628,7 @@ function layoutViews(): void {
   const terminals = herdrBridge?.getTerminals() ?? [];
   const nowMs = Date.now();
   pruneRecentCompleted(nowMs);
+  const starNativeUiActive = isStarNativeUiActive();
   const showActivityBar = shouldShowActivityBar({
     bayclawAuthUnlocked,
     railVisible,
@@ -1596,9 +1638,14 @@ function layoutViews(): void {
     nowMs,
     drawerOpen,
     dismissedKey: activityBarDismissedKey,
+    starNativeUiActive,
   });
   const showDrawer =
-    bayclawAuthUnlocked && railVisible && activeView !== "monitor" && drawerOpen;
+    bayclawAuthUnlocked &&
+    railVisible &&
+    activeView !== "monitor" &&
+    !(starNativeUiActive && activeView === "star") &&
+    drawerOpen;
 
   if (showActivityBar) ensureActivityBarView(win);
   if (showDrawer) ensureDrawerView(win);
@@ -1737,6 +1784,19 @@ function openDrawerForTask(addressOrRunId?: string): void {
   const resolved = resolveTerminalAddress(addressOrRunId);
   activityBarDismissedKey = null;
 
+  if (isStarNativeUiActive() && starView && !starView.webContents.isDestroyed()) {
+    drawerOpen = false;
+    if (resolved) drawerAddress = resolved;
+    if (activeView !== "star") {
+      setActiveView("star");
+    } else {
+      layoutViews();
+    }
+    pushAllExecutionViews();
+    starView.webContents.send("star:local-agents-open-drawer", resolved ?? "");
+    return;
+  }
+
   if (activeView === "monitor") {
     if (resolved) {
       pendingMonitorSelectAddress = resolved;
@@ -1773,6 +1833,17 @@ function toggleDrawer(address?: string): void {
 function openMonitorForTask(address?: string): void {
   const resolved = resolveTerminalAddress(address);
   drawerOpen = false;
+  if (isStarNativeUiActive() && starView && !starView.webContents.isDestroyed()) {
+    if (resolved) drawerAddress = resolved;
+    if (activeView !== "star") {
+      setActiveView("star");
+    } else {
+      layoutViews();
+    }
+    pushAllExecutionViews();
+    starView.webContents.send("star:local-agents-open-page", resolved ?? undefined);
+    return;
+  }
   if (resolved) pendingMonitorSelectAddress = resolved;
   setActiveView("monitor");
   if (resolved && monitorView && !monitorView.webContents.isDestroyed()) {
@@ -2040,6 +2111,7 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
       .executeJavaScript(renderStarChatCardBootstrapScript())
       .then(() => {
         pushStarLocalAgentCards();
+        pushStarLocalAgentsSnapshot();
       })
       .catch(() => undefined);
   });
@@ -2563,7 +2635,7 @@ function createMainWindow(
     minHeight: MIN_WINDOW_HEIGHT,
     show: false,
     title: APP_NAME,
-    backgroundColor: "#0b0f14",
+    backgroundColor: "#122e32",
     // The empty window hosts WebContentsView children; it holds no content.
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
@@ -4192,6 +4264,228 @@ function registerIpcHandlers(): void {
       };
     }
   };
+
+  const runInterrupt = async (
+    rawAddress: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    try {
+      await herdrBridge.interruptTerminal(rawAddress);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runKill = async (
+    rawAddress: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    try {
+      await herdrBridge.killTerminal(rawAddress);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runRemoveTerminal = async (
+    rawAddress: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    try {
+      await herdrBridge.removeTerminal(rawAddress);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  const runOpenInHerdr = async (
+    rawAddress: unknown,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!herdrBridge) {
+      return { ok: false, error: "The monitor is unavailable." };
+    }
+    if (typeof rawAddress !== "string" || !rawAddress) {
+      return { ok: false, error: "Invalid terminal address." };
+    }
+    return herdrBridge.openInHerdrApp(rawAddress);
+  };
+
+  const runRefreshAgents = async (): Promise<LocalAgentRegistryFile | null> => {
+    try {
+      localAgents = discoverLocalAgents({
+        resourcesPath: process.resourcesPath,
+        env: process.env,
+      });
+      await writeLocalAgentRegistry(resolveLocalAgentRegistryPath(), localAgents);
+    } catch {
+      // Keep the previous registry when discovery cannot be persisted.
+    }
+    handleTerminalChanges();
+    return localAgents;
+  };
+
+  // Star native local-agents plugin bridge: reachable ONLY from loopback Star
+  // (`http://127.0.0.1:<workbench|gateway>`) inside `starView`.
+  ipcMain.handle("star:local-agents-get-snapshot", (event): MonitorSnapshot => {
+    if (!isTrustedStarLocalAgentsSender(event)) {
+      return emptyMonitorSnapshot();
+    }
+    return buildMonitorSnapshot();
+  });
+
+  ipcMain.handle(
+    "star:local-agents-read-output",
+    async (
+      event,
+      rawAddress: unknown,
+      rawLines: unknown,
+    ): Promise<{ ok: boolean; output: string; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, output: "", error: "Local agents bridge is unavailable." };
+      }
+      return runReadOutput(rawAddress, rawLines);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-send-input",
+    async (
+      event,
+      rawAddress: unknown,
+      rawText: unknown,
+      rawForce: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runSendInput(rawAddress, rawText, rawForce);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-send-keys",
+    async (
+      event,
+      rawAddress: unknown,
+      rawKeys: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runSendKeys(rawAddress, rawKeys);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-interrupt",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runInterrupt(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-kill",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runKill(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-remove-terminal",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runRemoveTerminal(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-read-spec",
+    async (event, rawRunId: unknown): Promise<LocalRunSpecResult> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return invalidSpecResult("Local agents bridge is unavailable.");
+      }
+      if (typeof rawRunId !== "string" || !isValidRunId(rawRunId)) {
+        return invalidSpecResult("Invalid runId.");
+      }
+      return readLocalRunSpec(rawRunId);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-reveal-path",
+    async (event, rawPath: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return revealAllowedExecutionPath(rawPath);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-open-in-herdr",
+    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return runOpenInHerdr(rawAddress);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-dispatch-task",
+    async (
+      event,
+      rawRequest: unknown,
+    ): Promise<{ ok: boolean; address?: string; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Local agents bridge is unavailable." };
+      }
+      return dispatchManualExecutionTask(rawRequest);
+    },
+  );
+
+  ipcMain.handle(
+    "star:local-agents-refresh-agents",
+    async (event): Promise<LocalAgentRegistryFile | null> => {
+      if (!isTrustedStarLocalAgentsSender(event)) return null;
+      return runRefreshAgents();
+    },
+  );
 
   // Layer 1 Activity Bar bridge: reachable only from activityBarView.
   ipcMain.handle("activity-bar:get-snapshot", (event): ActivityBarSnapshot => {

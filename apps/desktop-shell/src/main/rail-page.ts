@@ -22,16 +22,16 @@ export function renderRailPageHtml(): string {
     <style>
       :root {
         color-scheme: dark;
-        --rail-bg: #0f141c;
-        --rail-border: #202a37;
-        --icon: #8b9bb0;
-        --icon-active: #e8eef7;
-        --star: #ff9f6e;
-        --bayclaw: #5aa9ff;
-        --monitor: #57d6a4;
-        --danger: #ffb357;
-        --auth-ok: #57d6a4;
-        --auth-amber: #ffb357;
+        --rail-bg: #122e32;
+        --rail-border: #254347;
+        --icon: #9cb5b2;
+        --icon-active: #edefe7;
+        --star: #f4ad82;
+        --bayclaw: #7cc4fa;
+        --monitor: #87d8cd;
+        --danger: #f4ad82;
+        --auth-ok: #87d8cd;
+        --auth-amber: #f4ad82;
       }
       * { box-sizing: border-box; }
       html, body {
@@ -79,13 +79,13 @@ export function renderRailPageHtml(): string {
         cursor: pointer;
         -webkit-app-region: no-drag;
       }
-      .rail-button:hover { background: #17202b; color: var(--icon-active); }
+      .rail-button:hover { background: #1d3c40; color: var(--icon-active); }
       .rail-button:focus-visible {
-        outline: 2px solid var(--bayclaw);
+        outline: 2px solid var(--star);
         outline-offset: 1px;
       }
       .rail-button[aria-current="true"] {
-        background: #1a2430;
+        background: #24474b;
         color: var(--icon-active);
       }
       .rail-button.star[aria-current="true"] { color: var(--star); }
@@ -108,10 +108,11 @@ export function renderRailPageHtml(): string {
         width: 6px;
         height: 6px;
         border-radius: 50%;
-        background: var(--star);
+        background: var(--monitor);
       }
+      .dot[data-tone="live"] { background: var(--monitor); }
       .dot[data-tone="danger"] { background: var(--danger); }
-      .dot[data-tone="idle"] { background: #334155; }
+      .dot[data-tone="idle"] { background: #35555a; }
       .badge {
         position: absolute;
         right: 3px;
@@ -120,8 +121,8 @@ export function renderRailPageHtml(): string {
         height: 14px;
         padding: 0 4px;
         border-radius: 7px;
-        background: #2b3a4d;
-        color: #e8eef7;
+        background: #24474b;
+        color: #edefe7;
         font-size: 9px;
         line-height: 14px;
         text-align: center;
@@ -327,20 +328,28 @@ export function renderRailPageHtml(): string {
         function applyState(state) {
           if (!state || typeof state !== "object") return;
           setActive(state.activeView);
-          setBadge(starBadge, state.starUnread);
+          var starUnread = typeof state.starUnread === "number" && state.starUnread > 0 ? state.starUnread : 0;
+          var activeAgents = typeof state.activeAgentCount === "number" && state.activeAgentCount > 0 ? state.activeAgentCount : 0;
+          var blockedAgents = typeof state.blockedAgentCount === "number" && state.blockedAgentCount > 0 ? state.blockedAgentCount : 0;
+          var starBadgeCount = state.starEnabled === true ? starUnread + activeAgents : starUnread;
+          setBadge(starBadge, starBadgeCount);
           setBadge(bayclawBadge, state.bayclawUnread);
-          setBadge(monitorBadge, state.activeAgentCount);
+          setBadge(monitorBadge, activeAgents);
 
           if (starDot) {
             var starState = state.starState;
-            starDot.hidden = !(starState === "running" || starState === "starting" || starState === "error");
-            starDot.setAttribute("data-tone", starState === "error" ? "danger" : "live");
+            var starAlert = starState === "error" || (state.starEnabled === true && blockedAgents > 0);
+            starDot.hidden = !(starState === "running" || starState === "starting" || starAlert);
+            starDot.setAttribute("data-tone", starAlert ? "danger" : "live");
           }
           if (monitorAlert) {
-            monitorAlert.hidden = !(state.blockedAgentCount > 0);
+            monitorAlert.hidden = !(blockedAgents > 0);
           }
           if (buttons.star) {
             buttons.star.hidden = state.starEnabled === false;
+          }
+          if (buttons.monitor) {
+            buttons.monitor.hidden = state.starEnabled === true;
           }
           applyAccount(state);
         }

@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { renderAnsiScriptSnippet } from "./ansi-renderer";
+import { renderLocalAgentDisplayScriptSnippet } from "./local-agent-display";
 
 export type {
   MonitorAgentPill,
@@ -29,18 +30,18 @@ export function renderMonitorPageHtml(): string {
     <style>
       :root {
         color-scheme: dark;
-        --bg: #0b0f14;
-        --panel: #111923;
-        --panel-2: #0d141c;
-        --border: #22303f;
-        --text: #e6edf5;
-        --muted: #8fa2b8;
-        --accent: #5aa9ff;
-        --working: #57d6a4;
-        --blocked: #ffb357;
-        --done: #8b9bb0;
-        --idle: #64748b;
-        --error: #f87171;
+        --bg: #10282b;
+        --panel: #163438;
+        --panel-2: #122e32;
+        --border: #28494d;
+        --text: #edefe7;
+        --muted: #9cb5b2;
+        --accent: #f4ad82;
+        --working: #87d8cd;
+        --blocked: #f4ad82;
+        --done: #9cb5b2;
+        --idle: #6f8f8c;
+        --error: #f88989;
       }
       * { box-sizing: border-box; }
       html, body {
@@ -104,39 +105,39 @@ export function renderMonitorPageHtml(): string {
       button {
         border: 1px solid var(--border);
         border-radius: 7px;
-        background: #16202b;
+        background: #1b3d42;
         color: var(--text);
         font: 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         padding: 5px 10px;
         cursor: pointer;
         white-space: nowrap;
       }
-      button:hover { background: #1c2936; }
+      button:hover { background: #224a50; }
       button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       button:disabled { opacity: 0.45; cursor: default; }
       button.primary {
-        border-color: #2f6196;
-        background: #193757;
-        color: #e2f0ff;
+        border-color: var(--accent);
+        background: rgba(244, 173, 130, 0.22);
+        color: #ffe3d1;
         font-weight: 600;
       }
-      button.primary:hover { background: #20456c; }
+      button.primary:hover { background: rgba(244, 173, 130, 0.32); }
       button.amber {
-        border-color: #9e651d;
-        background: #5a3811;
-        color: #fff2dc;
+        border-color: var(--accent);
+        background: rgba(244, 173, 130, 0.24);
+        color: #ffe3d1;
         font-weight: 600;
       }
-      button.amber:hover { background: #734715; }
+      button.amber:hover { background: rgba(244, 173, 130, 0.34); }
       button.danger {
-        border-color: #5b2525;
-        background: #2c1518;
-        color: #fca5a5;
+        border-color: #6f3535;
+        background: #361c1f;
+        color: #fbb4b4;
       }
-      button.danger:hover { background: #3b1a1f; }
+      button.danger:hover { background: #462327; }
       .dispatch-panel {
         border-bottom: 1px solid var(--border);
-        background: #0e1620;
+        background: var(--panel-2);
         padding: 12px 16px;
         flex: 0 0 auto;
       }
@@ -159,7 +160,7 @@ export function renderMonitorPageHtml(): string {
       input, select, textarea {
         border: 1px solid var(--border);
         border-radius: 7px;
-        background: #090e14;
+        background: #0d2225;
         color: var(--text);
         font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         padding: 6px 9px;
@@ -219,7 +220,7 @@ export function renderMonitorPageHtml(): string {
         padding: 3px;
         border-radius: 8px;
         border: 1px solid var(--border);
-        background: #090e14;
+        background: #0d2225;
       }
       .seg-btn {
         border: none;
@@ -232,7 +233,7 @@ export function renderMonitorPageHtml(): string {
       }
       .seg-btn:hover { background: rgba(255, 255, 255, 0.04); color: var(--text); }
       .seg-btn[data-active="true"] {
-        background: #18324d;
+        background: #1e464b;
         color: var(--text);
         font-weight: 600;
       }
@@ -246,12 +247,12 @@ export function renderMonitorPageHtml(): string {
         padding: 3px 8px;
         border-radius: 999px;
         font-size: 11px;
-        background: #121b26;
+        background: #143034;
         color: var(--muted);
       }
       .chip[data-active="true"] {
-        border-color: #366da3;
-        background: #18324d;
+        border-color: rgba(135, 216, 205, 0.55);
+        background: #1e464b;
         color: var(--text);
       }
       .search-input {
@@ -270,12 +271,12 @@ export function renderMonitorPageHtml(): string {
         grid-template-columns: 1fr auto;
         gap: 8px;
         padding: 10px 12px;
-        border-bottom: 1px solid #17222e;
+        border-bottom: 1px solid #1e3c40;
         cursor: pointer;
         position: relative;
       }
-      .terminal-row:hover { background: #141e2b; }
-      .terminal-row[data-selected="true"] { background: #152232; }
+      .terminal-row:hover { background: #1a3d42; }
+      .terminal-row[data-selected="true"] { background: #1f484e; }
       .terminal-row[data-child="true"] {
         padding-left: 28px;
       }
@@ -286,15 +287,16 @@ export function renderMonitorPageHtml(): string {
         top: 0;
         bottom: 50%;
         width: 9px;
-        border-left: 1px solid #2d4257;
-        border-bottom: 1px solid #2d4257;
+        border-left: 1px solid #355e63;
+        border-bottom: 1px solid #355e63;
         border-bottom-left-radius: 4px;
       }
       .terminal-main { min-width: 0; }
       .terminal-title {
         display: flex;
         align-items: center;
-        gap: 6px;
+        flex-wrap: wrap;
+        gap: 5px 6px;
         font-weight: 600;
         overflow: hidden;
       }
@@ -302,6 +304,48 @@ export function renderMonitorPageHtml(): string {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        max-width: 100%;
+      }
+      .agent-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 7px;
+        border-radius: 999px;
+        border: 1px solid rgba(135, 216, 205, 0.35);
+        background: rgba(135, 216, 205, 0.14);
+        color: var(--working);
+        font-size: 10.5px;
+        font-weight: 600;
+        white-space: nowrap;
+        flex: 0 0 auto;
+      }
+      .source-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 7px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: rgba(156, 181, 178, 0.12);
+        color: var(--text);
+        font-size: 10.5px;
+        font-weight: 600;
+        white-space: nowrap;
+        flex: 0 0 auto;
+      }
+      .source-badge[data-source="star"] {
+        border-color: rgba(244, 173, 130, 0.45);
+        background: rgba(244, 173, 130, 0.16);
+        color: var(--accent);
+      }
+      .source-badge[data-source="manual"] {
+        border-color: rgba(124, 196, 250, 0.4);
+        background: rgba(124, 196, 250, 0.14);
+        color: #9cd4fc;
+      }
+      .source-badge[data-source="local"] {
+        border-color: var(--border);
+        background: rgba(156, 181, 178, 0.12);
+        color: var(--muted);
       }
       .status-pill {
         display: inline-flex;
@@ -315,11 +359,11 @@ export function renderMonitorPageHtml(): string {
         white-space: nowrap;
         flex: 0 0 auto;
       }
-      .status-pill[data-status="working"] { border-color: #225444; color: var(--working); background: rgba(87, 214, 164, 0.08); }
-      .status-pill[data-status="blocked"] { border-color: #7a4f1b; color: var(--blocked); background: rgba(255, 179, 87, 0.12); }
-      .status-pill[data-status="done"] { border-color: #2b3c4f; color: #b7c6d8; }
-      .status-pill[data-status="idle"] { border-color: #2a3544; color: var(--muted); }
-      .status-pill[data-status="exited"] { border-color: #5b2525; color: #fca5a5; }
+      .status-pill[data-status="working"] { border-color: rgba(135, 216, 205, 0.4); color: var(--working); background: rgba(135, 216, 205, 0.1); }
+      .status-pill[data-status="blocked"] { border-color: rgba(244, 173, 130, 0.5); color: var(--blocked); background: rgba(244, 173, 130, 0.14); }
+      .status-pill[data-status="done"] { border-color: var(--border); color: #c7dad7; }
+      .status-pill[data-status="idle"] { border-color: var(--border); color: var(--muted); }
+      .status-pill[data-status="exited"] { border-color: #6f3535; color: #fbb4b4; }
       .terminal-meta {
         margin-top: 3px;
         color: var(--muted);
@@ -460,7 +504,7 @@ export function renderMonitorPageHtml(): string {
         margin: 0;
         padding: 12px 14px;
         overflow: auto;
-        background: #080c11;
+        background: #0b1e21;
         color: var(--text);
         font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         white-space: pre-wrap;
@@ -470,9 +514,9 @@ export function renderMonitorPageHtml(): string {
         position: absolute;
         right: 16px;
         bottom: 14px;
-        border-color: #366da3;
-        background: rgba(24, 50, 77, 0.94);
-        color: #d9ecff;
+        border-color: rgba(135, 216, 205, 0.55);
+        background: rgba(22, 52, 56, 0.94);
+        color: #d6f7f2;
         border-radius: 999px;
         padding: 4px 10px;
       }
@@ -486,8 +530,8 @@ export function renderMonitorPageHtml(): string {
         gap: 7px;
       }
       .send-bar[data-blocked="true"] {
-        background: #1d150b;
-        border-top-color: #6b4415;
+        background: #2b2219;
+        border-top-color: #8c5a37;
       }
       .quick-keys {
         display: flex;
@@ -510,14 +554,14 @@ export function renderMonitorPageHtml(): string {
         min-height: 0;
         overflow: auto;
         padding: 14px;
-        background: #090e14;
+        background: #0d2225;
       }
       .spec-pre {
         margin: 0 0 14px;
         padding: 12px;
         border: 1px solid var(--border);
         border-radius: 8px;
-        background: #0d141c;
+        background: var(--panel-2);
         font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         white-space: pre-wrap;
         word-break: break-word;
@@ -547,7 +591,7 @@ export function renderMonitorPageHtml(): string {
       }
       .detail-table th, .detail-table td {
         padding: 7px 10px;
-        border-bottom: 1px solid #182330;
+        border-bottom: 1px solid #1e3c40;
         text-align: left;
         vertical-align: top;
       }
@@ -639,6 +683,8 @@ export function renderMonitorPageHtml(): string {
           <div id="workspace-head" class="workspace-head">
             <div class="ws-title-block">
               <div class="ws-title-row">
+                <span id="ws-agent" class="agent-badge" hidden></span>
+                <span id="ws-source" class="source-badge" data-source="star" hidden></span>
                 <span id="ws-title" class="ws-title">请选择一个本机任务</span>
                 <span id="ws-status" class="status-pill" hidden></span>
               </div>
@@ -713,6 +759,7 @@ export function renderMonitorPageHtml(): string {
       (function () {
         var api = window.monitorAPI;
         ${renderAnsiScriptSnippet()}
+        ${renderLocalAgentDisplayScriptSnippet()}
 
         var herdrPill = document.getElementById("herdr-pill");
         var agentPills = document.getElementById("agent-pills");
@@ -735,6 +782,8 @@ export function renderMonitorPageHtml(): string {
         var searchInput = document.getElementById("search-input");
         var terminalList = document.getElementById("terminal-list");
 
+        var wsAgent = document.getElementById("ws-agent");
+        var wsSource = document.getElementById("ws-source");
         var wsTitle = document.getElementById("ws-title");
         var wsStatus = document.getElementById("ws-status");
         var wsSub = document.getElementById("ws-sub");
@@ -999,11 +1048,14 @@ export function renderMonitorPageHtml(): string {
           while (detailTbody.firstChild) detailTbody.removeChild(detailTbody.firstChild);
           var t = selectedAddress ? findTerminal(selectedAddress) : null;
           if (!t) return;
+          var sourceBadge = resolveTriggerSourceBadge(t, "local");
           var rows = [
             ["address", t.address],
             ["name", t.name],
             ["title", t.title || ""],
+            ["agent", resolveAgentBadgeLabel(t, "Shell")],
             ["agentId", t.agentId || ""],
+            ["source", sourceBadge.label],
             ["status", t.status],
             ["exitCode", t.exitCode !== undefined && t.exitCode !== null ? String(t.exitCode) : ""],
             ["turn", typeof t.turn === "number" ? String(t.turn) : ""],
@@ -1030,6 +1082,8 @@ export function renderMonitorPageHtml(): string {
         function renderWorkspaceHeader() {
           var t = selectedAddress ? findTerminal(selectedAddress) : null;
           if (!t) {
+            wsAgent.hidden = true;
+            wsSource.hidden = true;
             wsTitle.textContent = "请选择一个本机任务";
             wsStatus.hidden = true;
             wsSub.textContent = "左侧选择任务后可查看实时终端输出、任务规格与详情";
@@ -1048,12 +1102,18 @@ export function renderMonitorPageHtml(): string {
             sendSubmit.disabled = true;
             return;
           }
+          var agentLabel = resolveAgentBadgeLabel(t, "Shell");
+          var sourceBadge = resolveTriggerSourceBadge(t, "local");
+          wsAgent.hidden = false;
+          wsAgent.textContent = agentLabel;
+          wsSource.hidden = false;
+          wsSource.textContent = sourceBadge.label;
+          wsSource.setAttribute("data-source", sourceBadge.tone);
           wsTitle.textContent = t.title || t.name || t.address;
           wsStatus.hidden = false;
           wsStatus.textContent = statusLabel(t.status);
           wsStatus.setAttribute("data-status", t.status || "unknown");
-          var meta = [t.address];
-          if (t.agentId) meta.push(t.agentId);
+          var meta = [t.address, agentLabel, sourceBadge.label];
           var elapsed = formatElapsed(t.createdAt || t.updatedAt, t.alive === false ? t.finishedAt : null);
           if (elapsed) meta.push("耗时 " + elapsed);
           if (t.cwd) meta.push(t.cwd);
@@ -1092,7 +1152,9 @@ export function renderMonitorPageHtml(): string {
             if (statusFilter === "blocked" && !(t.alive !== false && t.status === "blocked")) return false;
             if (statusFilter === "completed" && !(t.alive === false || t.status === "done" || t.status === "exited")) return false;
             if (q) {
-              var hay = [t.title, t.name, t.address, t.agentId, t.cwd, t.command].join(" ").toLowerCase();
+              var resolvedAgent = resolveAgentBadgeLabel(t, "Shell");
+              var resolvedSource = resolveTriggerSourceBadge(t, "local").label;
+              var hay = [t.title, t.name, t.address, t.agentId, resolvedAgent, resolvedSource, t.cwd, t.command].join(" ").toLowerCase();
               if (hay.indexOf(q) === -1) return false;
             }
             return true;
@@ -1141,6 +1203,15 @@ export function renderMonitorPageHtml(): string {
 
             var title = document.createElement("div");
             title.className = "terminal-title";
+            var rowAgentLabel = resolveAgentBadgeLabel(terminal, "Shell");
+            var rowSourceBadge = resolveTriggerSourceBadge(terminal, "local");
+            var agentEl = document.createElement("span");
+            agentEl.className = "agent-badge";
+            agentEl.textContent = rowAgentLabel;
+            var sourceEl = document.createElement("span");
+            sourceEl.className = "source-badge";
+            sourceEl.setAttribute("data-source", rowSourceBadge.tone);
+            sourceEl.textContent = rowSourceBadge.label;
             var name = document.createElement("span");
             name.className = "terminal-name";
             name.textContent = terminal.title || terminal.name || terminal.address;
@@ -1149,13 +1220,15 @@ export function renderMonitorPageHtml(): string {
             pill.className = "status-pill";
             pill.setAttribute("data-status", status);
             pill.textContent = statusLabel(status);
+            title.appendChild(agentEl);
+            title.appendChild(sourceEl);
             title.appendChild(name);
             title.appendChild(pill);
 
             var meta = document.createElement("div");
             meta.className = "terminal-meta";
             var parts = [];
-            if (terminal.agentId) parts.push(terminal.agentId);
+            parts.push(rowAgentLabel);
             var el = formatElapsed(terminal.createdAt || terminal.updatedAt, terminal.alive === false ? terminal.finishedAt : null);
             if (el) parts.push(el);
             if (typeof terminal.turn === "number") parts.push("轮次 " + terminal.turn);

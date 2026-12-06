@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { renderLocalAgentDisplayScriptSnippet } from "./local-agent-display";
 
 export type { ActivityBarSnapshot } from "../shared/types";
 
@@ -24,15 +25,16 @@ export function renderActivityBarPageHtml(): string {
     <style>
       :root {
         color-scheme: dark;
-        --bg: #0e1520;
-        --border: #22303f;
-        --text: #e6edf5;
-        --muted: #8fa2b8;
-        --accent: #5aa9ff;
-        --working: #57d6a4;
-        --blocked: #ffb357;
-        --done: #8b9bb0;
-        --error: #f87171;
+        --bg: #10282b;
+        --panel: #163438;
+        --border: #28494d;
+        --text: #edefe7;
+        --muted: #9cb5b2;
+        --accent: #f4ad82;
+        --working: #87d8cd;
+        --blocked: #f4ad82;
+        --done: #9cb5b2;
+        --error: #f88989;
       }
       * { box-sizing: border-box; }
       html, body {
@@ -57,8 +59,8 @@ export function renderActivityBarPageHtml(): string {
         transition: background 140ms ease, border-color 140ms ease;
       }
       .bar[data-blocked="true"] {
-        background: #241a0d;
-        border-top-color: #6b4415;
+        background: #2b2219;
+        border-top-color: #8c5a37;
       }
       .left {
         display: flex;
@@ -76,25 +78,25 @@ export function renderActivityBarPageHtml(): string {
       }
       .dot[data-tone="working"] {
         background: var(--working);
-        box-shadow: 0 0 0 0 rgba(87, 214, 164, 0.55);
+        box-shadow: 0 0 0 0 rgba(135, 216, 205, 0.55);
         animation: pulse-working 1.8s infinite;
       }
       .dot[data-tone="blocked"] {
         background: var(--blocked);
-        box-shadow: 0 0 0 0 rgba(255, 179, 87, 0.65);
+        box-shadow: 0 0 0 0 rgba(244, 173, 130, 0.65);
         animation: pulse-blocked 1.4s infinite;
       }
       .dot[data-tone="error"] { background: var(--error); }
       .dot[data-tone="done"] { background: var(--done); }
       @keyframes pulse-working {
-        0% { box-shadow: 0 0 0 0 rgba(87, 214, 164, 0.55); }
-        70% { box-shadow: 0 0 0 6px rgba(87, 214, 164, 0); }
-        100% { box-shadow: 0 0 0 0 rgba(87, 214, 164, 0); }
+        0% { box-shadow: 0 0 0 0 rgba(135, 216, 205, 0.55); }
+        70% { box-shadow: 0 0 0 6px rgba(135, 216, 205, 0); }
+        100% { box-shadow: 0 0 0 0 rgba(135, 216, 205, 0); }
       }
       @keyframes pulse-blocked {
-        0% { box-shadow: 0 0 0 0 rgba(255, 179, 87, 0.65); }
-        70% { box-shadow: 0 0 0 6px rgba(255, 179, 87, 0); }
-        100% { box-shadow: 0 0 0 0 rgba(255, 179, 87, 0); }
+        0% { box-shadow: 0 0 0 0 rgba(244, 173, 130, 0.65); }
+        70% { box-shadow: 0 0 0 6px rgba(244, 173, 130, 0); }
+        100% { box-shadow: 0 0 0 0 rgba(244, 173, 130, 0); }
       }
       .summary {
         display: inline-flex;
@@ -102,7 +104,7 @@ export function renderActivityBarPageHtml(): string {
         padding: 3px 8px;
         border-radius: 999px;
         border: 1px solid var(--border);
-        background: rgba(17, 25, 35, 0.9);
+        background: var(--panel);
         color: var(--text);
         font-size: 11px;
         font-weight: 600;
@@ -110,35 +112,62 @@ export function renderActivityBarPageHtml(): string {
         flex: 0 0 auto;
       }
       .bar[data-blocked="true"] .summary {
-        border-color: #7a4f1b;
-        background: rgba(107, 68, 21, 0.35);
-        color: #ffd399;
+        border-color: #8c5a37;
+        background: rgba(244, 173, 130, 0.16);
+        color: #ffd7bd;
       }
       .task-chip {
         display: inline-flex;
         align-items: center;
         gap: 6px;
         min-width: 0;
-        max-width: 340px;
+        max-width: 420px;
         padding: 3px 8px;
         border-radius: 6px;
-        background: rgba(255, 255, 255, 0.04);
-        border: 1px solid rgba(34, 48, 63, 0.9);
+        background: var(--panel);
+        border: 1px solid var(--border);
         cursor: pointer;
       }
       .task-chip:hover {
-        border-color: #36506b;
-        background: rgba(90, 169, 255, 0.08);
+        border-color: var(--working);
+        background: #1d4045;
       }
       .agent-badge {
-        padding: 1px 5px;
-        border-radius: 4px;
-        background: #172434;
-        color: var(--accent);
+        padding: 1px 6px;
+        border-radius: 999px;
+        border: 1px solid rgba(135, 216, 205, 0.35);
+        background: rgba(135, 216, 205, 0.14);
+        color: var(--working);
         font-size: 10px;
         font-weight: 600;
         white-space: nowrap;
         flex: 0 0 auto;
+      }
+      .source-badge {
+        padding: 1px 6px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: rgba(156, 181, 178, 0.12);
+        color: var(--text);
+        font-size: 10px;
+        font-weight: 600;
+        white-space: nowrap;
+        flex: 0 0 auto;
+      }
+      .source-badge[data-source="star"] {
+        border-color: rgba(244, 173, 130, 0.45);
+        background: rgba(244, 173, 130, 0.16);
+        color: var(--accent);
+      }
+      .source-badge[data-source="manual"] {
+        border-color: rgba(124, 196, 250, 0.4);
+        background: rgba(124, 196, 250, 0.14);
+        color: #9cd4fc;
+      }
+      .source-badge[data-source="local"] {
+        border-color: var(--border);
+        background: rgba(156, 181, 178, 0.12);
+        color: var(--muted);
       }
       .task-title {
         overflow: hidden;
@@ -175,26 +204,26 @@ export function renderActivityBarPageHtml(): string {
         padding: 0 9px;
         border-radius: 6px;
         border: 1px solid var(--border);
-        background: #16202b;
+        background: var(--panel);
         color: var(--text);
         font: 11px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         font-weight: 500;
         cursor: pointer;
         white-space: nowrap;
       }
-      button:hover { background: #1d2b3a; }
+      button:hover { background: #1e4146; }
       button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       button.primary-amber {
-        border-color: #9e651d;
-        background: #6b4415;
-        color: #fff2dc;
+        border-color: var(--accent);
+        background: rgba(244, 173, 130, 0.22);
+        color: #ffe3d1;
         font-weight: 600;
       }
-      button.primary-amber:hover { background: #81531a; }
+      button.primary-amber:hover { background: rgba(244, 173, 130, 0.32); }
       button.active-drawer {
-        border-color: #366da3;
-        background: #18324d;
-        color: #cfe6ff;
+        border-color: rgba(135, 216, 205, 0.55);
+        background: rgba(135, 216, 205, 0.16);
+        color: #d6f7f2;
       }
       button.dismiss {
         width: 24px;
@@ -222,7 +251,8 @@ export function renderActivityBarPageHtml(): string {
         <span id="dot" class="dot" data-tone="done" aria-hidden="true"></span>
         <span id="summary" class="summary">本机执行状态</span>
         <div id="task-chip" class="task-chip" role="button" tabindex="0" hidden>
-          <span id="agent-badge" class="agent-badge">本机</span>
+          <span id="agent-badge" class="agent-badge">Shell</span>
+          <span id="source-badge" class="source-badge" data-source="star">星舵触发</span>
           <span id="task-title" class="task-title"></span>
           <span id="task-timer" class="timer"></span>
         </div>
@@ -250,6 +280,7 @@ export function renderActivityBarPageHtml(): string {
         var summaryEl = document.getElementById("summary");
         var taskChipEl = document.getElementById("task-chip");
         var agentBadgeEl = document.getElementById("agent-badge");
+        var sourceBadgeEl = document.getElementById("source-badge");
         var taskTitleEl = document.getElementById("task-title");
         var taskTimerEl = document.getElementById("task-timer");
         var previewEl = document.getElementById("preview");
@@ -260,20 +291,7 @@ export function renderActivityBarPageHtml(): string {
 
         var current = null;
 
-        var AGENT_LABELS = {
-          opencode: "OpenCode",
-          codex: "Codex",
-          "claude-code": "Claude Code",
-          "kimi-cli": "Kimi CLI",
-          "gemini-cli": "Gemini CLI",
-          pi: "Pi",
-          "self-check": "自检"
-        };
-
-        function agentLabel(id) {
-          if (!id) return "本机执行";
-          return AGENT_LABELS[id] || id;
-        }
+        ${renderLocalAgentDisplayScriptSnippet()}
 
         function formatElapsed(startIso, endIso) {
           if (!startIso) return "";
@@ -350,7 +368,10 @@ export function renderActivityBarPageHtml(): string {
 
           if (primary) {
             taskChipEl.hidden = false;
-            agentBadgeEl.textContent = agentLabel(primary.agentId);
+            agentBadgeEl.textContent = resolveAgentBadgeLabel(primary, "Shell");
+            var sourceInfo = resolveTriggerSourceBadge(primary, "star");
+            sourceBadgeEl.textContent = sourceInfo.label;
+            sourceBadgeEl.setAttribute("data-source", sourceInfo.tone);
             taskTitleEl.textContent = primary.title || primary.name || primary.address || "";
             updateTimer();
           } else {

@@ -88,6 +88,7 @@ describe("renderStarChatCardBootstrapScript", () => {
   const script = renderStarChatCardBootstrapScript();
 
   it("is idempotent, uses closed ShadowRoot, talks only to starDesktopAPI, and avoids HTML sinks", () => {
+    expect(script).toContain("__bayclawNativeLocalAgentsPluginActive");
     expect(script).toContain("__bayclawStarChatCardsInstalled");
     expect(script).toContain("window.starDesktopAPI");
     expect(script).toContain("getLocalAgentCards");
@@ -95,6 +96,14 @@ describe("renderStarChatCardBootstrapScript", () => {
     expect(script).toContain("openLocalAgentDrawer");
     expect(script).toContain('attachShadow({ mode: "closed" })');
     expect(script).toContain("MutationObserver");
+    expect(script).toContain("var(--popover, #fbf9f4)");
+    expect(script).toContain("var(--border, #dddcd1)");
+    expect(script).toContain("var(--foreground, #183a37)");
+    expect(script).toContain("var(--accent, #f4ad82)");
+    expect(script).toContain("星舵触发");
+    expect(script).toContain("手动发起");
+    expect(script).toContain("OpenCode");
+    expect(script).toContain("连通性自检");
     expect(script).toContain("查看实时终端 →");
     expect(script).toContain("立即确认 →");
     expect(script).not.toContain("innerHTML");

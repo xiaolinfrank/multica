@@ -379,4 +379,34 @@ describe("shouldShowActivityBar", () => {
       }),
     ).toBe(true);
   });
+
+  it("hides Electron activity bar on Star when Star native local-agents UI is active, while keeping it on Team Space", () => {
+    expect(
+      shouldShowActivityBar({
+        bayclawAuthUnlocked: true,
+        railVisible: true,
+        activeView: "star",
+        terminals: [activeTask],
+        recentCompletedAddresses: new Map(),
+        nowMs: now,
+        drawerOpen: true,
+        dismissedKey: null,
+        starNativeUiActive: true,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldShowActivityBar({
+        bayclawAuthUnlocked: true,
+        railVisible: true,
+        activeView: "bayclaw",
+        terminals: [activeTask],
+        recentCompletedAddresses: new Map(),
+        nowMs: now,
+        drawerOpen: false,
+        dismissedKey: null,
+        starNativeUiActive: true,
+      }),
+    ).toBe(true);
+  });
 });
