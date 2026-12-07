@@ -100,23 +100,26 @@ only `agent` and `squad` mentions enqueue work, and `file` enqueues nothing.
 
 ## Member mentions and team todos
 
-A `member` mention also creates a team todo for that person, so the request
-stays visible until they mark it done. The rule depends on who writes the
-comment:
+Mentioning one or more human `@member`s in a comment also creates a team todo
+assigned to them, so the request stays visible until every assigned person marks
+their part done. The rule depends on who writes the comment:
 
-- **A human author** creates one todo per non-self `@member` mention by
-  default. `@all` never creates todos, and the author never gets one for
-  mentioning themselves.
+- **A human author** creates **one** todo assigned to all non-self,
+  non-suppressed `@member` mentions in that comment by default. `@all` never
+  creates todos, and the author never gets assigned for mentioning themselves.
 - **An agent author** creates none by default — a status report that names the
-  requester must not become a chore. Pass `--create-todo` to create one for
-  every non-self `@member` mention, or name people explicitly where the client
-  supports it.
+  requester must not become a chore. Pass `--create-todo` to create one todo
+  assigned to every non-self `@member` mention, or name people explicitly with
+  `--create-todo-member` where only some mentioned members should be assigned.
 
-The todo records the issue, the source comment and the assignee, so the
+The todo records the issue, the source comment, and all assignees, so the
 comment thread shows it and the issue page can list it. It also inherits the
 issue's complete ownership: project, module, work item, and the matching
-cockpit node. Editing a comment adds todos only for newly mentioned people; it
-never duplicates or deletes an existing one.
+cockpit node. Editing a comment to add new `@member` mentions **appends** those
+newly mentioned people to the existing comment-mention todo (preserving existing
+assignees' completion state; if the todo was already `done`, adding an
+incomplete assignee reopens it to `open`). Already-assigned members are never
+duplicated, and existing assignees are not removed on edit.
 
 Skip or narrow creation from the CLI:
 
@@ -125,14 +128,16 @@ Skip or narrow creation from the CLI:
     multica issue comment add <issue-id> --content "..." --create-todo-member <user-id>
     multica issue comment add <issue-id> --content "..." --suppress-todo-member <user-id>
 
-`--no-todo` suppresses every todo for the comment. `--create-todo-member` is
-for an agent that mentions several people in one comment but only wants to
-assign a todo to specific ones; it takes the same member user id as the mention
-and may be repeated. `--suppress-todo-member` takes the same member user id and
-may be repeated. The same four todo flags (`--create-todo`,
-`--create-todo-member`, `--no-todo`, `--suppress-todo-member`) also work on
-`issue comment update` when the edit adds a new `@member` mention. See
-`references/todos.md` for the todo commands themselves.
+`--no-todo` suppresses todo creation (and edit-time assignee appending) for the
+comment. `--create-todo-member` is for an agent that mentions several people in
+one comment but only wants specific ones assigned to the resulting todo; it
+takes the same member user id as the mention and may be repeated.
+`--suppress-todo-member` excludes specific mentioned members from that todo; it
+takes the same member user id and may be repeated. The same four todo flags
+(`--create-todo`, `--create-todo-member`, `--no-todo`,
+`--suppress-todo-member`) also work on `issue comment update` when the edit adds
+new `@member` mentions. See `references/todos.md` for the todo commands and
+per-assignee completion semantics.
 
 ## Preview and per-comment suppression
 

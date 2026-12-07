@@ -1,17 +1,17 @@
 ---
 title: Team todos
-description: Lightweight hand-offs for people — assign a review, a decision, or a confirmation and track it until it is done.
+description: Lightweight hand-offs for people — assign a review, a decision, or a confirmation to one or more members and track it until everyone completes their part.
 ---
 
-A team todo is a small, workspace-shared hand-off: one named person has to do or decide something, and the item stays visible until they mark it done. Use one for a review request, a confirmation, a sign-off, or a reminder that would otherwise get lost in a chat thread.
+A team todo is a small, workspace-shared hand-off: one or more named people have to do or decide something, and the item stays open until every assignee marks their part done. Use one for a review request, a confirmation, a multi-person sign-off, or a reminder that would otherwise get lost in a chat thread.
 
-Every todo is assigned to a human member. Work an agent should execute belongs in an [issue](/issues); when a todo turns out to be real work, promote it to an issue from the todo itself.
+Every todo is assigned to one or more human members (up to 50). Work an agent should execute belongs in an [issue](/issues); when a todo turns out to be real work, promote it to an issue from the todo itself.
 
 ## What team todos are
 
 - They are shared with the workspace by default, so a hand-off doesn't live only in one person's inbox.
-- They are always assigned to a person. Agents, squads, and guests cannot be assignees.
-- They are light. There is no status workflow, no runs, and no description body to maintain — just a title, optional notes, a due date, and a priority.
+- They are always assigned to one or more people (up to 50 per todo). Agents, squads, and guests cannot be assignees.
+- They are light. There is no status workflow, no runs, and no description body to maintain — just a title, optional notes, a due date, a priority, and independent per-assignee completion when multiple people are assigned.
 - Guests cannot open the Todos page at all.
 
 ## Where to find them
@@ -20,9 +20,9 @@ On Web and Desktop, choose **Todos** in the workspace sidebar, or go to `/{works
 
 The page has four views:
 
-- **My todos** (`my`) — assigned to you.
-- **Assigned by me** (`assigned_by_me`) — you created it for someone else.
-- **From agents** (`from_agents`) — an agent asked a human for something.
+- **My todos** (`my`) — todos where you are an assignee. On multi-assignee todos, the **Open** / **Done** filter and badge counts reflect **your own** remaining part: once you tick off your part, the item leaves your open list even while co-assignees are still pending.
+- **Assigned by me** (`assigned_by_me`) — you created it with at least one other person assigned.
+- **From agents** (`from_agents`) — an agent asked you for something (open counts reflect your own pending parts).
 - **All workspace todos** (`all`) — everything you can see.
 
 Each view supports an **Open** / **Done** filter, search, and a project filter. Lists page in; a **Load more** row at the end brings the rest. In a large workspace, narrow the list with search and the filters instead of loading everything.
@@ -31,13 +31,23 @@ Each view supports an **Open** / **Done** filter, search, and a project filter. 
 
 The composer at the top of the list creates a todo without leaving the page. Type a title, then press Enter. While typing, `@` opens a picker where you can attach:
 
-- a **member**, or several; one todo is created for each mentioned member;
+- one or more **members** (or choose multiple members in the assignee picker); all selected members are assigned to **one** todo;
 - an **issue**;
 - a **project**, a **module**, or a **cockpit category**, to set the ownership scope inline.
 
-Click any row to expand it and edit in place: title, notes, assignee, priority, due date, ownership scope, and visibility. There is no separate edit dialog.
+Adding a todo from the **Todos** section on an issue page also lets you select multiple members for a single todo.
 
-Completing a todo shows an **Undo** toast. Open todos can be dragged to reorder them; the order is kept.
+Click any row to expand it and edit in place: title, notes, assignees (add or remove members), priority, due date, ownership scope, and visibility. There is no separate edit dialog.
+
+Completing a todo — or your own part on a multi-assignee todo — shows an **Undo** toast. Open todos can be dragged to reorder them; the order is kept.
+
+## Multi-assignee completion
+
+When a todo is assigned to multiple members, each assignee tracks their own completion independently (sign-off):
+
+- The row displays completion progress as `completed/total` (for example, `1/2`). Click the progress badge or expand the row to view the per-assignee checklist.
+- The todo remains **Open** until **every** assignee completes their part, and moves to **Done** once the last person finishes. Reopening any assignee's part, or adding a new assignee to a completed todo, returns it to **Open**.
+- Clicking the row's checkbox toggles **your own** part when you are an assignee. A co-assignee can only toggle their own part; the human creator and workspace `owner` / `admin` can toggle any individual assignee's part, or mark or reopen everyone at once.
 
 ## Linked ownership
 
@@ -50,7 +60,7 @@ A todo carries one ownership scope, and the ownership picker links all four leve
 
 The platform side and the cockpit side are synchronized in both directions: choosing any one fills its counterparts from the target's ancestry. Picking an L3 work item also fills the module and project; picking an L4+ cockpit category also fills its L3 ancestor; picking an L1 project clears a stale module or work item link.
 
-Linking an issue inherits that issue's ownership — work item first, then module, then project — unless you choose an explicit scope, which always wins. You can link an issue from the composer, from the **Todos** section on the issue page, or by mentioning a member in a comment.
+Linking an issue inherits that issue's ownership — work item first, then module, then project — unless you choose an explicit scope, which always wins. You can link an issue from the composer, from the **Todos** section on the issue page, or by mentioning members in a comment.
 
 Each row shows its single finest ownership badge. Clicking a Project or Module badge opens the project page; clicking a Work Item or Cockpit category badge opens that node in the project cockpit.
 
@@ -58,33 +68,34 @@ Each row shows its single finest ownership badge. Clicking a Project or Module b
 
 Todos are shared with the workspace by default. Todos linked to a private project — directly, or through its issue, module, work item, or cockpit node — are visible only to the members of that private project.
 
-**Private** (shown as **Only me**) todos are visible only to you. They must be assigned to yourself, and they never appear in the shared workspace event stream.
+**Private** (shown as **Only me**) todos are visible only to you. They require a single self-assignee (assigned solely to yourself — selecting another member or multiple assignees requires workspace visibility), and they never appear in the shared workspace event stream.
 
 ## From issue comments and promoting to an issue
 
-When a human member is @-mentioned in an issue comment, Multica creates a linked todo for them by default. Before sending, the comment box shows a chip per mentioned member; click a chip to skip the todo for that person. Agents create todos only when they opt in with the CLI flags.
+When one or more human members are @-mentioned in an issue comment, Multica creates **one** linked todo assigned to all non-suppressed mentioned members by default. Before sending, the comment box shows a chip per mentioned member; click a chip to exclude that person from the todo. Editing the comment later to mention another member appends them to that existing todo (preserving existing assignees' completion state, and reopening the todo if it was already done). Agents create todos only when they opt in with the CLI flags.
 
 **Turn into an issue** turns a todo into a full issue: the issue gets the todo's title, notes, and linked ownership, and the two records link to each other. Promoting is idempotent — running it again returns the issue already created. Only human members can promote.
 
 ## Notifications and agent boundaries
 
-Assigning a todo to someone else sends them a `todo_assigned` notification to their [inbox](/inbox). Completing a todo notifies the human creator once (`todo_completed`). Actions on your own todo don't notify you.
+Assigning a todo to someone else sends each new assignee a `todo_assigned` notification to their [inbox](/inbox) (including members added later via an update or comment edit). Completing a todo notifies the human creator once (`todo_completed`) when every assignee finishes and the todo turns done. Actions on your own todo don't notify you.
 
-An agent may list the todos it can see, create a todo for a human member (with an explicit assignee), and update an open todo it created. An agent cannot create a private todo, complete or reopen a human's todo, or promote a todo to an issue.
+An agent may list the todos it can see, create a todo for one or more human members (with explicit `--assignee`), and update an open todo it created. An agent cannot create a private todo, complete or reopen a human's todo (whether one assignee's part or all), or promote a todo to an issue.
 
 ## Manage from the CLI
 
 ```sh
 multica todo list --view my --status open
 multica todo summary
-multica todo create --title "Confirm the CRO quote ceiling" --assignee <user-id> --due 2026-12-01
-multica todo update <todo-id> --priority high
+multica todo create --title "Confirm the CRO quote ceiling" --assignee <user-1> --assignee <user-2> --due 2026-12-01
+multica todo update <todo-id> --assignee <user-1>,<user-2> --priority high
 multica todo complete <todo-id>
-multica todo reopen <todo-id>
+multica todo complete <todo-id> --assignee <user-id>
+multica todo reopen <todo-id> --all
 multica todo promote <todo-id> --mark-done
 ```
 
-`--view` takes `my`, `assigned_by_me`, `from_agents`, or `all`. Use `summary` for badge counts instead of listing every row, and `--output json` in scripts. `--project`, `--module`, `--work-item`, and `--cockpit-node` set linked ownership; `--private` creates an only-me todo. See [Using the CLI](/cli) for every subcommand and flag.
+`--view` takes `my`, `assigned_by_me`, `from_agents`, or `all`. Use `summary` for badge counts instead of listing every row, and `--output json` in scripts. `--assignee` on `create` and `update` may be repeated or comma-separated (up to 50 members). `complete` and `reopen` default to your own part if you are an assignee (or all assignees if you are the creator or admin and not assigned), and accept `--assignee <me|user-id>` or `--all`. `--project`, `--module`, `--work-item`, and `--cockpit-node` set linked ownership; `--private` creates an only-me todo (single self-assignee only). See [Using the CLI](/cli) for every subcommand and flag.
 
 ## Next steps
 

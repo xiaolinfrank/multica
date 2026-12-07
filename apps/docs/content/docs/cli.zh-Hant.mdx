@@ -404,7 +404,7 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 | `issue` | 建立、更新、分配和搜尋任務；管理評論、訂閱、標籤、屬性、喚醒、時間線與執行記錄 |
 | `project` | 管理專案、專案資源和專案使用的工作流 |
 | `inbox` | 讀取和管理自己的通知：列出、標為已讀、封存、稍後提醒 |
-| `todo` | 團隊待辦：把審查、決策或提醒交給人類成員，並追蹤到完成 |
+| `todo` | 團隊待辦：把審查、決策或提醒交給一位或多位人類成員，並按人會簽追蹤到完成 |
 | `workflow` | 管理工作流：狀態以及每個狀態交給誰處理 |
 | `issue-status` | 管理工作區狀態目錄：狀態及其顏色和圖示 |
 | `label`、`property` | 管理工作區標籤和自定義屬性 |
@@ -554,11 +554,11 @@ CLI 配置檔案包含可代表你訪問 Multica 的令牌。不要提交到倉�
 | | `unarchive <id>...` | 還原已封存的通知 | |
 | | `snooze <id>...` | 讓通知所在任務暫時離開收件箱，直到指定時間 | `--until`（RFC 3339、`30m`、`3h`、`1d`、`1w`、`tomorrow`） |
 | | `unsnooze <id>...` | 讓稍後提醒的任務立即回到收件箱 | |
-| `todo` | `list` | [列出團隊待辦](/todos)：指派給自己的、自己為別人建立的、來自 AI 代理的，以及全部可見的 | `--view`（`my`、`assigned_by_me`、`from_agents`、`all`）、`--status`（`open`、`done`、`cancelled`、`all`）、`--assignee`、`--creator`、`--creator-type`、`--issue`、`--project`、`--module`、`--work-item`、`--cockpit-node`、`--priority`、`--visibility`、`--source-type`、`--q`、`--limit`（1–200）、`--full-id`、`--output` |
-| | `get <todo-id>` / `summary` | 檢視單筆待辦，或用於徽章的未完成數量 | `--output` |
-| | `create` | 為某個人建立待辦 | `--title`（必填）、`--assignee`（AI 代理必填）、`--notes`、`--due`、`--priority`、`--issue`、`--comment`、`--project`、`--module`、`--work-item`、`--cockpit-node`、`--private`、`--source-type`、`--idempotency-key`、`--output` |
-| | `update <todo-id>` | 修改待辦；清除參數會依規則連帶處理關聯歸屬 | `--title`、`--notes`、`--assignee`、`--due` / `--clear-due`、`--priority`、`--visibility`、`--project` / `--clear-project`、`--module` / `--clear-module`、`--issue` / `--clear-issue`、`--work-item` / `--clear-work-item`、`--cockpit-node` / `--clear-cockpit-node`、`--expected-revision`、`--output` |
-| | `complete` / `reopen <todo-id>` | 標記完成或重新開啟；僅限人類成員 | `--output` |
+| `todo` | `list` | [列出團隊待辦](/todos)：指派給自己的（多人待辦依自己的完成狀態篩選）、自己為別人建立的、來自 AI 代理的，以及全部可見的；表格中顯示 `open (done/total)` 進度 | `--view`（`my`、`assigned_by_me`、`from_agents`、`all`）、`--status`（`open`、`done`、`cancelled`、`all`）、`--assignee`、`--creator`、`--creator-type`、`--issue`、`--project`、`--module`、`--work-item`、`--cockpit-node`、`--priority`、`--visibility`、`--source-type`、`--q`、`--limit`（1–200）、`--full-id`、`--output` |
+| | `get <todo-id>` / `summary` | 檢視單筆待辦（含各負責人會簽狀態），或用於徽章的未完成數量（`my_open` / `my_overdue` / `from_agents_open` 依你自己的待完成部分統計） | `--output` |
+| | `create` | 為一位或多位成員建立待辦 | `--title`（必填）、`--assignee`（可重複或逗號分隔，最多 50 人；AI 代理必填）、`--notes`、`--due`、`--priority`、`--issue`、`--comment`、`--project`、`--module`、`--work-item`、`--cockpit-node`、`--private`（僅限單人自派）、`--source-type`、`--idempotency-key`、`--output` |
+| | `update <todo-id>` | 修改待辦；清除參數會依規則連帶處理關聯歸屬 | `--title`、`--notes`、`--assignee`（可重複或逗號分隔；替換負責人清單）、`--due` / `--clear-due`、`--priority`、`--visibility`、`--project` / `--clear-project`、`--module` / `--clear-module`、`--issue` / `--clear-issue`、`--work-item` / `--clear-work-item`、`--cockpit-node` / `--clear-cockpit-node`、`--expected-revision`、`--output` |
+| | `complete` / `reopen <todo-id>` | 標記待辦（或單人部分）完成或重新開啟；僅限人類成員 | `--assignee`（`me` 或使用者 ID；預設若自己是負責人則僅操作自己，否則操作全部）、`--all`（全部負責人；僅限建立者/管理員，不可與 `--assignee` 併用）、`--output` |
 | | `promote <todo-id>` | 把待辦轉為任務；冪等，僅限人類成員 | `--project`、`--module`、`--work-item`、`--assignee`、`--assignee-agent`、`--status`、`--priority`、`--mark-done`、`--output` |
 | | `delete <todo-id>` | 刪除待辦 | |
 

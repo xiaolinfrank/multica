@@ -422,7 +422,7 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 | `issue` | Create, update, assign, and search issues; manage comments, subscribers, labels, properties, wakeups, the timeline, and runs |
 | `project` | Manage projects, their resources, and the workflow they use |
 | `inbox` | Read and manage your notifications: list, mark read, archive, snooze |
-| `todo` | Team todos: assign a human member a review, decision, or reminder and track it to done |
+| `todo` | Team todos: assign one or more human members a review, decision, or reminder and track per-assignee completion to done |
 | `workflow` | Manage issue workflows: statuses and who handles each one |
 | `issue-status` | Manage the workspace status catalog: statuses, their color, and their icon |
 | `label`, `property` | Manage workspace labels and custom properties |
@@ -580,11 +580,11 @@ Migration from CSV parsing: replace `--attachment a,b` with `--attachment a --at
 | | `unarchive <id>...` | Restore archived notifications | |
 | | `snooze <id>...` | Take each notification's issue out of the inbox until a time | `--until` (RFC 3339, `30m`, `3h`, `1d`, `1w`, `tomorrow`) |
 | | `unsnooze <id>...` | Bring snoozed issues back now | |
-| `todo` | `list` | [List team todos](/todos): assigned to you, created by you, from agents, or all you can see | `--view` (`my`, `assigned_by_me`, `from_agents`, `all`), `--status` (`open`, `done`, `cancelled`, `all`), `--assignee`, `--creator`, `--creator-type`, `--issue`, `--project`, `--module`, `--work-item`, `--cockpit-node`, `--priority`, `--visibility`, `--source-type`, `--q`, `--limit` (1–200), `--full-id`, `--output` |
-| | `get <todo-id>` / `summary` | Show one todo, or the open counts for badges | `--output` |
-| | `create` | Create a todo for a person | `--title` (required), `--assignee` (required for agents), `--notes`, `--due`, `--priority`, `--issue`, `--comment`, `--project`, `--module`, `--work-item`, `--cockpit-node`, `--private`, `--source-type`, `--idempotency-key`, `--output` |
-| | `update <todo-id>` | Change a todo; clear flags cascade the linked ownership | `--title`, `--notes`, `--assignee`, `--due` / `--clear-due`, `--priority`, `--visibility`, `--project` / `--clear-project`, `--module` / `--clear-module`, `--issue` / `--clear-issue`, `--work-item` / `--clear-work-item`, `--cockpit-node` / `--clear-cockpit-node`, `--expected-revision`, `--output` |
-| | `complete` / `reopen <todo-id>` | Mark a todo done, or open it again; humans only | `--output` |
+| `todo` | `list` | [List team todos](/todos): assigned to you (filtered by your own completion state on multi-assignee todos), created by you, from agents, or all you can see; table shows `open (done/total)` progress | `--view` (`my`, `assigned_by_me`, `from_agents`, `all`), `--status` (`open`, `done`, `cancelled`, `all`), `--assignee`, `--creator`, `--creator-type`, `--issue`, `--project`, `--module`, `--work-item`, `--cockpit-node`, `--priority`, `--visibility`, `--source-type`, `--q`, `--limit` (1–200), `--full-id`, `--output` |
+| | `get <todo-id>` / `summary` | Show one todo (with per-assignee completion), or the open counts for badges (`my_open` / `my_overdue` / `from_agents_open` reflect your own pending parts) | `--output` |
+| | `create` | Create a todo for one or more people | `--title` (required), `--assignee` (repeatable or comma-separated, up to 50; required for agents), `--notes`, `--due`, `--priority`, `--issue`, `--comment`, `--project`, `--module`, `--work-item`, `--cockpit-node`, `--private` (single self-assignee only), `--source-type`, `--idempotency-key`, `--output` |
+| | `update <todo-id>` | Change a todo; clear flags cascade the linked ownership | `--title`, `--notes`, `--assignee` (repeatable or comma-separated; replaces the assignee list), `--due` / `--clear-due`, `--priority`, `--visibility`, `--project` / `--clear-project`, `--module` / `--clear-module`, `--issue` / `--clear-issue`, `--work-item` / `--clear-work-item`, `--cockpit-node` / `--clear-cockpit-node`, `--expected-revision`, `--output` |
+| | `complete` / `reopen <todo-id>` | Mark a todo (or one assignee's part) done, or open it again; humans only | `--assignee` (`me` or user ID; default targets your own part if assigned, else all), `--all` (all assignees; creator/admin only, cannot combine with `--assignee`), `--output` |
 | | `promote <todo-id>` | Turn a todo into an issue; idempotent, humans only | `--project`, `--module`, `--work-item`, `--assignee`, `--assignee-agent`, `--status`, `--priority`, `--mark-done`, `--output` |
 | | `delete <todo-id>` | Delete a todo | |
 

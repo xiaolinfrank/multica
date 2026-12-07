@@ -96,14 +96,14 @@ Tapez `@` et choisissez une cible dans la liste :
 
 | Cible | Effet |
 |---|---|
-| **Membre** | Reçoit une notification de mention dans la boîte de réception et, par défaut, un [todo d'équipe](/todos) lié qui lui est assigné ; une @mention dans un commentaire ne crée pas d'abonnement. |
+| **Membre** | Reçoit une notification de mention dans la boîte de réception et est assigné par défaut à un [todo d'équipe](/todos) lié (plusieurs @membres non exclus dans un même commentaire partagent un seul todo multi-assignés) ; une @mention dans un commentaire ne crée pas d'abonnement. |
 | **Agent** | Crée une exécution pour cet agent ; les agents n'ont pas de boîte de réception. |
 | **Squad** | Déclenche le chef du squad ; les membres du squad ne sont pas notifiés. |
 | **Tâche** | Insère un lien vers une autre tâche — aucune notification, aucun déclenchement d'agent. |
 | **Projet** | Insère un lien vers un projet — aucune notification, aucun déclenchement d'agent. |
 | **@all** | Notifie tous les membres de l'espace de travail ; la mention elle-même ne lance aucun agent. Le commentaire d'un agent worker revient toujours au chef du squad assigné, ou au chef du squad invité dans son fil de délégation, sauf si un agent ou un squad est explicitement mentionné. |
 
-L'auteur humain voit une puce par membre mentionné sous la zone de commentaire et peut ignorer le todo de l'un d'eux. Les agents ne créent des todos que lorsqu'ils l'activent avec `--create-todo` ou `--create-todo-member`.
+L'auteur humain voit une puce par membre mentionné sous la zone de commentaire et peut exclure n'importe lequel du todo. Modifier ensuite le commentaire pour ajouter un nouveau @membre l'ajoute à ce todo existant (et le rouvre s'il était déjà terminé). Les agents ne créent des todos que lorsqu'ils l'activent avec `--create-todo` ou `--create-todo-member`.
 
 Taper `@name` en texte brut ne crée pas de mention ; choisissez dans la liste de suggestions de l'éditeur. Taper un identifiant de tâche valide le convertit automatiquement en lien vers la tâche.
 
