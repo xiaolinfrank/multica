@@ -40,17 +40,17 @@ export function IssueTodosSection({
   const p = useWorkspacePaths();
   const { data: todos = EMPTY_TODOS } = useQuery(issueTodosOptions(wsId, issueId));
   const { projects, modules, cockpitNodes } = useTodoReferenceData(wsId);
-  const { assignableMembers, agents, userId, memberName, agentName, canComplete } = useTodoContext(wsId);
+  const { assignableMembers, agents, isAdmin, userId, memberName, agentName, canComplete } = useTodoContext(wsId);
   const create = useCreateTodo();
   const [title, setTitle] = useState("");
-  const [assignee, setAssignee] = useState<string | null>(null);
+  const [assignees, setAssignees] = useState<string[]>([]);
   const [dueDate, setDueDate] = useState<string | null>(null);
   const [expandedTodoId, setExpandedTodoId] = useState<string | null>(null);
   const [promoteTodo, setPromoteTodo] = useState<TodoItem | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
 
   const openCount = todos.filter((todo) => todo.status === "open").length;
-  const effectiveAssigneeId = assignee ?? userId;
+  const resolvedAssignees = assignees.length > 0 ? assignees : userId ? [userId] : [];
 
   const submit = () => {
     const trimmed = title.trim();
@@ -61,7 +61,7 @@ export function IssueTodosSection({
     create.mutate(
       {
         title: trimmed,
-        assignee_user_id: effectiveAssigneeId ?? undefined,
+        ...(resolvedAssignees.length > 0 ? { assignee_user_ids: resolvedAssignees } : {}),
         linked_issue_id: issueId,
         source_type: "issue_action",
         ...(dueDate ? { due_date: dueDate } : {}),
@@ -69,6 +69,7 @@ export function IssueTodosSection({
       {
         onSuccess: () => {
           setTitle("");
+          setAssignees([]);
           setDueDate(null);
           titleRef.current?.focus();
         },
@@ -113,6 +114,7 @@ export function IssueTodosSection({
               modules={modules}
               cockpitNodes={cockpitNodes}
               currentUserId={userId}
+              isAdmin={isAdmin}
               memberName={memberName}
               agentName={agentName}
               canComplete={canComplete(todo)}
@@ -143,10 +145,22 @@ export function IssueTodosSection({
         />
         <TodoAssigneePicker
           members={assignableMembers}
-          selectedIds={effectiveAssigneeId ? [effectiveAssigneeId] : []}
+          selectedIds={resolvedAssignees}
           currentUserId={userId}
+          multiple
           ariaLabel={t(($) => $.quick.assignee)}
-          onSelectSingle={(next) => setAssignee(next)}
+          onToggleId={(memberId) =>
+            setAssignees((current) => {
+              const base = current.length > 0 ? current : userId ? [userId] : [];
+              if (base.includes(memberId)) {
+                const next = base.filter((id) => id !== memberId);
+                if (next.length === 0) {
+                  return memberId === userId ? base : [];
+                }
+                return next;
+              }
+              return [...base, memberId];
+            })}
         />
         <TodoDatePicker
           value={dueDate}

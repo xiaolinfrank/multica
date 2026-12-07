@@ -582,6 +582,8 @@ export * from "./cockpit-meeting-preparation";
 export * from "./cockpit-meeting-directory";
 
 export type {
+  TodoAssignee,
+  TodoCompletionOptions,
   TodoItem,
   TodoSummary,
   TodoStatus,

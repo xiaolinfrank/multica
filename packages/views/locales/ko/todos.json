@@ -36,7 +36,10 @@
     "remove_module": "모듈 연결 해제",
     "remove_work_item": "작업 항목 연결 해제",
     "remove_cockpit_node": "콕핏 분류 해제",
-    "mention_scope": "프로젝트 모듈 / 콕핏 분류"
+    "mention_scope": "프로젝트 모듈 / 콕핏 분류",
+    "assignees_count": "담당자 {{count}}명",
+    "picker_selected": "{{count}}명 선택됨",
+    "picker_done": "완료"
   },
   "filters": {
     "search": "할 일 검색",
@@ -92,7 +95,19 @@
     "open_module": "모듈 {{name}} 열기",
     "open_work_item": "작업 항목 {{name}} 열기",
     "open_cockpit_node": "콕핏 분류 {{name}} 열기",
-    "open_project": "프로젝트 {{name}} 열기"
+    "open_project": "프로젝트 {{name}} 열기",
+    "complete_mine": "내 부분 완료로 표시",
+    "reopen_mine": "내 부분 다시 열기",
+    "complete_all": "모두 완료로 표시",
+    "reopen_all": "모두 다시 열기",
+    "part_done_toast": "내 부분 완료됨 ({{completed}}/{{total}}): {{title}}",
+    "progress_updated_toast": "진행률 업데이트됨 ({{completed}}/{{total}}): {{title}}",
+    "signoff_progress": "진행률 {{completed}}/{{total}}",
+    "assignee_done": "완료",
+    "assignee_open": "대기 중",
+    "toggle_assignee_done": "{{name}} 완료로 표시",
+    "toggle_assignee_reopen": "{{name}} 다시 열기",
+    "cannot_toggle_member": "{{name}} 본인, 만든 사람, 워크스페이스 관리자만 변경할 수 있습니다"
   },
   "delete": {
     "title": "이 할 일을 삭제할까요?",

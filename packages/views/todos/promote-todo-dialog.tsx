@@ -23,6 +23,7 @@ import { PickerItem, PropertyPicker } from "../issues/components/pickers/propert
 import { useNavigation } from "../navigation";
 import { useT } from "../i18n";
 import { TODO_PILL_CLASS, TodoPriorityPicker, TodoProjectPicker } from "./todo-pickers";
+import { getTodoAssigneeIds } from "./todo-shared";
 
 interface PromoteTodoDialogProps {
   todo: TodoItem | null;
@@ -64,12 +65,11 @@ export function PromoteTodoDialog({
   useEffect(() => {
     if (!todo) return;
     setProjectId(todo.project_id ?? null);
-    if (
-      todo.assignee_user_id &&
-      todo.assignee_user_id !== currentUserId &&
-      members.some((m) => m.user_id === todo.assignee_user_id && m.role !== "guest")
-    ) {
-      setAssignee(`member:${todo.assignee_user_id}`);
+    const firstValidAssignee = getTodoAssigneeIds(todo).find((id) =>
+      members.some((m) => m.user_id === id && m.role !== "guest"),
+    );
+    if (firstValidAssignee && firstValidAssignee !== currentUserId) {
+      setAssignee(`member:${firstValidAssignee}`);
     } else {
       setAssignee(SELF);
     }

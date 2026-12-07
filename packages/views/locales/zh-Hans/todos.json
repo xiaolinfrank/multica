@@ -36,7 +36,10 @@
     "remove_module": "移除关联模块",
     "remove_work_item": "移除关联工作项",
     "remove_cockpit_node": "移除驾驶舱分类",
-    "mention_scope": "项目模块 / 驾驶舱分类"
+    "mention_scope": "项目模块 / 驾驶舱分类",
+    "assignees_count": "{{count}} 位负责人",
+    "picker_selected": "已选 {{count}} 人",
+    "picker_done": "确定"
   },
   "filters": {
     "search": "搜索待办",
@@ -92,7 +95,19 @@
     "open_module": "打开模块 {{name}}",
     "open_work_item": "打开工作项 {{name}}",
     "open_cockpit_node": "打开驾驶舱分类 {{name}}",
-    "open_project": "打开项目 {{name}}"
+    "open_project": "打开项目 {{name}}",
+    "complete_mine": "标记我的部分完成",
+    "reopen_mine": "重新打开我的部分",
+    "complete_all": "全部标记完成",
+    "reopen_all": "重新打开全部",
+    "part_done_toast": "已完成你的部分（{{completed}}/{{total}}）：{{title}}",
+    "progress_updated_toast": "已更新会签进度（{{completed}}/{{total}}）：{{title}}",
+    "signoff_progress": "会签进度 {{completed}}/{{total}}",
+    "assignee_done": "已完成",
+    "assignee_open": "待完成",
+    "toggle_assignee_done": "标记 {{name}} 已完成",
+    "toggle_assignee_reopen": "重新打开 {{name}} 的部分",
+    "cannot_toggle_member": "只有 {{name}} 本人、创建者或工作区管理员可以修改"
   },
   "delete": {
     "title": "删除这条待办？",

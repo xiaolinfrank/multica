@@ -36,7 +36,10 @@
     "remove_module": "モジュール連携を解除",
     "remove_work_item": "作業項目連携を解除",
     "remove_cockpit_node": "コックピット分類を解除",
-    "mention_scope": "プロジェクト・モジュール・コックピット分類"
+    "mention_scope": "プロジェクト・モジュール・コックピット分類",
+    "assignees_count": "担当者 {{count}} 名",
+    "picker_selected": "{{count}} 名を選択中",
+    "picker_done": "完了"
   },
   "filters": {
     "search": "ToDo を検索",
@@ -92,7 +95,19 @@
     "open_module": "モジュール {{name}} を開く",
     "open_work_item": "作業項目 {{name}} を開く",
     "open_cockpit_node": "コックピット分類 {{name}} を開く",
-    "open_project": "プロジェクト {{name}} を開く"
+    "open_project": "プロジェクト {{name}} を開く",
+    "complete_mine": "自分の分を完了にする",
+    "reopen_mine": "自分の分を再開",
+    "complete_all": "全員分を完了にする",
+    "reopen_all": "全員分を再開",
+    "part_done_toast": "自分の分を完了 ({{completed}}/{{total}}): {{title}}",
+    "progress_updated_toast": "進捗を更新しました ({{completed}}/{{total}}): {{title}}",
+    "signoff_progress": "進捗 {{completed}}/{{total}}",
+    "assignee_done": "完了",
+    "assignee_open": "未完了",
+    "toggle_assignee_done": "{{name}} を完了にする",
+    "toggle_assignee_reopen": "{{name}} の分を再開",
+    "cannot_toggle_member": "{{name}} 本人、作成者、またはワークスペース管理者だけが変更できます"
   },
   "delete": {
     "title": "この ToDo を削除しますか？",

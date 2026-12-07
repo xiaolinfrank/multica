@@ -7,6 +7,7 @@ export {
   useReorderTodos,
   usePromoteTodo,
   useDeleteTodo,
+  type TodoStatusMutationInput,
 } from "./mutations";
 export {
   useTodoViewStore,

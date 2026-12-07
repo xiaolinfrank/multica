@@ -36,7 +36,10 @@
     "remove_module": "Remove linked module",
     "remove_work_item": "Remove linked work item",
     "remove_cockpit_node": "Remove cockpit category",
-    "mention_scope": "Projects, modules & cockpit"
+    "mention_scope": "Projects, modules & cockpit",
+    "assignees_count": "{{count}} assignees",
+    "picker_selected": "{{count}} selected",
+    "picker_done": "Done"
   },
   "filters": {
     "search": "Search todos",
@@ -92,7 +95,19 @@
     "open_module": "Open module {{name}}",
     "open_work_item": "Open work item {{name}}",
     "open_cockpit_node": "Open cockpit category {{name}}",
-    "open_project": "Open project {{name}}"
+    "open_project": "Open project {{name}}",
+    "complete_mine": "Mark my part done",
+    "reopen_mine": "Reopen my part",
+    "complete_all": "Mark all done",
+    "reopen_all": "Reopen all",
+    "part_done_toast": "Completed your part ({{completed}}/{{total}}): {{title}}",
+    "progress_updated_toast": "Updated sign-off ({{completed}}/{{total}}): {{title}}",
+    "signoff_progress": "Progress {{completed}}/{{total}}",
+    "assignee_done": "Done",
+    "assignee_open": "Pending",
+    "toggle_assignee_done": "Mark {{name}} done",
+    "toggle_assignee_reopen": "Reopen {{name}}",
+    "cannot_toggle_member": "Only {{name}}, the creator, or a workspace admin can change this"
   },
   "delete": {
     "title": "Delete this todo?",

@@ -36,7 +36,10 @@
     "remove_module": "移除關聯模組",
     "remove_work_item": "移除關聯工作項",
     "remove_cockpit_node": "移除駕駛艙分類",
-    "mention_scope": "專案模組 / 駕駛艙分類"
+    "mention_scope": "專案模組 / 駕駛艙分類",
+    "assignees_count": "{{count}} 位負責人",
+    "picker_selected": "已選 {{count}} 人",
+    "picker_done": "確定"
   },
   "filters": {
     "search": "搜尋待辦",
@@ -92,7 +95,19 @@
     "open_module": "開啟模組 {{name}}",
     "open_work_item": "開啟工作項 {{name}}",
     "open_cockpit_node": "開啟駕駛艙分類 {{name}}",
-    "open_project": "開啟專案 {{name}}"
+    "open_project": "開啟專案 {{name}}",
+    "complete_mine": "標記我的部分完成",
+    "reopen_mine": "重新開啟我的部分",
+    "complete_all": "全部標記完成",
+    "reopen_all": "重新開啟全部",
+    "part_done_toast": "已完成你的部分（{{completed}}/{{total}}）：{{title}}",
+    "progress_updated_toast": "已更新會簽進度（{{completed}}/{{total}}）：{{title}}",
+    "signoff_progress": "會簽進度 {{completed}}/{{total}}",
+    "assignee_done": "已完成",
+    "assignee_open": "待完成",
+    "toggle_assignee_done": "標記 {{name}} 已完成",
+    "toggle_assignee_reopen": "重新開啟 {{name}} 的部分",
+    "cannot_toggle_member": "只有 {{name}} 本人、建立者或工作區管理員可以修改"
   },
   "delete": {
     "title": "刪除這筆待辦？",

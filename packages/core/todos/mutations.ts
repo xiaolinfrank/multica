@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient, type InfiniteData, type QueryKey } from "@tanstack/react-query";
 import { api } from "../api";
+import { useAuthStore } from "../auth";
 import { issueKeys } from "../issues/queries";
 import { useCurrentWorkspace } from "../paths/hooks";
 import type {
@@ -7,10 +8,56 @@ import type {
   ListTodosResponse,
   PromoteTodoRequest,
   ReorderTodosRequest,
+  TodoAssignee,
+  TodoCompletionOptions,
   TodoItem,
   UpdateTodoRequest,
 } from "../types";
 import { todoIssuePrefix, todoKeys } from "./queries";
+
+export type TodoStatusMutationInput =
+  | TodoItem
+  | {
+      todo: TodoItem;
+      assigneeUserId?: string;
+      all?: boolean;
+    };
+
+function normalizeStatusInput(input: TodoStatusMutationInput): {
+  todo: TodoItem;
+  assigneeUserId?: string;
+  all?: boolean;
+} {
+  if ("todo" in input) return input;
+  return { todo: input };
+}
+
+function buildCompletionOptions(input: {
+  assigneeUserId?: string;
+  all?: boolean;
+}): TodoCompletionOptions | undefined {
+  if (input.all) return { all: true };
+  if (input.assigneeUserId) return { assignee_user_id: input.assigneeUserId };
+  return undefined;
+}
+
+function resolveAssigneesForOptimisticPatch(todo: TodoItem): TodoAssignee[] {
+  if (todo.assignees && todo.assignees.length > 0) {
+    return todo.assignees;
+  }
+  if (todo.assignee_user_id) {
+    const isDone = todo.status === "done";
+    return [
+      {
+        user_id: todo.assignee_user_id,
+        completed_at: isDone ? (todo.completed_at ?? todo.updated_at ?? "") : null,
+        completed_by_type: isDone ? todo.completed_by_type : null,
+        completed_by_id: isDone ? todo.completed_by_id : null,
+      },
+    ];
+  }
+  return [];
+}
 
 interface CacheSnapshot {
   key: QueryKey;
@@ -101,31 +148,77 @@ export function useUpdateTodo() {
 
 /**
  * Complete/reopen. The checkbox is the one interaction that must feel instant,
- * so the new status lands in every cached list and rolls back as one snapshot
- * if the server refuses (for example an agent token, which the backend answers
- * with 403).
+ * so the new per-assignee completion and derived status land in every cached
+ * list and roll back as one snapshot if the server refuses (for example an
+ * agent token, which the backend answers with 403).
  */
 function useTodoStatusMutation(options: {
-  mutationFn: (id: string) => Promise<TodoItem>;
+  mutationFn: (id: string, completionOptions?: TodoCompletionOptions) => Promise<TodoItem>;
   optimisticStatus: TodoItem["status"];
 }) {
   const qc = useQueryClient();
   const wsId = useCurrentWorkspace()?.id ?? "";
   return useMutation({
-    mutationFn: (todo: TodoItem) => options.mutationFn(todo.id),
-    onMutate: async (todo) => {
+    mutationFn: (input: TodoStatusMutationInput) => {
+      const { todo, assigneeUserId, all } = normalizeStatusInput(input);
+      const completionOptions = buildCompletionOptions({ assigneeUserId, all });
+      return completionOptions
+        ? options.mutationFn(todo.id, completionOptions)
+        : options.mutationFn(todo.id);
+    },
+    onMutate: async (input) => {
+      const { todo, assigneeUserId, all } = normalizeStatusInput(input);
       await Promise.all([
         qc.cancelQueries({ queryKey: todoKeys.lists(wsId) }),
         qc.cancelQueries({ queryKey: todoIssuePrefix(wsId) }),
       ]);
       const snapshots = collectTodoCaches(qc, wsId);
       const now = new Date().toISOString();
-      applyTodoPatch(qc, wsId, options.optimisticStatus === "open"
-        ? { ...todo, status: "open", completed_at: null, completed_by_type: null, completed_by_id: null }
-        : { ...todo, status: options.optimisticStatus, completed_at: now, completed_by_type: "member", completed_by_id: "" });
+      const currentUserId = useAuthStore.getState().user?.id ?? null;
+      const baseAssignees = resolveAssigneesForOptimisticPatch(todo);
+      const viewerIsAssignee =
+        !!currentUserId && baseAssignees.some((assignee) => assignee.user_id === currentUserId);
+      const targetAll = Boolean(all) || (!assigneeUserId && !viewerIsAssignee);
+      const targetUserId = targetAll ? null : (assigneeUserId ?? currentUserId);
+      const completing = options.optimisticStatus !== "open";
+
+      const nextAssignees = baseAssignees.map((assignee) => {
+        const matches = targetAll || assignee.user_id === targetUserId;
+        if (!matches) return assignee;
+        if (completing) {
+          return {
+            ...assignee,
+            completed_at: assignee.completed_at ?? now,
+            completed_by_type: "member" as const,
+            completed_by_id: currentUserId ?? "",
+          };
+        }
+        return {
+          ...assignee,
+          completed_at: null,
+          completed_by_type: null,
+          completed_by_id: null,
+        };
+      });
+
+      const allDone =
+        nextAssignees.length > 0
+          ? nextAssignees.every((assignee) => assignee.completed_at !== null)
+          : completing;
+      const nextStatus: TodoItem["status"] = allDone ? "done" : "open";
+
+      applyTodoPatch(qc, wsId, {
+        ...todo,
+        assignee_user_ids: nextAssignees.map((assignee) => assignee.user_id),
+        assignees: nextAssignees,
+        status: nextStatus,
+        completed_at: nextStatus === "done" ? (todo.completed_at ?? now) : null,
+        completed_by_type: nextStatus === "done" ? (todo.completed_by_type ?? "member") : null,
+        completed_by_id: nextStatus === "done" ? (todo.completed_by_id ?? currentUserId ?? "") : null,
+      });
       return { snapshots };
     },
-    onError: (_error, _todo, context) => {
+    onError: (_error, _input, context) => {
       context?.snapshots.forEach(({ key, data }) => qc.setQueryData(key, data));
     },
     onSuccess: (todo) => {
@@ -138,11 +231,19 @@ function useTodoStatusMutation(options: {
 }
 
 export function useCompleteTodo() {
-  return useTodoStatusMutation({ mutationFn: (id) => api.completeTodo(id), optimisticStatus: "done" });
+  return useTodoStatusMutation({
+    mutationFn: (id, completionOptions) =>
+      completionOptions ? api.completeTodo(id, completionOptions) : api.completeTodo(id),
+    optimisticStatus: "done",
+  });
 }
 
 export function useReopenTodo() {
-  return useTodoStatusMutation({ mutationFn: (id) => api.reopenTodo(id), optimisticStatus: "open" });
+  return useTodoStatusMutation({
+    mutationFn: (id, completionOptions) =>
+      completionOptions ? api.reopenTodo(id, completionOptions) : api.reopenTodo(id),
+    optimisticStatus: "open",
+  });
 }
 
 export function useReorderTodos() {

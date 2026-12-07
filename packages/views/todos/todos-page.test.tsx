@@ -6,53 +6,82 @@ import { useTodoViewStore } from "@multica/core/todos";
 import type { TodoItem } from "@multica/core/types";
 import { renderWithI18n } from "../test/i18n";
 import { NavigationProvider, type NavigationAdapter } from "../navigation";
+import {
+  canCompleteTodo,
+  canToggleAssignee,
+  getTodoAssigneeIds,
+  getTodoProgress,
+  isTodoCheckedForViewer,
+  isTodoIndeterminateForViewer,
+} from "./todo-shared";
 import { TodosPage } from "./todos-page";
 
 const ME = "user-1";
 const COLLEAGUE = "user-2";
+const THIRD = "user-3";
 
-const todo = (overrides: Partial<TodoItem> = {}): TodoItem => ({
-  id: "todo-1",
-  workspace_id: "ws-1",
-  title: "Confirm CRO quote ceiling",
-  notes: "",
-  status: "open",
-  priority: "high",
-  due_date: null,
-  position: 1000,
-  visibility: "workspace",
-  assignee_user_id: ME,
-  creator_type: "member",
-  creator_id: ME,
-  source_task_id: null,
-  completed_by_type: null,
-  completed_by_id: null,
-  completed_at: null,
-  source_type: "manual",
-  project_id: null,
-  module_id: null,
-  module_title: null,
-  effective_project_id: null,
-  linked_issue_id: null,
-  linked_issue_identifier: null,
-  linked_issue_title: null,
-  source_comment_id: null,
-  linked_meeting_id: null,
-  linked_work_item_id: null,
-  linked_work_item_code: null,
-  linked_work_item_name: null,
-  linked_cockpit_node_id: null,
-  linked_cockpit_node_code: null,
-  linked_cockpit_node_name: null,
-  linked_cockpit_node_level: null,
-  promoted_issue_id: null,
-  promoted_issue_identifier: null,
-  promoted_issue_title: null,
-  revision: 1,
-  created_at: "2026-11-29T09:00:00Z",
-  updated_at: "2026-11-29T09:00:00Z",
-  ...overrides,
-});
+const todo = (overrides: Partial<TodoItem> = {}): TodoItem => {
+  const status = overrides.status ?? "open";
+  const primaryAssigneeId =
+    overrides.assignee_user_id ??
+    overrides.assignee_user_ids?.[0] ??
+    overrides.assignees?.[0]?.user_id ??
+    ME;
+  const assignees =
+    overrides.assignees ??
+    (overrides.assignee_user_ids ?? [primaryAssigneeId]).map((userId) => ({
+      user_id: userId,
+      completed_at: status === "done" ? (overrides.completed_at ?? "2026-11-30T00:00:00Z") : null,
+      completed_by_type: status === "done" ? (overrides.completed_by_type ?? "member") : null,
+      completed_by_id: status === "done" ? (overrides.completed_by_id ?? userId) : null,
+    }));
+  const assigneeUserIds =
+    overrides.assignee_user_ids ?? assignees.map((assignee) => assignee.user_id);
+  return {
+    id: "todo-1",
+    workspace_id: "ws-1",
+    title: "Confirm CRO quote ceiling",
+    notes: "",
+    status,
+    priority: "high",
+    due_date: null,
+    position: 1000,
+    visibility: "workspace",
+    creator_type: "member",
+    creator_id: ME,
+    source_task_id: null,
+    completed_by_type: null,
+    completed_by_id: null,
+    completed_at: null,
+    source_type: "manual",
+    project_id: null,
+    module_id: null,
+    module_title: null,
+    effective_project_id: null,
+    linked_issue_id: null,
+    linked_issue_identifier: null,
+    linked_issue_title: null,
+    source_comment_id: null,
+    linked_meeting_id: null,
+    linked_work_item_id: null,
+    linked_work_item_code: null,
+    linked_work_item_name: null,
+    linked_cockpit_node_id: null,
+    linked_cockpit_node_code: null,
+    linked_cockpit_node_name: null,
+    linked_cockpit_node_level: null,
+    promoted_issue_id: null,
+    promoted_issue_identifier: null,
+    promoted_issue_title: null,
+    revision: 1,
+    created_at: "2026-11-29T09:00:00Z",
+    updated_at: "2026-11-29T09:00:00Z",
+    ...overrides,
+    assignee_user_id: primaryAssigneeId,
+    assignee_user_ids: assigneeUserIds,
+    assignees,
+  };
+};
 
 const SUMMARY = {
   my_open: 3,
@@ -340,7 +369,7 @@ describe("TodosPage", () => {
 
     await waitFor(() =>
       expect(apiMock.createTodo).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Follow up with CRO", assignee_user_id: ME }),
+        expect.objectContaining({ title: "Follow up with CRO", assignee_user_ids: [ME] }),
       ),
     );
   });
@@ -376,23 +405,15 @@ describe("TodosPage", () => {
 
     expect(bar.querySelector('[data-linked-issue-chip="issue-1"]')).not.toBeNull();
 
-    // 4. Enter title and submit -> creates 2 todos (Me and Colleague) both linked to issue-1
+    // 4. Enter title and submit -> creates ONE multi-assignee todo (Me and Colleague) linked to issue-1
     fireEvent.change(title, { target: { value: "Review protocol numbers", selectionStart: 23 } });
     fireEvent.click(within(bar).getByRole("button", { name: "Add todo" }));
 
-    await waitFor(() => expect(apiMock.createTodo).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(apiMock.createTodo).toHaveBeenCalledTimes(1));
     expect(apiMock.createTodo).toHaveBeenCalledWith(
       expect.objectContaining({
         title: "Review protocol numbers",
-        assignee_user_id: ME,
-        linked_issue_id: "issue-1",
-        visibility: "workspace",
-      }),
-    );
-    expect(apiMock.createTodo).toHaveBeenCalledWith(
-      expect.objectContaining({
-        title: "Review protocol numbers",
-        assignee_user_id: COLLEAGUE,
+        assignee_user_ids: [ME, COLLEAGUE],
         linked_issue_id: "issue-1",
         visibility: "workspace",
       }),
@@ -675,5 +696,206 @@ describe("TodosPage", () => {
     const modLink = within(moduleRow).getByRole("link", { name: "Open module Phase 1 Protocol" });
     expect(modLink.getAttribute("href")).toBe("/acme/projects/project-1?module=module-1");
     expect(modLink.textContent).toContain("01.02 Phase 1 Protocol");
+  });
+
+  it("shows multi-assignee sign-off progress, supports partial completion with Undo, and toggles individual assignees", async () => {
+    const multiTodo = todo({
+      id: "todo-multi",
+      title: "Sign off phase 2 budget",
+      creator_id: ME,
+      assignees: [
+        { user_id: ME, completed_at: null, completed_by_type: null, completed_by_id: null },
+        { user_id: COLLEAGUE, completed_at: null, completed_by_type: null, completed_by_id: null },
+        { user_id: THIRD, completed_at: null, completed_by_type: null, completed_by_id: null },
+      ],
+    });
+    const afterMyPart = todo({
+      ...multiTodo,
+      assignees: [
+        {
+          user_id: ME,
+          completed_at: "2026-12-01T09:00:00Z",
+          completed_by_type: "member",
+          completed_by_id: ME,
+        },
+        { user_id: COLLEAGUE, completed_at: null, completed_by_type: null, completed_by_id: null },
+        { user_id: THIRD, completed_at: null, completed_by_type: null, completed_by_id: null },
+      ],
+    });
+    const afterColleaguePart = todo({
+      ...multiTodo,
+      assignees: [
+        {
+          user_id: ME,
+          completed_at: "2026-12-01T09:00:00Z",
+          completed_by_type: "member",
+          completed_by_id: ME,
+        },
+        {
+          user_id: COLLEAGUE,
+          completed_at: "2026-12-01T09:05:00Z",
+          completed_by_type: "member",
+          completed_by_id: ME,
+        },
+        { user_id: THIRD, completed_at: null, completed_by_type: null, completed_by_id: null },
+      ],
+    });
+    apiMock.listTodos.mockResolvedValue({
+      todos: [multiTodo],
+      total: 1,
+      has_more: false,
+      counts: SUMMARY,
+    });
+    apiMock.completeTodo
+      .mockResolvedValueOnce(afterMyPart)
+      .mockResolvedValueOnce(afterColleaguePart);
+    apiMock.reopenTodo.mockResolvedValue(multiTodo);
+
+    const toastSpy = vi.spyOn(toast, "success");
+    renderPage();
+    await screen.findByText("Sign off phase 2 budget");
+
+    const row = document.querySelector('[data-todo-row="todo-multi"]') as HTMLElement;
+    // Even on "My todos", multi-assignee chip is always visible with 0/3 progress.
+    const chip = within(row).getByTestId("todo-assignees-chip");
+    expect(chip.textContent).toContain("0/3");
+
+    // Clicking main checkbox marks caller's own part and shows partial-completion Undo toast.
+    fireEvent.click(within(row).getByRole("checkbox", { name: "Mark my part done" }));
+    await waitFor(() => expect(apiMock.completeTodo).toHaveBeenCalledWith("todo-multi"));
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        "Completed your part (1/3): Sign off phase 2 budget",
+        expect.anything(),
+      ),
+    );
+
+    // Open assignees popover and toggle Colleague's part (allowed because viewer is creator).
+    fireEvent.click(chip);
+    const colleagueToggle = await screen.findByRole("checkbox", { name: "Mark Colleague done" });
+    fireEvent.click(colleagueToggle);
+    await waitFor(() =>
+      expect(apiMock.completeTodo).toHaveBeenCalledWith("todo-multi", {
+        assignee_user_id: COLLEAGUE,
+      }),
+    );
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        "Updated sign-off (2/3): Sign off phase 2 budget",
+        expect.anything(),
+      ),
+    );
+
+    toastSpy.mockRestore();
+  });
+
+  it("renders indeterminate state for a non-assignee creator and restricts co-assignees from toggling others", async () => {
+    const creatorWatchingPartial = todo({
+      id: "todo-partial-creator",
+      title: "Legal & finance review",
+      creator_id: ME,
+      assignees: [
+        {
+          user_id: COLLEAGUE,
+          completed_at: "2026-12-01T09:00:00Z",
+          completed_by_type: "member",
+          completed_by_id: COLLEAGUE,
+        },
+        { user_id: THIRD, completed_at: null, completed_by_type: null, completed_by_id: null },
+      ],
+    });
+    const coAssigneeTodo = todo({
+      id: "todo-coassignee",
+      title: "Co-assignee check",
+      creator_id: THIRD,
+      assignees: [
+        { user_id: ME, completed_at: null, completed_by_type: null, completed_by_id: null },
+        { user_id: COLLEAGUE, completed_at: null, completed_by_type: null, completed_by_id: null },
+      ],
+    });
+    apiMock.listTodos.mockResolvedValue({
+      todos: [creatorWatchingPartial, coAssigneeTodo],
+      total: 2,
+      has_more: false,
+      counts: SUMMARY,
+    });
+
+    renderPage();
+    await screen.findByText("Legal & finance review");
+
+    const creatorRow = document.querySelector('[data-todo-row="todo-partial-creator"]') as HTMLElement;
+    const mixedCheckbox = within(creatorRow).getByRole("checkbox", { name: "Mark all done" });
+    expect(mixedCheckbox.getAttribute("aria-checked")).toBe("mixed");
+
+    // Expand co-assignee row: viewer can toggle own part, but Colleague's toggle is disabled.
+    fireEvent.click(screen.getByText("Co-assignee check"));
+    const progressBox = await screen.findByTestId("todo-assignee-progress");
+    const myToggle = within(progressBox).getByRole("checkbox", { name: "Mark Me done" });
+    const otherToggle = within(progressBox).getByRole("checkbox", { name: "Mark Colleague done" });
+    expect(myToggle.hasAttribute("disabled")).toBe(false);
+    expect(otherToggle.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("commits multi-assignee edits in a single PATCH when closing the inline assignee picker", async () => {
+    renderPage();
+    const rowTitle = await screen.findByText("Confirm CRO quote ceiling");
+    fireEvent.click(rowTitle);
+    const inlineEditor = await screen.findByTestId("todo-inline-editor");
+
+    // Open inline assignee picker (currently [ME]) and toggle Colleague on.
+    fireEvent.click(within(inlineEditor).getByRole("button", { name: "Assignee" }));
+    const colleagueItem = await screen.findByText("Colleague");
+    fireEvent.click(colleagueItem);
+
+    // Picker stays open and has not fired PATCH yet.
+    expect(apiMock.updateTodo).not.toHaveBeenCalled();
+
+    // Click the picker Done button to close and commit ONE PATCH with both assignees.
+    const pickerDone = screen.getAllByRole("button", { name: "Done" }).find((btn) => !inlineEditor.contains(btn));
+    expect(pickerDone).toBeDefined();
+    fireEvent.click(pickerDone!);
+
+    await waitFor(() => expect(apiMock.updateTodo).toHaveBeenCalledTimes(1));
+    expect(apiMock.updateTodo).toHaveBeenCalledWith(
+      "todo-1",
+      expect.objectContaining({
+        assignee_user_ids: [ME, COLLEAGUE],
+        visibility: "workspace",
+        expected_revision: 1,
+      }),
+    );
+  });
+});
+
+describe("multi-assignee todo helpers", () => {
+  it("derives progress, viewer checkbox state, and toggle permissions accurately", () => {
+    const partial = todo({
+      creator_id: THIRD,
+      assignees: [
+        {
+          user_id: ME,
+          completed_at: "2026-12-01T09:00:00Z",
+          completed_by_type: "member",
+          completed_by_id: ME,
+        },
+        { user_id: COLLEAGUE, completed_at: null, completed_by_type: null, completed_by_id: null },
+      ],
+    });
+
+    expect(getTodoAssigneeIds(partial)).toEqual([ME, COLLEAGUE]);
+    expect(getTodoProgress(partial)).toEqual({ completed: 1, total: 2, isMulti: true });
+    expect(isTodoCheckedForViewer(partial, ME)).toBe(true);
+    expect(isTodoCheckedForViewer(partial, COLLEAGUE)).toBe(false);
+    expect(isTodoCheckedForViewer(partial, THIRD)).toBe(false);
+    expect(isTodoIndeterminateForViewer(partial, ME)).toBe(false);
+    expect(isTodoIndeterminateForViewer(partial, THIRD)).toBe(true);
+    expect(canCompleteTodo(partial, COLLEAGUE, false)).toBe(true);
+    expect(canCompleteTodo(partial, THIRD, false)).toBe(true);
+    expect(canCompleteTodo(partial, "stranger", false)).toBe(false);
+    expect(canCompleteTodo(partial, "stranger", true)).toBe(true);
+    expect(canToggleAssignee(partial, ME, ME, false)).toBe(true);
+    expect(canToggleAssignee(partial, COLLEAGUE, ME, false)).toBe(false);
+    expect(canToggleAssignee(partial, COLLEAGUE, THIRD, false)).toBe(true);
+    expect(canToggleAssignee(partial, COLLEAGUE, "stranger", true)).toBe(true);
   });
 });

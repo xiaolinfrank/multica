@@ -115,6 +115,7 @@ import {
 } from "./todo-mention-popover";
 import {
   TodoVisibilityToggle,
+  getTodoAssigneeIds,
   todayDateOnly,
   useTodoContext,
   useTodoReferenceData,
@@ -147,9 +148,13 @@ function groupTodos(
   if (grouping === "assignee") {
     const groups = new Map<string, TodoItem[]>();
     for (const todo of todos) {
-      const rows = groups.get(todo.assignee_user_id) ?? [];
-      rows.push(todo);
-      groups.set(todo.assignee_user_id, rows);
+      const assigneeIds = getTodoAssigneeIds(todo);
+      const targets = assigneeIds.length > 0 ? assigneeIds : [""];
+      for (const userId of targets) {
+        const rows = groups.get(userId) ?? [];
+        rows.push(todo);
+        groups.set(userId, rows);
+      }
     }
     return [...groups.entries()]
       .map(([userId, rows]) => ({ key: userId, label: options.memberName(userId), todos: rows }))
@@ -222,6 +227,7 @@ function CompletedTodosDrawer({
   modules,
   cockpitNodes,
   currentUserId,
+  isAdmin,
   memberName,
   agentName,
   canComplete,
@@ -237,6 +243,7 @@ function CompletedTodosDrawer({
   modules: Module[];
   cockpitNodes: FlatCockpitNodeOption[];
   currentUserId: string | null;
+  isAdmin: boolean;
   memberName: (userId: string) => string;
   agentName: (agentId: string) => string;
   canComplete: (todo: TodoItem) => boolean;
@@ -286,6 +293,7 @@ function CompletedTodosDrawer({
             modules={modules}
             cockpitNodes={cockpitNodes}
             currentUserId={currentUserId}
+            isAdmin={isAdmin}
             memberName={memberName}
             agentName={agentName}
             canComplete={canComplete(todo)}
@@ -321,7 +329,7 @@ export function TodosPage() {
   const userId = useAuthStore((s) => s.user?.id ?? null);
   const preferences = useTodoViewPreferences(wsId);
   const setPreferences = useTodoViewStore((s) => s.setPreferences);
-  const { assignableMembers, agents, isGuest, memberName, agentName, canComplete } = useTodoContext(wsId);
+  const { assignableMembers, agents, isAdmin, isGuest, memberName, agentName, canComplete } = useTodoContext(wsId);
   const { projects, modules, cockpitNodes } = useTodoReferenceData(wsId, !isGuest);
   const { data: summary } = useQuery({
     ...todoSummaryOptions(wsId),
@@ -391,7 +399,6 @@ export function TodosPage() {
   const [priority, setPriority] = useState<TodoPriority>("none");
   const [visibility, setVisibility] = useState<TodoVisibility>("workspace");
   const [promptTitle, setPromptTitle] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
   const titleRef = useRef<HTMLInputElement>(null);
 
   const focusQuickCreate = () => {
@@ -545,65 +552,31 @@ export function TodosPage() {
     titleRef.current?.focus();
   };
 
-  const submit = async () => {
+  const submit = () => {
     const trimmed = title.trim();
-    if (isGuest || submitting || create.isPending) return;
+    if (isGuest || create.isPending) return;
     if (!trimmed) {
       focusQuickCreate();
       return;
     }
     setPromptTitle(false);
-    const targets: Array<string | undefined> =
-      resolvedAssignees.length > 0 ? resolvedAssignees : [undefined];
-    const basePayload = {
-      title: trimmed,
-      visibility: assignedToSelf ? visibility : ("workspace" as const),
-      ...(priority !== "none" ? { priority } : {}),
-      ...(dueDate ? { due_date: dueDate } : {}),
-      ...buildScopeCreateFields(scope),
-      ...(linkedIssue ? { linked_issue_id: linkedIssue.id } : {}),
-    };
-
-    if (targets.length === 1) {
-      create.mutate(
-        {
-          ...basePayload,
-          assignee_user_id: targets[0],
+    create.mutate(
+      {
+        title: trimmed,
+        visibility: assignedToSelf ? visibility : "workspace",
+        ...(resolvedAssignees.length > 0 ? { assignee_user_ids: resolvedAssignees } : {}),
+        ...(priority !== "none" ? { priority } : {}),
+        ...(dueDate ? { due_date: dueDate } : {}),
+        ...buildScopeCreateFields(scope),
+        ...(linkedIssue ? { linked_issue_id: linkedIssue.id } : {}),
+      },
+      {
+        onSuccess: resetComposerAfterCreate,
+        onError: (error) => {
+          toast.error(error instanceof Error && error.message ? error.message : t(($) => $.quick.failed));
         },
-        {
-          onSuccess: resetComposerAfterCreate,
-          onError: (error) => {
-            toast.error(error instanceof Error && error.message ? error.message : t(($) => $.quick.failed));
-          },
-        },
-      );
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const results = await Promise.allSettled(
-        targets.map((assigneeId) =>
-          create.mutateAsync({
-            ...basePayload,
-            assignee_user_id: assigneeId,
-            visibility: "workspace",
-          }),
-        ),
-      );
-      const succeeded = results.filter((result) => result.status === "fulfilled").length;
-      const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
-      if (succeeded > 0) {
-        resetComposerAfterCreate();
-        toast.success(t(($) => $.quick.added_multiple, { count: succeeded }));
-      }
-      if (failed) {
-        const err = failed.reason;
-        toast.error(err instanceof Error && err.message ? err.message : t(($) => $.quick.failed));
-      }
-    } finally {
-      setSubmitting(false);
-    }
+      },
+    );
   };
 
   const today = todayDateOnly();
@@ -1233,16 +1206,20 @@ export function TodosPage() {
                     members={assignableMembers}
                     selectedIds={resolvedAssignees}
                     currentUserId={userId}
-                    multiple={assignees.length > 1}
-                    ariaLabel={assignees.length > 1 ? t(($) => $.quick.add_assignee) : t(($) => $.quick.assignee)}
-                    placeholderLabel={assignees.length > 1 ? t(($) => $.quick.add_assignee) : undefined}
-                    onSelectSingle={(next) => setAssignees(next ? [next] : [])}
+                    multiple
+                    ariaLabel={t(($) => $.quick.assignee)}
                     onToggleId={(memberId) =>
-                      setAssignees((current) =>
-                        current.includes(memberId)
-                          ? current.filter((id) => id !== memberId)
-                          : [...current, memberId],
-                      )}
+                      setAssignees((current) => {
+                        const base = current.length > 0 ? current : userId ? [userId] : [];
+                        if (base.includes(memberId)) {
+                          const next = base.filter((id) => id !== memberId);
+                          if (next.length === 0) {
+                            return memberId === userId ? base : [];
+                          }
+                          return next;
+                        }
+                        return [...base, memberId];
+                      })}
                   />
                   <TodoDatePicker
                     value={dueDate || null}
@@ -1268,7 +1245,7 @@ export function TodosPage() {
                     disabled={!assignedToSelf}
                   />
                 </div>
-                <Button size="sm" onClick={() => void submit()} disabled={create.isPending || submitting}>
+                <Button size="sm" onClick={submit} disabled={create.isPending}>
                   <Plus aria-hidden className="size-3.5" />
                   {t(($) => $.quick.add)}
                 </Button>
@@ -1301,6 +1278,7 @@ export function TodosPage() {
                   modules={modules}
                   cockpitNodes={cockpitNodes}
                   currentUserId={userId}
+                  isAdmin={isAdmin}
                   memberName={memberName}
                   agentName={agentName}
                   canComplete={canComplete(pinnedSpotlightTodo)}
@@ -1366,6 +1344,7 @@ export function TodosPage() {
                           modules={modules}
                           cockpitNodes={cockpitNodes}
                           currentUserId={userId}
+                          isAdmin={isAdmin}
                           memberName={memberName}
                           agentName={agentName}
                           canComplete={canComplete(todo)}
@@ -1398,6 +1377,7 @@ export function TodosPage() {
                           modules={modules}
                           cockpitNodes={cockpitNodes}
                           currentUserId={userId}
+                          isAdmin={isAdmin}
                           memberName={memberName}
                           agentName={agentName}
                           canComplete={canComplete(todo)}
@@ -1456,6 +1436,7 @@ export function TodosPage() {
                   modules={modules}
                   cockpitNodes={cockpitNodes}
                   currentUserId={userId}
+                  isAdmin={isAdmin}
                   memberName={memberName}
                   agentName={agentName}
                   canComplete={canComplete}
