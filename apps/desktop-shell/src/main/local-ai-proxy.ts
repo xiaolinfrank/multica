@@ -29,6 +29,7 @@ const REQUEST_STRIPPED_HEADERS = new Set([
   "authorization",
   "cookie",
   "host",
+  "x-api-key",
 ]);
 
 export interface LocalAiProxyEndpoints {
@@ -131,6 +132,18 @@ function extractBearerToken(authorizationHeader: string | undefined): string | n
   return match?.[1] ?? null;
 }
 
+function extractLoopbackToken(headers: http.IncomingHttpHeaders): string | null {
+  const bearer = extractBearerToken(headers.authorization);
+  if (bearer) return bearer;
+  const rawApiKey = headers["x-api-key"];
+  const candidate = Array.isArray(rawApiKey) ? rawApiKey[0] : rawApiKey;
+  if (typeof candidate === "string") {
+    const trimmed = candidate.trim();
+    if (trimmed) return trimmed;
+  }
+  return null;
+}
+
 function parseConnectionHeaderTokens(
   headerValue: string | string[] | undefined,
 ): Set<string> {
@@ -228,7 +241,10 @@ function resolveUpstreamTarget(
   if (upperMethod === "POST" && pathname === "/v1/responses") {
     return `${base}${endpoints.llmBasePath}/responses`;
   }
-  if (upperMethod === "POST" && pathname === "/v1/messages") {
+  if (
+    upperMethod === "POST" &&
+    (pathname === "/v1/messages" || pathname === "/v1/v1/messages")
+  ) {
     return `${base}${endpoints.llmBasePath}/messages`;
   }
   if (upperMethod === "POST" && pathname === "/v1/embeddings") {
@@ -489,7 +505,7 @@ export class LocalAiProxy {
     clientReq: http.IncomingMessage,
     clientRes: http.ServerResponse,
   ): void {
-    const providedToken = extractBearerToken(clientReq.headers.authorization);
+    const providedToken = extractLoopbackToken(clientReq.headers);
     if (!providedToken || !constantTimeTokenEquals(providedToken, this.localToken)) {
       writeJsonError(
         clientRes,

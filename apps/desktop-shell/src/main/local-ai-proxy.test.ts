@@ -242,6 +242,7 @@ describe("LocalAiProxy", () => {
       ["POST", "/v1/chat/completions", "/api/ai/v1/chat/completions"],
       ["POST", "/v1/responses", "/api/ai/v1/responses"],
       ["POST", "/v1/messages", "/api/ai/v1/messages"],
+      ["POST", "/v1/v1/messages", "/api/ai/v1/messages"],
       ["POST", "/v1/embeddings", "/api/ai/embed/embeddings"],
       ["POST", "/search", "/api/ai/search"],
     ];
@@ -257,6 +258,37 @@ describe("LocalAiProxy", () => {
       expect(parsed.method).toBe(method);
       expect(parsed.url).toBe(expectedUpstreamPath);
     }
+
+    // Anthropic SDK sends x-api-key + /v1/v1/messages when baseUrl ends in /v1.
+    // Loopback x-api-key must authenticate locally and be stripped upstream.
+    const anthropicRes = await httpJsonRequest(`${base}/v1/v1/messages`, {
+      method: "POST",
+      headers: {
+        "x-api-key": proxy.getLocalToken(),
+        "anthropic-version": "2023-06-01",
+        "x-session-affinity": "sess-anthropic-1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ model: "group/hard-tasks", messages: [] }),
+    });
+    expect(anthropicRes.status).toBe(200);
+    const anthropicUpstream = upstream.requests[upstream.requests.length - 1]!;
+    expect(anthropicUpstream.url).toBe("/api/ai/v1/messages");
+    expect(anthropicUpstream.headers.authorization).toBe("Bearer mul_secret_pat");
+    expect(anthropicUpstream.headers["x-api-key"]).toBeUndefined();
+    expect(anthropicUpstream.headers["anthropic-version"]).toBe("2023-06-01");
+    expect(anthropicUpstream.headers["x-session-affinity"]).toBe("sess-anthropic-1");
+
+    // Wrong x-api-key is rejected with 401
+    const badApiKey = await httpJsonRequest(`${base}/v1/v1/messages`, {
+      method: "POST",
+      headers: {
+        "x-api-key": "wrong-loopback-key",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({}),
+    });
+    expect(badApiKey.status).toBe(401);
 
     // Verify headers seen by upstream
     const first = upstream.requests[0]!;

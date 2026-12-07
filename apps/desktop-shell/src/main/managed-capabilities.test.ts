@@ -249,12 +249,15 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
     expect(managedJson.models.providers.deepseek).toEqual(
       initialConfig.models.providers.deepseek,
     );
-    // Managed provider written with loopback URL & ephemeral token
+    // Managed provider written with loopback URL, ephemeral token & session-affinity compat
     expect(managedJson.models.providers["bayclaw-managed"]).toEqual({
       api: "openai-completions",
       baseUrl: "http://127.0.0.1:54321/v1",
       apiKey: "local_tok_abc",
-      models: server.llm.models,
+      models: server.llm.models.map((model) => ({
+        ...model,
+        compat: { sendSessionAffinityHeaders: true },
+      })),
     });
     // LLM pointer updated, sibling fields kept
     expect(managedJson.agents.defaults.model).toBe(

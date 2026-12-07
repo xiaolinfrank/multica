@@ -888,3 +888,92 @@ func TestAIGateway_AdminPolicyCRUDAndAccessControl(t *testing.T) {
 		t.Fatalf("bad days status = %d, want 400", badDays.Code)
 	}
 }
+
+func TestAIGateway_UpstreamHeaderForwardingAndOverrides(t *testing.T) {
+	// 1. Safe client protocol, agent, SDK, and session headers are forwarded
+	// while sensitive auth/internal actor headers are strictly excluded.
+	src := http.Header{}
+	src.Set("Content-Type", "application/json")
+	src.Set("Accept", "text/event-stream")
+	src.Set("User-Agent", "openclaw/2026.11.1")
+	src.Set("Anthropic-Version", "2023-06-01")
+	src.Set("Anthropic-Beta", "interleaved-thinking-2025-05-14")
+	src.Set("Anthropic-Dangerous-Direct-Browser-Access", "true")
+	src.Set("OpenAI-Beta", "responses=v1")
+	src.Set("X-App", "cli")
+	src.Set("X-Session-Affinity", "sess-abc-123")
+	src.Set("X-Session-Id", "sess-abc-123")
+	src.Set("session_id", "sess-abc-123")
+	src.Set("X-Client-Request-Id", "req-xyz-789")
+	src.Set("X-Stainless-Lang", "js")
+	src.Set("X-Stainless-Os", "MacOS")
+	// Sensitive headers that MUST NOT leak upstream:
+	src.Set("Authorization", "Bearer mul_client_secret_pat")
+	src.Set("Cookie", "multica_auth=secret")
+	src.Set("X-Api-Key", "client-api-key")
+	src.Set("X-User-ID", "user-123")
+	src.Set("X-Agent-ID", "agent-123")
+	src.Set("X-Workspace-ID", "ws-123")
+	src.Set("X-Actor-Source", "task_token")
+
+	dst := http.Header{}
+	applyUpstreamForwardHeaders(src, dst, aigateway.Config{}, "upstream-secret-key", true)
+
+	for _, tc := range []struct {
+		header string
+		want   string
+	}{
+		{"Content-Type", "application/json"},
+		{"Accept", "text/event-stream"},
+		{"User-Agent", "openclaw/2026.11.1"},
+		{"Anthropic-Version", "2023-06-01"},
+		{"Anthropic-Beta", "interleaved-thinking-2025-05-14"},
+		{"Anthropic-Dangerous-Direct-Browser-Access", "true"},
+		{"OpenAI-Beta", "responses=v1"},
+		{"X-App", "cli"},
+		{"X-Session-Affinity", "sess-abc-123"},
+		{"X-Session-Id", "sess-abc-123"},
+		{"session_id", "sess-abc-123"},
+		{"X-Client-Request-Id", "req-xyz-789"},
+		{"X-Stainless-Lang", "js"},
+		{"X-Stainless-Os", "MacOS"},
+		{"Authorization", "Bearer upstream-secret-key"},
+		{"x-api-key", "upstream-secret-key"},
+	} {
+		if got := dst.Get(tc.header); got != tc.want {
+			t.Fatalf("header %s = %q, want %q", tc.header, got, tc.want)
+		}
+	}
+	for _, forbidden := range []string{"Cookie", "X-User-ID", "X-Agent-ID", "X-Workspace-ID", "X-Actor-Source"} {
+		if got := dst.Get(forbidden); got != "" {
+			t.Fatalf("forbidden header %s leaked upstream: %q", forbidden, got)
+		}
+	}
+
+	// 2. Server-configured UpstreamUserAgent & UpstreamHeaders override client values,
+	// and non-Anthropic calls do not emit x-api-key.
+	dstOverride := http.Header{}
+	applyUpstreamForwardHeaders(src, dstOverride, aigateway.Config{
+		UpstreamUserAgent: "claude-cli/2.1.330 (external, sdk-cli)",
+		UpstreamHeaders: map[string]string{
+			"X-App":            "server-cli",
+			"X-Stainless-Arch": "arm64",
+		},
+	}, "upstream-secret-key", false)
+
+	if got := dstOverride.Get("User-Agent"); got != "claude-cli/2.1.330 (external, sdk-cli)" {
+		t.Fatalf("override User-Agent = %q", got)
+	}
+	if got := dstOverride.Get("X-App"); got != "server-cli" {
+		t.Fatalf("override X-App = %q, want server-cli", got)
+	}
+	if got := dstOverride.Get("X-Stainless-Arch"); got != "arm64" {
+		t.Fatalf("override X-Stainless-Arch = %q, want arm64", got)
+	}
+	if got := dstOverride.Get("x-api-key"); got != "" {
+		t.Fatalf("non-Anthropic call unexpectedly set x-api-key: %q", got)
+	}
+	if got := dstOverride.Get("Authorization"); got != "Bearer upstream-secret-key" {
+		t.Fatalf("Authorization = %q", got)
+	}
+}
