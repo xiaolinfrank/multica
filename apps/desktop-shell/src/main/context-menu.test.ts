@@ -137,6 +137,34 @@ describe("buildContextMenuEntries", () => {
     expectWellFormed(entries);
   });
 
+  it("places Open Link in New Tab before Open Link in New Window when supportsTabs is true", () => {
+    const entries = buildContextMenuEntries(
+      makeInput({ linkURL: "https://bayclaw.example.com/issues/MUL-2" }),
+      makeContext({ supportsTabs: true }),
+    );
+
+    expect(labels(entries)).toEqual([
+      "Open Link in New Tab",
+      "Open Link in New Window",
+      "Open Link in Browser",
+      "Copy Link Address",
+    ]);
+    expect(labelFor(entries, "Open Link in New Tab").action).toEqual({
+      type: "openLinkNewTab",
+      url: "https://bayclaw.example.com/issues/MUL-2",
+    });
+    expectWellFormed(entries);
+
+    const externalEntries = buildContextMenuEntries(
+      makeInput({ linkURL: "https://external.example.com/doc" }),
+      makeContext({ supportsTabs: true }),
+    );
+    expect(labels(externalEntries)).toEqual([
+      "Open Link in Browser",
+      "Copy Link Address",
+    ]);
+  });
+
   it("omits the new-window action for an external link", () => {
     const entries = buildContextMenuEntries(
       makeInput({ linkURL: "https://example.org/docs" }),
@@ -240,6 +268,7 @@ describe("executeContextMenuAction", () => {
       copyText: (text) => calls.push(`copyText:${text}`),
       copyImageAt: (x, y) => calls.push(`copyImageAt:${x},${y}`),
       inspectElement: (x, y) => calls.push(`inspectElement:${x},${y}`),
+      openNewTab: (url) => calls.push(`openNewTab:${url}`),
       openWindow: (url) => calls.push(`openWindow:${url}`),
       goBack: () => calls.push("back"),
       goForward: () => calls.push("forward"),
@@ -259,6 +288,7 @@ describe("executeContextMenuAction", () => {
       [{ type: "selectAll" }, "edit:selectAll:"],
       [{ type: "replaceMisspelling", suggestion: "the" }, "edit:replaceMisspelling:the"],
       [{ type: "addToDictionary", word: "bayclaw" }, "edit:addToDictionary:bayclaw"],
+      [{ type: "openLinkNewTab", url: "https://x.test/tab" }, "openNewTab:https://x.test/tab"],
       [{ type: "openLinkNewWindow", url: "https://x.test/a" }, "openWindow:https://x.test/a"],
       [{ type: "openLinkExternal", url: "https://x.test/a" }, "openExternal:https://x.test/a"],
       [{ type: "openPageExternal", url: "https://x.test/b" }, "openExternal:https://x.test/b"],

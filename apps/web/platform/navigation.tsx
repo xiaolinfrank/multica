@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useSyncExternalStore } from "react";
+import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { PrefetchKind } from "next/dist/client/components/router-reducer/router-reducer-types";
 import {
@@ -13,6 +13,25 @@ import {
   normalizeAppNavigatePath,
 } from "./open-in-app";
 
+type DesktopOpenTabFn = (
+  targetPath: string,
+  tabOptions?: { title?: string; activate?: boolean; dedupe?: boolean },
+) => void;
+
+function getDesktopOpenTab(): DesktopOpenTabFn | undefined {
+  if (typeof window === "undefined") return undefined;
+  const candidate = (
+    window as unknown as {
+      desktopAPI?: {
+        openTab?: unknown;
+      };
+    }
+  ).desktopAPI?.openTab;
+  return typeof candidate === "function"
+    ? (candidate as DesktopOpenTabFn)
+    : undefined;
+}
+
 /**
  * Web half of the `multica:navigate` bridge — the event shared content
  * (comments, chat, issue descriptions) fires when a link resolves to an in-app
@@ -21,7 +40,9 @@ import {
  * browser — but the editor must intercept every click (contenteditable
  * anchors don't navigate natively), and for those `window.open` is the
  * closest the web can get: JS cannot open a background tab, so both tab
- * dispositions land as a foreground browser tab.
+ * dispositions land as a foreground browser tab. When hosted inside the
+ * BayClaw desktop shell with tab support, tab dispositions delegate directly
+ * to `desktopAPI.openTab`.
  */
 function useInternalLinkHandler(router: ReturnType<typeof useRouter>) {
   useEffect(() => {
@@ -35,6 +56,16 @@ function useInternalLinkHandler(router: ReturnType<typeof useRouter>) {
         detail?.disposition === "background-tab" ||
         detail?.disposition === "foreground-tab"
       ) {
+        const openTab = getDesktopOpenTab();
+        if (openTab) {
+          const safePath = normalizeAppNavigatePath(path);
+          if (safePath) {
+            openTab(safePath, {
+              activate: detail.disposition === "foreground-tab",
+            });
+          }
+          return;
+        }
         window.open(
           window.location.origin + path,
           "_blank",
@@ -80,6 +111,13 @@ function NavigationProviderInner({
   );
   useInternalLinkHandler(router);
 
+  const [hasDesktopTabs, setHasDesktopTabs] = useState(false);
+  useEffect(() => {
+    if (getDesktopOpenTab()) {
+      setHasDesktopTabs(true);
+    }
+  }, []);
+
   const routerRef = useRef(router);
   useEffect(() => {
     routerRef.current = router;
@@ -114,6 +152,22 @@ function NavigationProviderInner({
     pathname,
     searchParams: new URLSearchParams(searchParams.toString()),
     hash,
+    ...(hasDesktopTabs
+      ? {
+          openInNewTab: (
+            path: string,
+            title?: string,
+            options?: { activate?: boolean },
+          ) => {
+            const safePath = normalizeAppNavigatePath(path);
+            if (!safePath) return;
+            getDesktopOpenTab()?.(safePath, {
+              ...(title ? { title } : {}),
+              activate: options?.activate === true,
+            });
+          },
+        }
+      : {}),
     getShareableUrl: (path: string) =>
       typeof window === "undefined" ? path : window.location.origin + path,
     openInDesktop: (path: string) => {

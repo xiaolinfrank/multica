@@ -1,0 +1,649 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const FILE_NAME = "bayclaw-shell-tab-bar.html";
+
+/**
+ * Self-contained 36px native-chrome tab bar for the BayClaw view.
+ * Loads no remote assets, talks solely to `window.bayclawTabBarAPI`, and writes
+ * all dynamic titles strictly through `textContent`.
+ */
+export function renderBayClawTabBarPageHtml(): string {
+  return `<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>BayClaw Tabs</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #10282b;
+        --tab-active: #1b3d42;
+        --tab-hover: #163438;
+        --border: #254347;
+        --text: #edefe7;
+        --muted: #9cb5b2;
+        --accent: #7cc4fa;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        height: 36px;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font: 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        height: 36px;
+        width: 100%;
+        padding: 0 6px;
+        gap: 4px;
+        background: var(--bg);
+        border-bottom: 1px solid var(--border);
+        -webkit-app-region: drag;
+      }
+      .nav-group {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        flex: 0 0 auto;
+        padding-right: 4px;
+        border-right: 1px solid var(--border);
+        -webkit-app-region: no-drag;
+      }
+      .icon-btn {
+        width: 26px;
+        height: 26px;
+        padding: 0;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--muted);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        flex: 0 0 auto;
+        -webkit-app-region: no-drag;
+        transition: background 120ms ease, color 120ms ease;
+      }
+      .icon-btn:hover:not(:disabled) {
+        background: var(--tab-hover);
+        color: var(--text);
+      }
+      .icon-btn:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: -1px;
+      }
+      .icon-btn:disabled {
+        opacity: 0.34;
+        cursor: default;
+      }
+      .icon-btn svg {
+        width: 14px;
+        height: 14px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .tab-strip {
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        height: 36px;
+        min-width: 0;
+        flex: 0 1 auto;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: none;
+        padding: 0 2px;
+        -webkit-app-region: no-drag;
+      }
+      .tab-strip::-webkit-scrollbar {
+        display: none;
+      }
+      .tab {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 28px;
+        min-width: 96px;
+        max-width: 190px;
+        padding: 0 8px;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+        flex: 0 0 auto;
+        -webkit-app-region: no-drag;
+        transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+      }
+      .tab:hover {
+        background: var(--tab-hover);
+        color: var(--text);
+      }
+      .tab[data-active="true"] {
+        background: var(--tab-active);
+        border-color: var(--border);
+        color: var(--text);
+      }
+      .tab[data-active="true"]::after {
+        content: "";
+        position: absolute;
+        left: 8px;
+        right: 8px;
+        bottom: -1px;
+        height: 2px;
+        border-radius: 2px;
+        background: var(--accent);
+      }
+      .tab[data-hibernated="true"]:not([data-active="true"]) {
+        opacity: 0.72;
+      }
+      .tab[data-pinned="true"] {
+        width: 34px;
+        min-width: 34px;
+        max-width: 34px;
+        padding: 0;
+        justify-content: center;
+      }
+      .tab.dragging {
+        opacity: 0.45;
+      }
+      .tab.drop-before {
+        box-shadow: inset 2px 0 0 0 var(--accent);
+      }
+      .tab.drop-after {
+        box-shadow: inset -2px 0 0 0 var(--accent);
+      }
+      .tab-icon {
+        position: relative;
+        width: 14px;
+        height: 14px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+        color: inherit;
+      }
+      .tab[data-active="true"] .tab-icon {
+        color: var(--accent);
+      }
+      .tab-icon svg {
+        width: 14px;
+        height: 14px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.65;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .pin-dot {
+        position: absolute;
+        right: -3px;
+        top: -3px;
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--accent);
+      }
+      .spinner {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        border: 1.7px solid rgba(124, 196, 250, 0.28);
+        border-top-color: var(--accent);
+        animation: tab-spin 720ms linear infinite;
+      }
+      @keyframes tab-spin {
+        to { transform: rotate(360deg); }
+      }
+      .tab-title {
+        min-width: 0;
+        flex: 1 1 auto;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 12px;
+        line-height: 1.2;
+      }
+      .tab[data-pinned="true"] .tab-title,
+      .tab[data-pinned="true"] .tab-close {
+        display: none;
+      }
+      .tab-close {
+        width: 16px;
+        height: 16px;
+        padding: 0;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        color: var(--muted);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        flex: 0 0 auto;
+        opacity: 0;
+        -webkit-app-region: no-drag;
+        transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
+      }
+      .tab:hover .tab-close,
+      .tab[data-active="true"] .tab-close,
+      .tab-close:focus-visible {
+        opacity: 1;
+      }
+      .tab-close:hover {
+        background: rgba(237, 239, 231, 0.14);
+        color: var(--text);
+      }
+      .tab-close svg {
+        width: 10px;
+        height: 10px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.9;
+        stroke-linecap: round;
+      }
+      .spacer {
+        flex: 1 0 24px;
+        height: 100%;
+        -webkit-app-region: drag;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="bar" role="toolbar" aria-label="BayClaw 标签栏">
+      <div class="nav-group">
+        <button
+          id="nav-back"
+          class="icon-btn"
+          type="button"
+          title="后退"
+          aria-label="后退"
+          disabled
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M9.8 3.5L5.3 8l4.5 4.5" />
+          </svg>
+        </button>
+        <button
+          id="nav-forward"
+          class="icon-btn"
+          type="button"
+          title="前进"
+          aria-label="前进"
+          disabled
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M6.2 3.5L10.7 8l-4.5 4.5" />
+          </svg>
+        </button>
+        <button
+          id="nav-reload"
+          class="icon-btn"
+          type="button"
+          title="刷新"
+          aria-label="刷新"
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M12.8 7.5A4.8 4.8 0 1 1 11.3 4.2" />
+            <path d="M11.6 2.3v2.3H9.3" />
+          </svg>
+        </button>
+      </div>
+
+      <div id="tab-strip" class="tab-strip" role="tablist" aria-label="已打开的标签页"></div>
+
+      <button
+        id="new-tab-button"
+        class="icon-btn"
+        type="button"
+        title="新建标签页 (⌘T / Ctrl+T)"
+        aria-label="新建标签页"
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M8 3.3v9.4M3.3 8h9.4" />
+        </svg>
+      </button>
+
+      <div id="drag-spacer" class="spacer" aria-hidden="true"></div>
+    </div>
+
+    <template id="icon-home">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M2.5 7.4L8 2.8l5.5 4.6" />
+        <path d="M4.2 6.8v6.2h7.6V6.8" />
+      </svg>
+    </template>
+    <template id="icon-inbox">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M2.6 8.6L4.2 3.4h7.6l1.6 5.2v4.1H2.6z" />
+        <path d="M2.6 8.6h3.1l1 1.6h2.6l1-1.6h3.1" />
+      </svg>
+    </template>
+    <template id="icon-issues">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.3" />
+        <path d="M5.7 8.1l1.5 1.6 3.1-3.3" />
+      </svg>
+    </template>
+    <template id="icon-projects">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="2.6" y="3" width="4.4" height="4.4" rx="1" />
+        <rect x="9" y="3" width="4.4" height="4.4" rx="1" />
+        <rect x="2.6" y="8.8" width="4.4" height="4.4" rx="1" />
+        <rect x="9" y="8.8" width="4.4" height="4.4" rx="1" />
+      </svg>
+    </template>
+    <template id="icon-cockpit">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M2.7 11.4a5.6 5.6 0 1 1 10.6 0" />
+        <path d="M8 9.2l2.6-2.9" />
+      </svg>
+    </template>
+    <template id="icon-chat">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M3 4.2h10a1 1 0 0 1 1 1v5.6a1 1 0 0 1-1 1H6.7L3.5 14v-2.2H3a1 1 0 0 1-1-1V5.2a1 1 0 0 1 1-1z" />
+      </svg>
+    </template>
+    <template id="icon-agents">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="3.2" y="4.5" width="9.6" height="7.6" rx="2.2" />
+        <path d="M8 2.4v2.1M6.2 8.2h.1M9.8 8.2h.1" />
+      </svg>
+    </template>
+    <template id="icon-settings">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r="2.2" />
+        <path d="M8 2.4v1.4M8 12.2v1.4M2.4 8h1.4M12.2 8h1.4M4.1 4.1l1 1M10.9 10.9l1 1M11.9 4.1l-1 1M5.1 10.9l-1 1" />
+      </svg>
+    </template>
+    <template id="icon-docs">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M4.2 2.5h5.2l2.4 2.4v8.6H4.2z" />
+        <path d="M6.2 7.5h3.6M6.2 10.2h3.6" />
+      </svg>
+    </template>
+    <template id="icon-other">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.3" />
+        <path d="M2.9 8h10.2M8 2.7a7.5 7.5 0 0 1 0 10.6M8 2.7a7.5 7.5 0 0 0 0 10.6" />
+      </svg>
+    </template>
+    <template id="icon-close">
+      <svg viewBox="0 0 12 12" aria-hidden="true">
+        <path d="M3 3l6 6M9 3l-6 6" />
+      </svg>
+    </template>
+
+    <script>
+      (function () {
+        var api = window.bayclawTabBarAPI;
+        var backBtn = document.getElementById("nav-back");
+        var forwardBtn = document.getElementById("nav-forward");
+        var reloadBtn = document.getElementById("nav-reload");
+        var tabStrip = document.getElementById("tab-strip");
+        var newTabBtn = document.getElementById("new-tab-button");
+
+        var currentState = null;
+        var draggedTabId = null;
+
+        function cloneTemplateIcon(templateId) {
+          var tmpl = document.getElementById(templateId);
+          if (!tmpl || !tmpl.content || !tmpl.content.firstElementChild) {
+            return null;
+          }
+          return tmpl.content.firstElementChild.cloneNode(true);
+        }
+
+        function createTabIcon(tab) {
+          var wrap = document.createElement("span");
+          wrap.className = "tab-icon";
+          if (tab.loading) {
+            var spinner = document.createElement("span");
+            spinner.className = "spinner";
+            spinner.setAttribute("aria-hidden", "true");
+            wrap.appendChild(spinner);
+          } else {
+            var kind = typeof tab.routeKind === "string" ? tab.routeKind : "other";
+            var svg = cloneTemplateIcon("icon-" + kind) || cloneTemplateIcon("icon-other");
+            if (svg) wrap.appendChild(svg);
+          }
+          if (tab.pinned) {
+            var pinDot = document.createElement("span");
+            pinDot.className = "pin-dot";
+            pinDot.setAttribute("aria-hidden", "true");
+            wrap.appendChild(pinDot);
+          }
+          return wrap;
+        }
+
+        function clearDropHints() {
+          if (!tabStrip) return;
+          var nodes = tabStrip.querySelectorAll(".drop-before, .drop-after, .dragging");
+          for (var i = 0; i < nodes.length; i += 1) {
+            nodes[i].classList.remove("drop-before", "drop-after", "dragging");
+          }
+        }
+
+        function render(state) {
+          if (!state || typeof state !== "object" || !Array.isArray(state.tabs)) return;
+          currentState = state;
+
+          if (backBtn) backBtn.disabled = !state.canGoBack;
+          if (forwardBtn) forwardBtn.disabled = !state.canGoForward;
+          if (!tabStrip) return;
+
+          var fragment = document.createDocumentFragment();
+          var tabs = state.tabs;
+          var singleTab = tabs.length <= 1;
+          var activeNode = null;
+
+          for (var i = 0; i < tabs.length; i += 1) {
+            (function (tab, index) {
+              var el = document.createElement("div");
+              el.className = "tab";
+              el.setAttribute("role", "tab");
+              el.setAttribute("tabindex", tab.active ? "0" : "-1");
+              el.setAttribute("aria-selected", tab.active ? "true" : "false");
+              el.setAttribute("data-tab-id", String(tab.id));
+              el.setAttribute("data-route-kind", String(tab.routeKind || "other"));
+              el.setAttribute("data-active", tab.active ? "true" : "false");
+              el.setAttribute("data-pinned", tab.pinned ? "true" : "false");
+              el.setAttribute("data-hibernated", tab.hibernated ? "true" : "false");
+              el.setAttribute("draggable", "true");
+
+              var safeTitle = typeof tab.title === "string" && tab.title ? tab.title : "贝壳";
+              el.setAttribute("title", tab.pinned ? safeTitle + " (已固定)" : safeTitle);
+
+              el.appendChild(createTabIcon(tab));
+
+              var titleEl = document.createElement("span");
+              titleEl.className = "tab-title";
+              titleEl.textContent = safeTitle;
+              el.appendChild(titleEl);
+
+              if (!tab.pinned && !singleTab) {
+                var closeBtn = document.createElement("button");
+                closeBtn.className = "tab-close";
+                closeBtn.type = "button";
+                closeBtn.setAttribute("title", "关闭标签页");
+                closeBtn.setAttribute("aria-label", "关闭标签页 " + safeTitle);
+                var closeSvg = cloneTemplateIcon("icon-close");
+                if (closeSvg) closeBtn.appendChild(closeSvg);
+                closeBtn.addEventListener("click", function (event) {
+                  event.stopPropagation();
+                  if (api && typeof api.closeTab === "function") {
+                    api.closeTab(tab.id);
+                  }
+                });
+                el.appendChild(closeBtn);
+              }
+
+              el.addEventListener("click", function () {
+                if (api && typeof api.activateTab === "function") {
+                  api.activateTab(tab.id);
+                }
+              });
+
+              el.addEventListener("auxclick", function (event) {
+                if (event.button === 1 && !tab.pinned && !singleTab) {
+                  event.preventDefault();
+                  if (api && typeof api.closeTab === "function") {
+                    api.closeTab(tab.id);
+                  }
+                }
+              });
+
+              el.addEventListener("contextmenu", function (event) {
+                event.preventDefault();
+                if (api && typeof api.openTabContextMenu === "function") {
+                  api.openTabContextMenu(tab.id);
+                }
+              });
+
+              el.addEventListener("dragstart", function (event) {
+                draggedTabId = tab.id;
+                el.classList.add("dragging");
+                if (event.dataTransfer) {
+                  event.dataTransfer.effectAllowed = "move";
+                  event.dataTransfer.setData("text/plain", tab.id);
+                }
+              });
+
+              el.addEventListener("dragover", function (event) {
+                if (!draggedTabId || draggedTabId === tab.id) return;
+                event.preventDefault();
+                if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+                var rect = el.getBoundingClientRect();
+                var after = event.clientX > rect.left + rect.width / 2;
+                el.classList.toggle("drop-after", after);
+                el.classList.toggle("drop-before", !after);
+              });
+
+              el.addEventListener("dragleave", function () {
+                el.classList.remove("drop-before", "drop-after");
+              });
+
+              el.addEventListener("drop", function (event) {
+                event.preventDefault();
+                var sourceId =
+                  draggedTabId ||
+                  (event.dataTransfer ? event.dataTransfer.getData("text/plain") : "");
+                clearDropHints();
+                draggedTabId = null;
+                if (!sourceId || sourceId === tab.id || !currentState) return;
+                var fromIndex = -1;
+                for (var j = 0; j < currentState.tabs.length; j += 1) {
+                  if (currentState.tabs[j].id === sourceId) {
+                    fromIndex = j;
+                    break;
+                  }
+                }
+                if (fromIndex < 0) return;
+                var rect = el.getBoundingClientRect();
+                var after = event.clientX > rect.left + rect.width / 2;
+                var targetIndex = after ? index + 1 : index;
+                if (fromIndex < targetIndex) targetIndex -= 1;
+                if (api && typeof api.moveTab === "function") {
+                  api.moveTab(sourceId, targetIndex);
+                }
+              });
+
+              el.addEventListener("dragend", function () {
+                draggedTabId = null;
+                clearDropHints();
+              });
+
+              if (tab.active) activeNode = el;
+              fragment.appendChild(el);
+            })(tabs[i], i);
+          }
+
+          tabStrip.replaceChildren(fragment);
+          if (activeNode && typeof activeNode.scrollIntoView === "function") {
+            activeNode.scrollIntoView({ inline: "nearest", block: "nearest" });
+          }
+        }
+
+        if (tabStrip) {
+          tabStrip.addEventListener(
+            "wheel",
+            function (event) {
+              if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+                event.preventDefault();
+                tabStrip.scrollLeft += event.deltaY;
+              }
+            },
+            { passive: false },
+          );
+          tabStrip.addEventListener("dblclick", function (event) {
+            if (event.target === tabStrip && api && typeof api.newTab === "function") {
+              api.newTab();
+            }
+          });
+        }
+
+        if (backBtn) {
+          backBtn.addEventListener("click", function () {
+            if (api && typeof api.goBack === "function") api.goBack();
+          });
+        }
+        if (forwardBtn) {
+          forwardBtn.addEventListener("click", function () {
+            if (api && typeof api.goForward === "function") api.goForward();
+          });
+        }
+        if (reloadBtn) {
+          reloadBtn.addEventListener("click", function () {
+            if (api && typeof api.reload === "function") api.reload();
+          });
+        }
+        if (newTabBtn) {
+          newTabBtn.addEventListener("click", function () {
+            if (api && typeof api.newTab === "function") api.newTab();
+          });
+        }
+
+        if (!api) return;
+        if (typeof api.onStateChanged === "function") {
+          api.onStateChanged(render);
+        }
+        if (typeof api.getState === "function") {
+          Promise.resolve(api.getState()).then(render).catch(function () {
+            // Keep bar resilient if initial IPC state fetch fails.
+          });
+        }
+      })();
+    </script>
+  </body>
+</html>
+`;
+}
+
+/** Writes the BayClaw tab bar to a private file and returns its absolute path. */
+export async function writeBayClawTabBarPageFile(userDataDir: string): Promise<string> {
+  await mkdir(userDataDir, { recursive: true, mode: 0o700 });
+  const filePath = join(userDataDir, FILE_NAME);
+  await writeFile(filePath, renderBayClawTabBarPageHtml(), {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  return filePath;
+}

@@ -4,6 +4,7 @@ import type {
   NativeNotificationPayload,
   OpenLocalPathOptions,
   OpenLocalPathResult,
+  OpenTabOptions,
   ShellInfo,
 } from "../shared/types";
 
@@ -42,6 +43,9 @@ const desktopAPI = {
     ipcRenderer.invoke("shell:open-local-path", targetPath, options),
   openExternal: (url: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke("shell:open-external", url),
+  openTab: (targetPath: string, options?: OpenTabOptions): void => {
+    ipcRenderer.send("shell:open-tab", targetPath, options);
+  },
   getShellInfo: (): Promise<ShellInfo> => ipcRenderer.invoke("shell:get-info"),
   /** Starts a native download for an attachment URL the server minted. */
   downloadURL: (url: string): Promise<void> =>

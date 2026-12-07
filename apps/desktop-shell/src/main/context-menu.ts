@@ -35,6 +35,7 @@ export interface ContextMenuContext {
   canGoBack: boolean;
   canGoForward: boolean;
   includeInspect: boolean;
+  supportsTabs?: boolean;
 }
 
 export type ContextMenuAction =
@@ -46,6 +47,7 @@ export type ContextMenuAction =
   | { type: "selectAll" }
   | { type: "replaceMisspelling"; suggestion: string }
   | { type: "addToDictionary"; word: string }
+  | { type: "openLinkNewTab"; url: string }
   | { type: "openLinkNewWindow"; url: string }
   | { type: "openLinkExternal"; url: string }
   | { type: "copyLink"; url: string }
@@ -120,6 +122,14 @@ export function buildContextMenuEntries(
 
   if (hasSafeLink) {
     if (ctx.serverUrl && isSameServerOrigin(params.linkURL, ctx.serverUrl)) {
+      if (ctx.supportsTabs === true) {
+        entries.push(
+          menuItem("Open Link in New Tab", true, {
+            type: "openLinkNewTab",
+            url: params.linkURL,
+          }),
+        );
+      }
       entries.push(
         menuItem("Open Link in New Window", true, {
           type: "openLinkNewWindow",
@@ -195,6 +205,7 @@ export interface ContextMenuActionHost {
   copyText: (text: string) => void;
   copyImageAt: (x: number, y: number) => void;
   inspectElement: (x: number, y: number) => void;
+  openNewTab?: (url: string) => void;
   openWindow: (url: string) => void;
   goBack: () => void;
   goForward: () => void;
@@ -243,6 +254,9 @@ export function executeContextMenuAction(
     case "addToDictionary":
       host.edit("addToDictionary", action.word);
       return;
+    case "openLinkNewTab":
+      host.openNewTab?.(action.url);
+      return;
     case "openLinkNewWindow":
       host.openWindow(action.url);
       return;
@@ -274,6 +288,7 @@ export function executeContextMenuAction(
 
 export interface InstallContextMenuOptions {
   getServerUrl: () => string | null;
+  openNewTab?: (url: string) => void;
   openNewWindow: (url: string) => void;
   isInspectEnabled: (webContents: WebContents) => boolean;
   /**
@@ -308,6 +323,7 @@ function createActionHost(
     inspectElement: (x, y) => {
       webContents.inspectElement(x, y);
     },
+    ...(options.openNewTab ? { openNewTab: options.openNewTab } : {}),
     openWindow: options.openNewWindow,
     goBack: () => {
       webContents.navigationHistory.goBack();
@@ -406,6 +422,7 @@ export function installContextMenu(
         canGoBack: webContents.navigationHistory.canGoBack(),
         canGoForward: webContents.navigationHistory.canGoForward(),
         includeInspect: options.isInspectEnabled(webContents),
+        supportsTabs: typeof options.openNewTab === "function",
       },
     );
     if (entries.length === 0) return;

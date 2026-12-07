@@ -21,6 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import type {
   ActivityBarSnapshot,
+  BayClawTabBarState,
   ClosePaneRequest,
   CloseTabRequest,
   DesktopViewId,
@@ -39,6 +40,7 @@ import type {
   NetworkTransportState,
   OpenLocalPathOptions,
   OpenLocalPathResult,
+  OpenTabOptions,
   PtyAttachRequest,
   PtyAttachResult,
   RenameSpaceRequest,
@@ -60,9 +62,25 @@ import {
   PROTOCOL_SCHEME,
   type BayclawProtocolAction,
   extractProtocolUrlFromArgv,
+  isSameServerOrigin,
+  normalizeSafeNavigationPath,
   parseBayclawProtocolUrl,
   resolveProtocolNavigationTarget,
 } from "../shared/url-protocol";
+import {
+  BayClawTabManager,
+  loadPersistedBayClawTabs,
+  savePersistedBayClawTabs,
+  type TabRecord,
+} from "./bayclaw-tabs";
+import { writeBayClawTabBarPageFile } from "./bayclaw-tab-bar-page";
+import {
+  buildStarSessionPath,
+  buildStarSessionUrl,
+  isViewingStarNotificationDestination,
+  parseStarNotificationPayload,
+  renderStarReplyObserverScript,
+} from "./star-reply-notifications";
 import {
   NotificationGate,
   buildNotificationTargetUrl,
@@ -250,7 +268,11 @@ let currentConfig: ShellConfig | null = null;
 let collabSpaceHostCache = "";
 let collabSpaceHostPromise: Promise<string> | null = null;
 let mainWindow: BrowserWindow | null = null;
-let bayclawView: WebContentsView | null = null;
+let bayclawTabs: BayClawTabManager | null = null;
+const bayclawTabViews = new Map<string, WebContentsView>();
+const bayclawTabForegrounds = new Map<string, ViewForegroundHandle>();
+let bayclawTabBarView: WebContentsView | null = null;
+let bayclawTabsSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let railView: WebContentsView | null = null;
 let starView: WebContentsView | null = null;
 let starStatusView: WebContentsView | null = null;
@@ -272,7 +294,6 @@ const managedTerminalStates = new Map<string, HerdrAgentStatus>();
 let activeManagedAddresses = new Set<string>();
 let bayclawAuthUnlocked = false;
 let starServicesStarted = false;
-let bayclawForeground: ViewForegroundHandle | null = null;
 let starSupervisor: StarSupervisor | null = null;
 let herdrBridge: HerdrBridge | null = null;
 let herdrPtyClient: HerdrPtyClient | null = null;
@@ -358,6 +379,7 @@ let notificationSessionGeneration = 0;
 let currentUnreadCount = 0;
 let tray: Tray | null = null;
 const notificationGate = new NotificationGate();
+const starNotificationGate = new NotificationGate();
 const activeNotifications = new Set<Notification>();
 /** Contents whose web UI is listening for in-app inbox navigation. */
 const inboxOpenReadyContents = new Set<WebContents>();
@@ -591,6 +613,7 @@ function handleNetworkStatusTransition(snapshot: NetworkTransportSnapshot): void
     });
     if (bootstrapUrl && activeBootstrapAuthUrl !== bootstrapUrl) {
       activeBootstrapAuthUrl = bootstrapUrl;
+      layoutViews();
       const contents = bayclawContents();
       if (contents && !contents.isDestroyed()) {
         void contents.loadURL(bootstrapUrl).catch(() => undefined);
@@ -636,6 +659,7 @@ async function handleBootstrapLoginComplete(bootstrapUrl: string): Promise<void>
 
     await netdSupervisor.probeNow().catch(() => undefined);
     activeBootstrapAuthUrl = null;
+    layoutViews();
     const pacScript = netdSupervisor.getPacScript();
     if (pacScript) {
       await applyProxyAcrossAllSessions(pacScript, config);
@@ -796,8 +820,76 @@ function isLoginUrl(currentUrl: string, serverUrl: string): boolean {
   }
 }
 
+function bayclawTabsFilePath(): string {
+  return path.join(app.getPath("userData"), "bayclaw-tabs.json");
+}
+
+function flushPersistBayClawTabsSync(): void {
+  if (bayclawTabsSaveTimer) {
+    clearTimeout(bayclawTabsSaveTimer);
+    bayclawTabsSaveTimer = null;
+  }
+  if (!bayclawTabs || !bayclawAuthUnlocked) return;
+  savePersistedBayClawTabs(bayclawTabsFilePath(), bayclawTabs.serialize());
+}
+
+function schedulePersistBayClawTabs(): void {
+  if (!bayclawTabs || !bayclawAuthUnlocked) return;
+  if (bayclawTabsSaveTimer) clearTimeout(bayclawTabsSaveTimer);
+  bayclawTabsSaveTimer = setTimeout(() => {
+    bayclawTabsSaveTimer = null;
+    if (!bayclawTabs || !bayclawAuthUnlocked) return;
+    savePersistedBayClawTabs(bayclawTabsFilePath(), bayclawTabs.serialize());
+  }, 250);
+  bayclawTabsSaveTimer.unref?.();
+}
+
+function clearPersistedBayClawTabsFile(): void {
+  if (bayclawTabsSaveTimer) {
+    clearTimeout(bayclawTabsSaveTimer);
+    bayclawTabsSaveTimer = null;
+  }
+  try {
+    fs.unlinkSync(bayclawTabsFilePath());
+  } catch {
+    // Missing or unreadable file is safe to ignore on sign-out.
+  }
+}
+
+function activeBayClawTabView(): WebContentsView | null {
+  const activeId = bayclawTabs?.getActiveTab()?.id;
+  if (!activeId) return null;
+  const view = bayclawTabViews.get(activeId) ?? null;
+  if (!view || view.webContents.isDestroyed()) return null;
+  return view;
+}
+
 function bayclawContents(): WebContents | null {
-  return bayclawView ? bayclawView.webContents : null;
+  const view = activeBayClawTabView();
+  return view && !view.webContents.isDestroyed() ? view.webContents : null;
+}
+
+function isBayClawTabWebContents(contents: WebContents): boolean {
+  for (const view of bayclawTabViews.values()) {
+    if (!view.webContents.isDestroyed() && view.webContents === contents) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function notifyAllBayClawTabForegrounds(): void {
+  for (const handle of bayclawTabForegrounds.values()) {
+    handle.notify();
+  }
+}
+
+function disposeAllBayClawTabViews(): void {
+  for (const handle of bayclawTabForegrounds.values()) {
+    handle.dispose();
+  }
+  bayclawTabForegrounds.clear();
+  bayclawTabViews.clear();
 }
 
 /** True only for the exact `WebContents` owning `view`; never a remote frame. */
@@ -808,6 +900,28 @@ function senderMatchesView(
   return (
     !!view && !view.webContents.isDestroyed() && sender === view.webContents
   );
+}
+
+function resolveStarUiEntryUrl(): string | null {
+  const origins = starSupervisor?.getNavigationOptions().starOrigins ?? [];
+  const currentUrl =
+    starView && !starView.webContents.isDestroyed()
+      ? starView.webContents.getURL()
+      : "";
+  if (currentUrl && origins.length > 0 && isTrustedStarOrigin(currentUrl, origins)) {
+    if (starStatus.entryUrl && isSameServerOrigin(currentUrl, starStatus.entryUrl)) {
+      return starStatus.entryUrl;
+    }
+    try {
+      return new URL(currentUrl).origin;
+    } catch {
+      // Fall through to gatewayPort / entryUrl.
+    }
+  }
+  if (starStatus.gatewayPort !== null) {
+    return `http://127.0.0.1:${starStatus.gatewayPort}`;
+  }
+  return starStatus.entryUrl;
 }
 
 /** True only when the IPC came from starView's trusted loopback/remote origin. */
@@ -974,8 +1088,6 @@ async function applyStarOwnerIdentity(
 const BAYCLAW_SESSION_PARTITION = "persist:bayclaw";
 
 function getBayClawSession(): Electron.Session {
-  const contents = bayclawView?.webContents;
-  if (contents && !contents.isDestroyed()) return contents.session;
   return session.fromPartition(BAYCLAW_SESSION_PARTITION);
 }
 
@@ -1366,19 +1478,26 @@ function currentBadgeCount(): number {
 }
 
 function applyUnreadBadge(): void {
-  const count = currentBadgeCount();
-  currentUnreadCount = count;
+  const totalUnread = currentBadgeCount() + starUnreadCount;
+  currentUnreadCount = totalUnread;
   if (process.platform === "darwin") {
-    app.dock?.setBadge(formatDockBadge(count));
+    app.dock?.setBadge(formatDockBadge(totalUnread));
   } else if (process.platform === "linux") {
     // Guarded: not every Linux desktop exposes a badge service.
     try {
-      app.setBadgeCount(count);
+      app.setBadgeCount(totalUnread);
     } catch {
       // Badge is decorative; the tray tooltip still carries the count.
     }
   }
   refreshTray();
+}
+
+function clearStarUnread(): void {
+  if (starUnreadCount === 0) return;
+  starUnreadCount = 0;
+  applyUnreadBadge();
+  broadcastBadgeSummary();
 }
 
 function clearUnreadBadgeFor(contents: WebContents): void {
@@ -1911,27 +2030,56 @@ function handleNotificationClick(
   serverUrl: string,
 ): void {
   focusMainWindow();
-  const contents = bayclawContents();
   // An unresolved source workspace must never route to the wrong one.
-  if (!payload.slug || !contents || contents.isDestroyed()) return;
+  if (!payload.slug) return;
+  const targetUrl = buildNotificationTargetUrl(payload, serverUrl);
+
+  const navigation: InboxOpenPayload = {
+    slug: payload.slug,
+    itemId: payload.itemId,
+  };
+  if (payload.chatSessionId) navigation.chatSessionId = payload.chatSessionId;
+  else if (payload.issueKey) navigation.issueKey = payload.issueKey;
+
+  if (bayclawTabs && bayclawAuthUnlocked && targetUrl) {
+    const existingTab = bayclawTabs.findByResourceKey(targetUrl);
+    if (existingTab) {
+      const wasLive = bayclawTabViews.has(existingTab.id);
+      activateBayClawTab(existingTab.id);
+      const contents = bayclawContents();
+      if (contents && !contents.isDestroyed()) {
+        if (
+          wasLive &&
+          isTrustedWebOrigin(contents.getURL(), serverUrl) &&
+          inboxOpenReadyContents.has(contents)
+        ) {
+          contents.send("shell:inbox-open", navigation);
+        } else if (contents.getURL() !== targetUrl) {
+          void contents.loadURL(targetUrl).catch(() => undefined);
+        }
+      }
+      return;
+    }
+    if (bayclawTabs.getActiveTab()?.pinned) {
+      openBayClawTab(targetUrl, { activate: true });
+      return;
+    }
+  }
+
   setActiveView("bayclaw");
+  ensureActiveBayClawTabMounted();
+  const contents = bayclawContents();
+  if (!contents || contents.isDestroyed()) return;
 
   if (
     isTrustedWebOrigin(contents.getURL(), serverUrl) &&
     inboxOpenReadyContents.has(contents)
   ) {
-    const navigation: InboxOpenPayload = {
-      slug: payload.slug,
-      itemId: payload.itemId,
-    };
-    if (payload.chatSessionId) navigation.chatSessionId = payload.chatSessionId;
-    else if (payload.issueKey) navigation.issueKey = payload.issueKey;
     contents.send("shell:inbox-open", navigation);
     return;
   }
 
   // Older web deployments have no in-app listener: fall back to a full load.
-  const targetUrl = buildNotificationTargetUrl(payload, serverUrl);
   if (targetUrl) void contents.loadURL(targetUrl).catch(() => undefined);
 }
 
@@ -1967,6 +2115,7 @@ function showNativeNotification(
 function configureContentWindow(
   win: BrowserWindow,
   contents: WebContents = win.webContents,
+  options?: { allowOpenInNewTab?: boolean },
 ): void {
   const isWindowContents = contents === win.webContents;
   installSessionPermissionHandlers(contents.session, () => currentConfig?.serverUrl ?? null);
@@ -1974,6 +2123,15 @@ function configureContentWindow(
   installContextMenu(win, {
     webContents: contents,
     getServerUrl: () => currentConfig?.serverUrl ?? null,
+    ...(options?.allowOpenInNewTab
+      ? {
+          openNewTab: (url: string) => {
+            if (bayclawAuthUnlocked && bayclawTabs) {
+              openBayClawTab(url, { activate: false });
+            }
+          },
+        }
+      : {}),
     openNewWindow: (url) => {
       createChildWindow(url);
     },
@@ -2027,6 +2185,7 @@ function installHideOnClose(win: BrowserWindow): void {
       const state = snapshotWindowState(win);
       if (state) saveWindowStateSync(windowStateFile, state);
     }
+    flushPersistBayClawTabsSync();
     event.preventDefault();
 
     if (process.platform === "darwin" && win.isFullScreen()) {
@@ -2063,10 +2222,20 @@ function attachNavigationGuards(
     if (decision === "external") void openExternalSafely(targetUrl);
   });
 
-  contents.setWindowOpenHandler(({ url }) => {
+  contents.setWindowOpenHandler(({ url, disposition }) => {
     const decision = decideWithBootstrap(url);
     if (decision === "allow") {
-      createChildWindow(url);
+      if (
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        bayclawTabs &&
+        bayclawAuthUnlocked &&
+        disposition !== "new-window"
+      ) {
+        openBayClawTab(url, { activate: disposition !== "background-tab" });
+      } else {
+        createChildWindow(url);
+      }
     } else if (decision === "external") {
       void openExternalSafely(url);
     }
@@ -2083,8 +2252,16 @@ function attachNavigationGuards(
  * Chromium's own navigation history, matching what a browser would do.
  */
 function attachNavigationGestures(win: BrowserWindow): void {
+  const historyForWindow = (): Electron.NavigationHistory | null => {
+    if (win === mainWindow) {
+      return activeContents()?.navigationHistory ?? null;
+    }
+    return win.webContents.navigationHistory;
+  };
+
   win.on("swipe", (_event, direction) => {
-    const history = win.webContents.navigationHistory;
+    const history = historyForWindow();
+    if (!history) return;
     // macOS trackpad swipe: swiping right pulls the previous page back in;
     // swiping left advances forward (matches apps/desktop navigation-gestures).
     if (direction === "right" && history.canGoBack()) history.goBack();
@@ -2092,7 +2269,8 @@ function attachNavigationGestures(win: BrowserWindow): void {
   });
 
   win.on("app-command", (_event, command) => {
-    const history = win.webContents.navigationHistory;
+    const history = historyForWindow();
+    if (!history) return;
     if (command === "browser-backward" && history.canGoBack()) history.goBack();
     else if (command === "browser-forward" && history.canGoForward()) history.goForward();
   });
@@ -2109,6 +2287,7 @@ function showLoadFailure(
   targetUrl: string,
   detail: string,
   onSettled: () => void,
+  targetContents?: WebContents,
 ): void {
   if (win.isDestroyed()) {
     onSettled();
@@ -2140,7 +2319,10 @@ function showLoadFailure(
         onSettled();
         if (win.isDestroyed()) return;
         if (result.response === 0) {
-          const contents = bayclawContents();
+          const contents =
+            targetContents && !targetContents.isDestroyed()
+              ? targetContents
+              : bayclawContents();
           if (contents && !contents.isDestroyed()) {
             void contents.loadURL(retryUrl).catch(() => undefined);
           }
@@ -2168,6 +2350,7 @@ function loadServerIntoWindow(
   win: BrowserWindow,
   contents: WebContents,
   config: ShellConfig,
+  overrideUrl?: string,
 ): void {
   let showingLoadError = false;
   let handledByDidFailLoad = false;
@@ -2178,7 +2361,11 @@ function loadServerIntoWindow(
     isSignedIn: bayclawAuthUnlocked,
   });
   activeBootstrapAuthUrl = bootstrapUrl;
-  const initialUrl = bootstrapUrl ?? config.serverUrl;
+  const preferredUrl =
+    overrideUrl && isTrustedWebOrigin(overrideUrl, config.serverUrl)
+      ? overrideUrl
+      : config.serverUrl;
+  const initialUrl = bootstrapUrl ?? preferredUrl;
 
   const shouldDeferToOfflineStar = (): boolean =>
     bayclawAuthUnlocked &&
@@ -2191,21 +2378,30 @@ function loadServerIntoWindow(
       if (!isMainFrame) return;
       // ERR_ABORTED routinely fires on redirects and rapid navigation.
       if (errorCode === -3) return;
-      if (win.isDestroyed() || showingLoadError) return;
+      if (win.isDestroyed() || contents.isDestroyed() || showingLoadError) return;
       if (shouldDeferToOfflineStar()) {
         setActiveView("star");
         return;
       }
       handledByDidFailLoad = true;
       showingLoadError = true;
-      showLoadFailure(win, config, validatedURL, errorDescription, () => {
-        showingLoadError = false;
-      });
+      showLoadFailure(
+        win,
+        config,
+        validatedURL,
+        errorDescription,
+        () => {
+          showingLoadError = false;
+        },
+        contents,
+      );
     },
   );
 
   void contents.loadURL(initialUrl).catch((error: unknown) => {
-    if (win.isDestroyed() || handledByDidFailLoad || showingLoadError) return;
+    if (win.isDestroyed() || contents.isDestroyed() || handledByDidFailLoad || showingLoadError) {
+      return;
+    }
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes("ERR_ABORTED")) return;
     if (shouldDeferToOfflineStar()) {
@@ -2213,16 +2409,452 @@ function loadServerIntoWindow(
       return;
     }
     showingLoadError = true;
-    showLoadFailure(win, config, initialUrl, message, () => {
-      showingLoadError = false;
-    });
+    showLoadFailure(
+      win,
+      config,
+      initialUrl,
+      message,
+      () => {
+        showingLoadError = false;
+      },
+      contents,
+    );
   });
 }
 
 function viewForId(viewId: DesktopViewId): WebContentsView | null {
   if (viewId === "star") return starView;
   if (viewId === "monitor") return monitorView;
-  return bayclawView;
+  return activeBayClawTabView();
+}
+
+function getBayClawTabBarState(): BayClawTabBarState {
+  if (!bayclawTabs) {
+    return {
+      tabs: [],
+      activeTabId: null,
+      canGoBack: false,
+      canGoForward: false,
+      canReopenClosed: false,
+    };
+  }
+  const history = bayclawContents()?.navigationHistory;
+  return bayclawTabs.toBarState({
+    canGoBack: history?.canGoBack() ?? false,
+    canGoForward: history?.canGoForward() ?? false,
+  });
+}
+
+function broadcastBayClawTabBarState(): void {
+  if (!bayclawTabBarView || bayclawTabBarView.webContents.isDestroyed()) return;
+  bayclawTabBarView.webContents.send(
+    "bayclaw-tabs:state-changed",
+    getBayClawTabBarState(),
+  );
+}
+
+function ensureBayClawTabBarView(win: BrowserWindow): void {
+  if (bayclawTabBarView && !bayclawTabBarView.webContents.isDestroyed()) return;
+  bayclawTabBarView = new WebContentsView({
+    webPreferences: secureWebPreferences("bayclaw-tab-bar.js"),
+  });
+  win.contentView.addChildView(bayclawTabBarView);
+  bayclawTabBarView.setVisible(false);
+  bayclawTabBarView.webContents.on("will-navigate", (event) => event.preventDefault());
+  bayclawTabBarView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  bayclawTabBarView.webContents.on("did-finish-load", () => {
+    broadcastBayClawTabBarState();
+  });
+  void writeBayClawTabBarPageFile(app.getPath("userData"))
+    .then((pagePath) => bayclawTabBarView?.webContents.loadFile(pagePath))
+    .catch(() => undefined);
+}
+
+function reconcileBayClawUrlAuth(sourceContents: WebContents): void {
+  const config = currentConfig;
+  if (!config || sourceContents.isDestroyed()) return;
+  const url = sourceContents.getURL();
+  if (!url) return;
+  if (isLoginUrl(url, config.serverUrl)) {
+    if (sourceContents !== bayclawContents()) return;
+    void readBayClawSessionCookies(config)
+      .then((cookies) => {
+        if (!hasBayClawAuthCookie(cookies)) updateBayClawAuthGate(false);
+      })
+      .catch(() => undefined);
+    return;
+  }
+  if (isTrustedWebOrigin(url, config.serverUrl)) {
+    void readBayClawSessionCookies(config)
+      .then((cookies) => {
+        if (hasBayClawAuthCookie(cookies)) updateBayClawAuthGate(true);
+      })
+      .catch(() => undefined);
+    unifiedAuth?.scheduleSync();
+  }
+}
+
+function createBayClawTabView(
+  win: BrowserWindow,
+  tab: TabRecord,
+  config: ShellConfig,
+  options?: { loadNow?: boolean; onFirstLoad?: () => void },
+): WebContentsView {
+  const view = new WebContentsView({
+    webPreferences: secureWebPreferences("index.js", {
+      partition: BAYCLAW_SESSION_PARTITION,
+      backgroundThrottling: false,
+    }),
+  });
+  win.contentView.addChildView(view);
+  view.setVisible(false);
+  attachNavigationGuards(win, view.webContents);
+  configureContentWindow(win, view.webContents, { allowOpenInNewTab: true });
+
+  const fgHandle = installViewForegroundEvents(
+    win,
+    view.webContents,
+    () => activeView === "bayclaw" && bayclawTabs?.getActiveTab()?.id === tab.id,
+    WINDOW_FOREGROUND_CHANNEL,
+  );
+  bayclawTabForegrounds.set(tab.id, fgHandle);
+  bayclawTabViews.set(tab.id, view);
+
+  const webContents = view.webContents;
+  webContents.on("did-start-loading", () => {
+    if (bayclawTabs?.updateTabLoading(tab.id, true)) {
+      broadcastBayClawTabBarState();
+    }
+  });
+  webContents.on("did-stop-loading", () => {
+    if (bayclawTabs?.updateTabLoading(tab.id, false)) {
+      broadcastBayClawTabBarState();
+    }
+  });
+  webContents.on("did-finish-load", () => {
+    if (webContents.isDestroyed()) return;
+    const loadedUrl = webContents.getURL();
+    const loadedTitle = webContents.getTitle();
+    let changed = false;
+    if (loadedUrl && bayclawTabs?.updateTabUrl(tab.id, loadedUrl)) changed = true;
+    if (loadedTitle && bayclawTabs?.updateTabTitle(tab.id, loadedTitle)) changed = true;
+    reconcileBayClawUrlAuth(webContents);
+    broadcastBayClawTabBarState();
+    if (changed) schedulePersistBayClawTabs();
+  });
+  webContents.on("did-navigate", (_event, url) => {
+    const changed = bayclawTabs?.updateTabUrl(tab.id, url) ?? false;
+    reconcileBayClawUrlAuth(webContents);
+    broadcastBayClawTabBarState();
+    if (changed) schedulePersistBayClawTabs();
+  });
+  webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+    if (!isMainFrame) return;
+    const changed = bayclawTabs?.updateTabUrl(tab.id, url) ?? false;
+    reconcileBayClawUrlAuth(webContents);
+    broadcastBayClawTabBarState();
+    if (changed) schedulePersistBayClawTabs();
+  });
+  webContents.on("page-title-updated", (_event, title) => {
+    if (bayclawTabs?.updateTabTitle(tab.id, title)) {
+      broadcastBayClawTabBarState();
+      schedulePersistBayClawTabs();
+    }
+  });
+  webContents.on("destroyed", () => {
+    if (bayclawTabViews.get(tab.id) === view) {
+      bayclawTabViews.delete(tab.id);
+    }
+    if (bayclawTabForegrounds.get(tab.id) === fgHandle) {
+      fgHandle.dispose();
+      bayclawTabForegrounds.delete(tab.id);
+    }
+    inboxOpenReadyContents.delete(webContents);
+    navigatePathReadyContents.delete(webContents);
+    clearUnreadBadgeFor(webContents);
+  });
+
+  if (options?.onFirstLoad) {
+    webContents.once("did-finish-load", options.onFirstLoad);
+  }
+  if (options?.loadNow !== false) {
+    loadServerIntoWindow(win, webContents, config, tab.url);
+  }
+  return view;
+}
+
+function destroyBayClawTabView(
+  tabId: string,
+  options?: { hibernate?: boolean },
+): void {
+  const fg = bayclawTabForegrounds.get(tabId);
+  if (fg) {
+    fg.dispose();
+    bayclawTabForegrounds.delete(tabId);
+  }
+  const view = bayclawTabViews.get(tabId);
+  if (view) {
+    bayclawTabViews.delete(tabId);
+    const contents = view.webContents;
+    inboxOpenReadyContents.delete(contents);
+    navigatePathReadyContents.delete(contents);
+    clearUnreadBadgeFor(contents);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.contentView.removeChildView(view);
+      } catch {
+        // View may already be detached.
+      }
+    }
+    if (!contents.isDestroyed()) {
+      try {
+        (contents as unknown as { close?: () => void }).close?.();
+      } catch {
+        // Best-effort cleanup of hibernated/closed tab webContents.
+      }
+    }
+  }
+  if (options?.hibernate) {
+    bayclawTabs?.markTabHibernated(tabId);
+  }
+}
+
+function evictLiveBayClawTabs(evictedIds: readonly string[]): void {
+  for (const id of evictedIds) {
+    destroyBayClawTabView(id, { hibernate: true });
+  }
+}
+
+function ensureActiveBayClawTabMounted(): void {
+  const tab = bayclawTabs?.getActiveTab();
+  if (!tab || !mainWindow || mainWindow.isDestroyed() || !currentConfig) return;
+  const existing = bayclawTabViews.get(tab.id);
+  if (!existing || existing.webContents.isDestroyed()) {
+    if (existing) bayclawTabViews.delete(tab.id);
+    createBayClawTabView(mainWindow, tab, currentConfig, { loadNow: true });
+  }
+  notifyAllBayClawTabForegrounds();
+  layoutViews();
+  if (activeView === "bayclaw" && windowForeground(mainWindow)) {
+    bayclawContents()?.focus();
+  }
+  broadcastBayClawTabBarState();
+  applyUnreadBadge();
+  broadcastBadgeSummary();
+}
+
+function openBayClawTab(
+  targetUrlOrPath: string,
+  options?: OpenTabOptions,
+): void {
+  const config = currentConfig;
+  const win = mainWindow;
+  if (!config || !win || win.isDestroyed() || !bayclawTabs) return;
+
+  const resolvedUrl = targetUrlOrPath.startsWith("/")
+    ? resolveProtocolNavigationTarget(config.serverUrl, targetUrlOrPath)
+    : targetUrlOrPath;
+  if (!resolvedUrl || !isTrustedWebOrigin(resolvedUrl, config.serverUrl)) return;
+
+  const result = bayclawTabs.openTab(resolvedUrl, { ...options, live: true });
+  evictLiveBayClawTabs(result.evictedLiveTabIds);
+
+  const existingView = bayclawTabViews.get(result.tab.id);
+  if (result.created || !existingView || existingView.webContents.isDestroyed()) {
+    if (existingView && existingView.webContents.isDestroyed()) {
+      bayclawTabViews.delete(result.tab.id);
+    }
+    createBayClawTabView(win, result.tab, config, { loadNow: true });
+  } else if (existingView.webContents.getURL() !== result.tab.url) {
+    void existingView.webContents.loadURL(result.tab.url).catch(() => undefined);
+  }
+
+  if (options?.activate !== false) {
+    if (activeView !== "bayclaw") {
+      setActiveView("bayclaw");
+    }
+    ensureActiveBayClawTabMounted();
+  } else {
+    layoutViews();
+    broadcastBayClawTabBarState();
+  }
+  schedulePersistBayClawTabs();
+}
+
+function newBayClawTab(): void {
+  const config = currentConfig;
+  if (!config || !bayclawTabs || !bayclawAuthUnlocked) return;
+  const workspaceSlug = bayclawTabs.getActiveTab()?.workspaceSlug;
+  const base = config.serverUrl.replace(/\/+$/, "");
+  const defaultUrl = workspaceSlug
+    ? `${base}/${encodeURIComponent(workspaceSlug)}`
+    : config.serverUrl;
+  openBayClawTab(defaultUrl, { activate: true });
+}
+
+function activateBayClawTab(tabId: string): void {
+  if (!bayclawTabs) return;
+  const result = bayclawTabs.activateTab(tabId);
+  if (!result) return;
+  evictLiveBayClawTabs(result.evictedLiveTabIds);
+  if (activeView !== "bayclaw") {
+    setActiveView("bayclaw");
+  }
+  ensureActiveBayClawTabMounted();
+  schedulePersistBayClawTabs();
+}
+
+function closeBayClawTab(tabId: string): void {
+  if (!bayclawTabs) return;
+  const result = bayclawTabs.closeTab(tabId);
+  if (!result) return;
+  destroyBayClawTabView(tabId);
+  evictLiveBayClawTabs(result.evictedLiveTabIds);
+  ensureActiveBayClawTabMounted();
+  schedulePersistBayClawTabs();
+}
+
+function closeBayClawTabOrHideWindow(): void {
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && !focused.isDestroyed() && focused !== mainWindow) {
+    focused.close();
+    return;
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (
+    activeView !== "bayclaw" ||
+    !bayclawAuthUnlocked ||
+    !bayclawTabs ||
+    bayclawTabs.getTabs().length <= 1
+  ) {
+    mainWindow.close();
+    return;
+  }
+  const activeTab = bayclawTabs.getActiveTab();
+  if (!activeTab) {
+    mainWindow.close();
+    return;
+  }
+  if (activeTab.pinned) {
+    // Pinned tabs stay open and do not hide the window on Cmd/Ctrl+W.
+    return;
+  }
+  closeBayClawTab(activeTab.id);
+}
+
+function reopenClosedBayClawTab(): void {
+  if (!bayclawTabs || !bayclawAuthUnlocked) return;
+  const result = bayclawTabs.reopenClosedTab();
+  if (!result) return;
+  evictLiveBayClawTabs(result.evictedLiveTabIds);
+  if (activeView !== "bayclaw") {
+    setActiveView("bayclaw");
+  }
+  ensureActiveBayClawTabMounted();
+  schedulePersistBayClawTabs();
+}
+
+function stepBayClawTab(delta: 1 | -1): void {
+  if (!bayclawTabs || !bayclawAuthUnlocked || activeView !== "bayclaw") return;
+  const result = bayclawTabs.stepTab(delta);
+  if (!result) return;
+  evictLiveBayClawTabs(result.evictedLiveTabIds);
+  ensureActiveBayClawTabMounted();
+  schedulePersistBayClawTabs();
+}
+
+function showBayClawTabContextMenu(tabId: string): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || !bayclawTabs) return;
+  const tab = bayclawTabs.getTab(tabId);
+  if (!tab) return;
+
+  const tabs = bayclawTabs.getTabs();
+  const tabIndex = tabs.findIndex((item) => item.id === tabId);
+  const canClose = !tab.pinned && tabs.length > 1;
+  const canCloseOthers = tabs.some((item) => item.id !== tabId && !item.pinned);
+  const canCloseRight =
+    tabIndex >= 0 && tabs.slice(tabIndex + 1).some((item) => !item.pinned);
+  const canReopenClosed = getBayClawTabBarState().canReopenClosed;
+
+  const menu = Menu.buildFromTemplate([
+    {
+      label: "Reload Tab",
+      click: () => {
+        const view = bayclawTabViews.get(tabId);
+        if (view && !view.webContents.isDestroyed()) {
+          view.webContents.reload();
+        } else {
+          activateBayClawTab(tabId);
+        }
+      },
+    },
+    {
+      label: "Duplicate Tab",
+      click: () => {
+        if (!bayclawTabs) return;
+        const dup = bayclawTabs.duplicateTab(tabId);
+        if (!dup) return;
+        evictLiveBayClawTabs(dup.evictedLiveTabIds);
+        ensureActiveBayClawTabMounted();
+        schedulePersistBayClawTabs();
+      },
+    },
+    {
+      label: tab.pinned ? "Unpin Tab" : "Pin Tab",
+      click: () => {
+        if (!bayclawTabs) return;
+        bayclawTabs.togglePinTab(tabId);
+        broadcastBayClawTabBarState();
+        schedulePersistBayClawTabs();
+      },
+    },
+    {
+      label: "Copy Tab URL",
+      click: () => {
+        void clipboard.writeText(tab.url).catch(() => undefined);
+      },
+    },
+    { type: "separator" },
+    {
+      label: "Close Tab",
+      enabled: canClose,
+      click: () => closeBayClawTab(tabId),
+    },
+    {
+      label: "Close Other Tabs",
+      enabled: canCloseOthers,
+      click: () => {
+        if (!bayclawTabs) return;
+        const res = bayclawTabs.closeOtherTabs(tabId);
+        for (const closedId of res.closedIds) {
+          destroyBayClawTabView(closedId);
+        }
+        ensureActiveBayClawTabMounted();
+        schedulePersistBayClawTabs();
+      },
+    },
+    {
+      label: "Close Tabs to the Right",
+      enabled: canCloseRight,
+      click: () => {
+        if (!bayclawTabs) return;
+        const res = bayclawTabs.closeTabsToRight(tabId);
+        for (const closedId of res.closedIds) {
+          destroyBayClawTabView(closedId);
+        }
+        ensureActiveBayClawTabMounted();
+        schedulePersistBayClawTabs();
+      },
+    },
+    { type: "separator" },
+    {
+      label: "Reopen Closed Tab",
+      enabled: canReopenClosed,
+      click: () => reopenClosedBayClawTab(),
+    },
+  ]);
+  menu.popup({ window: win });
 }
 
 function layoutViews(): void {
@@ -2233,6 +2865,11 @@ function layoutViews(): void {
   const nowMs = Date.now();
   pruneRecentCompleted(nowMs);
   const starNativeUiActive = isStarNativeUiActive();
+  const showBayClawTabBar =
+    bayclawAuthUnlocked &&
+    activeView === "bayclaw" &&
+    !activeBootstrapAuthUrl &&
+    (bayclawTabs?.getTabs().length ?? 0) > 0;
   const showActivityBar = shouldShowActivityBar({
     bayclawAuthUnlocked,
     railVisible,
@@ -2251,13 +2888,14 @@ function layoutViews(): void {
     !(starNativeUiActive && activeView === "star") &&
     drawerOpen;
 
+  if (showBayClawTabBar) ensureBayClawTabBarView(win);
   if (showActivityBar) ensureActivityBarView(win);
   if (showDrawer) ensureDrawerView(win);
 
   const bounds = computeViewBounds(
     { width, height },
     railVisible && railView !== null,
-    { showActivityBar, showDrawer },
+    { showBayClawTabBar, showActivityBar, showDrawer },
   );
   if (railView) {
     if (bounds.rail) {
@@ -2267,11 +2905,24 @@ function layoutViews(): void {
       railView.setVisible(false);
     }
   }
-  for (const viewId of ["bayclaw", "monitor"] as const) {
-    const view = viewForId(viewId);
-    if (!view || view.webContents.isDestroyed()) continue;
+  if (bayclawTabBarView && !bayclawTabBarView.webContents.isDestroyed()) {
+    if (bounds.tabBar) {
+      bayclawTabBarView.setBounds(bounds.tabBar);
+      bayclawTabBarView.setVisible(true);
+    } else {
+      bayclawTabBarView.setVisible(false);
+    }
+  }
+
+  const activeTabId = bayclawTabs?.getActiveTab()?.id ?? null;
+  for (const [tabId, view] of bayclawTabViews.entries()) {
+    if (view.webContents.isDestroyed()) continue;
     view.setBounds(bounds.content);
-    view.setVisible(viewId === activeView);
+    view.setVisible(activeView === "bayclaw" && tabId === activeTabId);
+  }
+  if (monitorView && !monitorView.webContents.isDestroyed()) {
+    monitorView.setBounds(bounds.content);
+    monitorView.setVisible(activeView === "monitor");
   }
 
   // The Star destination shows the live loopback page only while the runtime is
@@ -2488,6 +3139,21 @@ function ensureRailView(win: BrowserWindow): void {
     .catch(() => undefined);
 }
 
+function collapseBayClawTabsForSignOut(win: BrowserWindow, config: ShellConfig): void {
+  clearPersistedBayClawTabsFile();
+  if (!bayclawTabs) return;
+  const loginUrl = `${config.serverUrl.replace(/\/+$/, "")}/login`;
+  const { keptTab, removedTabIds } = bayclawTabs.resetToSingleTab(loginUrl);
+  for (const removedId of removedTabIds) {
+    destroyBayClawTabView(removedId);
+  }
+  const existing = bayclawTabViews.get(keptTab.id);
+  if (!existing || existing.webContents.isDestroyed()) {
+    if (existing) bayclawTabViews.delete(keptTab.id);
+    createBayClawTabView(win, keptTab, config, { loadNow: false });
+  }
+}
+
 /**
  * Enforces a single login door: while BayClaw is signed out, Star and the
  * navigation rail remain hidden regardless of Star mode (local/attached/remote)
@@ -2499,7 +3165,15 @@ function updateBayClawAuthGate(unlocked: boolean): void {
   const win = mainWindow;
   if (!config || !win || win.isDestroyed()) return;
   if (!shouldGateDesktopOnBayClawLogin(config)) {
+    if (bayclawAuthUnlocked === unlocked) return;
     bayclawAuthUnlocked = unlocked;
+    if (!unlocked) {
+      collapseBayClawTabsForSignOut(win, config);
+    }
+    layoutViews();
+    notifyAllBayClawTabForegrounds();
+    broadcastBayClawTabBarState();
+    if (unlocked) schedulePersistBayClawTabs();
     return;
   }
   if (bayclawAuthUnlocked === unlocked) return;
@@ -2526,15 +3200,19 @@ function updateBayClawAuthGate(unlocked: boolean): void {
       const landing = resolveInitialView(config, null, true);
       setActiveView(landing);
     }
+    broadcastBayClawTabBarState();
+    schedulePersistBayClawTabs();
     return;
   }
 
+  collapseBayClawTabsForSignOut(win, config);
   railVisible = false;
   drawerOpen = false;
   drawerAddress = null;
   activeView = "bayclaw";
   layoutViews();
-  bayclawForeground?.notify();
+  notifyAllBayClawTabForegrounds();
+  broadcastBayClawTabBarState();
   broadcastBadgeSummary();
   refreshTray();
 }
@@ -2594,12 +3272,27 @@ function setActiveView(viewId: DesktopViewId): void {
     if (!starView) createStarView(mainWindow, config);
   }
   if (target === "monitor") ensureMonitorView();
+  if (target === "bayclaw" && bayclawTabs) {
+    const activeTab = bayclawTabs.getActiveTab();
+    if (activeTab) {
+      const existing = bayclawTabViews.get(activeTab.id);
+      if (!existing || existing.webContents.isDestroyed()) {
+        if (existing) bayclawTabViews.delete(activeTab.id);
+        createBayClawTabView(mainWindow, activeTab, config, { loadNow: true });
+      }
+    }
+  }
   if (target !== "bayclaw" && !viewForId(target)) target = "bayclaw";
 
   activeView = target;
   lastDesktopView = target;
+  if (target === "star" && windowForeground(mainWindow) && starUnreadCount > 0) {
+    starUnreadCount = 0;
+    applyUnreadBadge();
+  }
   layoutViews();
-  bayclawForeground?.notify();
+  notifyAllBayClawTabForegrounds();
+  broadcastBayClawTabBarState();
   broadcastBadgeSummary();
   refreshTray();
   if (target === "star") void broadcastStarStatus();
@@ -2758,6 +3451,9 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
         pushStarLocalAgentsSnapshot();
       })
       .catch(() => undefined);
+    void starView.webContents
+      .executeJavaScript(renderStarReplyObserverScript())
+      .catch(() => undefined);
   });
 
   void startStar(config);
@@ -2766,6 +3462,7 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
 async function restartStar(): Promise<void> {
   const config = currentConfig;
   if (!config || config.star?.enabled !== true) return;
+  starNotificationGate.reset();
   if (starSupervisor) await starSupervisor.stop({ timeoutMs: 2500 });
   starStatus = { ...starStatus, state: "stopped", entryUrl: null };
   broadcastBadgeSummary();
@@ -3327,9 +4024,15 @@ function createMainWindow(
 
   win.on("focus", () => {
     if (process.platform === "win32") win.flashFrame(false);
+    if (activeView === "star" && starUnreadCount > 0) {
+      clearStarUnread();
+    }
   });
   win.on("show", () => {
     layoutViews();
+    if (activeView === "star" && starUnreadCount > 0) {
+      clearStarUnread();
+    }
     void flushPendingUpdatePrompt();
     void flushPendingStarUpgradePrompt();
   });
@@ -3345,9 +4048,10 @@ function createMainWindow(
   win.on("leave-full-screen", () => layoutViews());
   win.on("closed", () => {
     clearExecutionTimers();
-    bayclawForeground?.dispose();
-    bayclawForeground = null;
-    bayclawView = null;
+    flushPersistBayClawTabsSync();
+    disposeAllBayClawTabViews();
+    bayclawTabBarView = null;
+    bayclawTabs = null;
     railView = null;
     starView = null;
     starStatusView = null;
@@ -3361,25 +4065,18 @@ function createMainWindow(
   installHideOnClose(win);
   attachNavigationGestures(win);
 
-  bayclawView = new WebContentsView({
-    webPreferences: secureWebPreferences("index.js", {
-      partition: BAYCLAW_SESSION_PARTITION,
-      backgroundThrottling: false,
-    }),
-  });
-  win.contentView.addChildView(bayclawView);
-  attachNavigationGuards(win, bayclawView.webContents);
-  configureContentWindow(win, bayclawView.webContents);
-  bayclawForeground = installViewForegroundEvents(
-    win,
-    bayclawView.webContents,
-    () => activeView === "bayclaw",
-    WINDOW_FOREGROUND_CHANNEL,
-  );
-  bayclawView.webContents.once("did-finish-load", reveal);
+  bayclawTabs = bayclawAuthUnlocked
+    ? BayClawTabManager.restore(
+        loadPersistedBayClawTabs(bayclawTabsFilePath()),
+        config.serverUrl,
+      )
+    : new BayClawTabManager(config.serverUrl);
+  if (bayclawTabs.getTabs().length === 0) {
+    bayclawTabs.openTab(config.serverUrl, { activate: true, live: true });
+  }
 
-  // Unified login: watch the two session cookies and re-sync on navigation.
-  const bayclawSession = bayclawView.webContents.session;
+  // Unified login: watch the two session cookies on persist:bayclaw.
+  const bayclawSession = getBayClawSession();
   const onUnifiedAuthCookieChanged = (
     _event: unknown,
     cookie: { name?: string },
@@ -3419,29 +4116,15 @@ function createMainWindow(
       onUnifiedAuthCookieChanged,
     );
   });
-  const reconcileBayClawUrlAuth = (): void => {
-    const url = bayclawContents()?.getURL() ?? "";
-    if (!url) return;
-    if (isLoginUrl(url, config.serverUrl)) {
-      void readBayClawSessionCookies()
-        .then((cookies) => {
-          if (!hasBayClawAuthCookie(cookies)) updateBayClawAuthGate(false);
-        })
-        .catch(() => undefined);
-      return;
-    }
-    if (isTrustedWebOrigin(url, config.serverUrl)) {
-      void readBayClawSessionCookies()
-        .then((cookies) => {
-          if (hasBayClawAuthCookie(cookies)) updateBayClawAuthGate(true);
-        })
-        .catch(() => undefined);
-      unifiedAuth?.scheduleSync();
-    }
-  };
-  bayclawView.webContents.on("did-finish-load", reconcileBayClawUrlAuth);
-  bayclawView.webContents.on("did-navigate", reconcileBayClawUrlAuth);
-  bayclawView.webContents.on("did-navigate-in-page", reconcileBayClawUrlAuth);
+
+  // Mount only the active tab eagerly so cold-start speed matches single-tab.
+  const initialTab = bayclawTabs.getActiveTab() ?? bayclawTabs.getTabs()[0] ?? null;
+  const initialBayClawView = initialTab
+    ? createBayClawTabView(win, initialTab, config, {
+        loadNow: true,
+        onFirstLoad: reveal,
+      })
+    : null;
 
   if (railVisible) ensureRailView(win);
 
@@ -3451,9 +4134,8 @@ function createMainWindow(
   if (railVisible) ensureMonitorView();
 
   layoutViews();
-  loadServerIntoWindow(win, bayclawView.webContents, config);
   setActiveView(activeView);
-  if (bayclawView) scheduleStartupUpdateCheck(bayclawView.webContents);
+  if (initialBayClawView) scheduleStartupUpdateCheck(initialBayClawView.webContents);
   if (bayclawAuthUnlocked) {
     starServicesStarted = true;
     void startLocalAgents(config);
@@ -3577,8 +4259,7 @@ async function openProtocolPath(targetPath: string): Promise<void> {
 
 function openProtocolNavigate(relativePath: string): void {
   const config = currentConfig;
-  const contents = bayclawContents();
-  if (!config || !contents || contents.isDestroyed()) {
+  if (!config || !mainWindow || mainWindow.isDestroyed() || !bayclawTabs) {
     pendingProtocolActions.push({ kind: "navigate", path: relativePath });
     return;
   }
@@ -3590,7 +4271,37 @@ function openProtocolNavigate(relativePath: string): void {
     return;
   }
 
+  const targetUrl = resolveProtocolNavigationTarget(config.serverUrl, relativePath);
+  if (targetUrl && isTrustedWebOrigin(targetUrl, config.serverUrl)) {
+    const existingTab = bayclawTabs.findByResourceKey(targetUrl);
+    if (existingTab) {
+      const wasLive = bayclawTabViews.has(existingTab.id);
+      activateBayClawTab(existingTab.id);
+      const contents = bayclawContents();
+      if (contents && !contents.isDestroyed() && existingTab.url !== targetUrl) {
+        if (
+          wasLive &&
+          isTrustedWebOrigin(contents.getURL(), config.serverUrl) &&
+          navigatePathReadyContents.has(contents)
+        ) {
+          contents.send("shell:navigate-path", relativePath);
+        } else {
+          void contents.loadURL(targetUrl).catch(() => undefined);
+        }
+      }
+      return;
+    }
+
+    if (bayclawTabs.getActiveTab()?.pinned) {
+      openBayClawTab(targetUrl, { activate: true });
+      return;
+    }
+  }
+
   setActiveView("bayclaw");
+  ensureActiveBayClawTabMounted();
+  const contents = bayclawContents();
+  if (!contents || contents.isDestroyed()) return;
 
   if (
     isTrustedWebOrigin(contents.getURL(), config.serverUrl) &&
@@ -3600,7 +4311,6 @@ function openProtocolNavigate(relativePath: string): void {
     return;
   }
 
-  const targetUrl = resolveProtocolNavigationTarget(config.serverUrl, relativePath);
   if (targetUrl && isTrustedWebOrigin(targetUrl, config.serverUrl)) {
     void contents.loadURL(targetUrl).catch(() => undefined);
   }
@@ -3636,9 +4346,12 @@ function flushPendingProtocolPaths(): void {
  */
 function destroyMainWindowPreservingState(): void {
   clearExecutionTimers();
+  flushPersistBayClawTabsSync();
   if (!mainWindow || mainWindow.isDestroyed()) {
+    disposeAllBayClawTabViews();
     mainWindow = null;
-    bayclawView = null;
+    bayclawTabBarView = null;
+    bayclawTabs = null;
     railView = null;
     starView = null;
     starStatusView = null;
@@ -3651,11 +4364,11 @@ function destroyMainWindowPreservingState(): void {
     const state = snapshotWindowState(mainWindow);
     if (state) saveWindowStateSync(windowStateFile, state);
   }
-  bayclawForeground?.dispose();
-  bayclawForeground = null;
+  disposeAllBayClawTabViews();
   mainWindow.destroy();
   mainWindow = null;
-  bayclawView = null;
+  bayclawTabBarView = null;
+  bayclawTabs = null;
   railView = null;
   starView = null;
   starStatusView = null;
@@ -4058,6 +4771,8 @@ async function applyConfig(config: ShellConfig): Promise<void> {
   // Banners and pending updates from the previous server must not carry over.
   notificationSessionGeneration += 1;
   notificationGate.reset();
+  starNotificationGate.reset();
+  starUnreadCount = 0;
   inboxOpenReadyContents.clear();
   unreadBadgeCounts.clear();
   availableUpdateVersion = null;
@@ -4152,6 +4867,27 @@ function registerIpcHandlers(): void {
     },
   );
 
+  ipcMain.on("shell:open-tab", (event, rawPath: unknown, rawOptions: unknown) => {
+    const config = currentConfig;
+    if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
+      return;
+    }
+    if (!event.sender || event.sender === setupWindow?.webContents) return;
+    if (!bayclawAuthUnlocked || !bayclawTabs) return;
+    if (typeof rawPath !== "string") return;
+    const safePath = normalizeSafeNavigationPath(rawPath);
+    if (!safePath) return;
+
+    const opts: OpenTabOptions = {};
+    if (rawOptions && typeof rawOptions === "object" && !Array.isArray(rawOptions)) {
+      const record = rawOptions as Record<string, unknown>;
+      if (typeof record.title === "string") opts.title = record.title;
+      if (typeof record.activate === "boolean") opts.activate = record.activate;
+      if (typeof record.dedupe === "boolean") opts.dedupe = record.dedupe;
+    }
+    openBayClawTab(safePath, opts);
+  });
+
   ipcMain.handle("shell:download-url", (event, rawUrl: unknown): void => {
     const config = currentConfig;
     if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
@@ -4192,12 +4928,15 @@ function registerIpcHandlers(): void {
     if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
       return false;
     }
-    const contents = bayclawContents();
-    if (contents && event.sender === contents) {
-      return activeView === "bayclaw" && windowForeground(mainWindow);
+    if (isBayClawTabWebContents(event.sender)) {
+      return (
+        event.sender === bayclawContents() &&
+        activeView === "bayclaw" &&
+        windowForeground(mainWindow)
+      );
     }
     const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win === setupWindow) return false;
+    if (!win || win === setupWindow || win === mainWindow) return false;
     return windowForeground(win);
   });
 
@@ -4444,6 +5183,80 @@ function registerIpcHandlers(): void {
     openTeamLogin();
   });
 
+  // BayClaw multi-tab bar bridge: reachable only from the local tab bar view.
+  ipcMain.handle("bayclaw-tabs:get-state", (event): BayClawTabBarState => {
+    if (!senderMatchesView(event.sender, bayclawTabBarView)) {
+      return {
+        tabs: [],
+        activeTabId: null,
+        canGoBack: false,
+        canGoForward: false,
+        canReopenClosed: false,
+      };
+    }
+    return getBayClawTabBarState();
+  });
+
+  ipcMain.on("bayclaw-tabs:activate", (event, rawTabId: unknown) => {
+    if (!senderMatchesView(event.sender, bayclawTabBarView)) return;
+    if (typeof rawTabId !== "string" || !rawTabId) return;
+    activateBayClawTab(rawTabId);
+  });
+
+  ipcMain.on("bayclaw-tabs:close", (event, rawTabId: unknown) => {
+    if (!senderMatchesView(event.sender, bayclawTabBarView)) return;
+    if (typeof rawTabId !== "string" || !rawTabId) return;
+    closeBayClawTab(rawTabId);
+  });
+
+  ipcMain.on("bayclaw-tabs:new", (event) => {
+    if (!senderMatchesView(event.sender, bayclawTabBarView)) return;
+    newBayClawTab();
+  });
+
+  ipcMain.on("bayclaw-tabs:move", (event, rawTabId: unknown, rawToIndex: unknown) => {
+    if (!senderMatchesView(event.sender, bayclawTabBarView)) return;
+    if (typeof rawTabId !== "string" || !rawTabId) return;
+    if (typeof rawToIndex !== "number" || !Number.isFinite(rawToIndex)) return;
+    if (bayclawTabs?.moveTab(rawTabId, rawToIndex)) {
+      broadcastBayClawTabBarState();
+      schedulePersistBayClawTabs();
+    }
+  });
+
+  ipcMain.on("bayclaw-tabs:context-menu", (event, rawTabId: unknown) => {
+    if (!senderMatchesView(event.sender, bayclawTabBarView)) return;
+    if (typeof rawTabId !== "string" || !rawTabId) return;
+    showBayClawTabContextMenu(rawTabId);
+  });
+
+  ipcMain.on("bayclaw-tabs:go-back", (event) => {
+    if (!senderMatchesView(event.sender, bayclawTabBarView)) return;
+    const contents = bayclawContents();
+    if (contents && !contents.isDestroyed()) {
+      if (contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
+      contents.focus();
+    }
+  });
+
+  ipcMain.on("bayclaw-tabs:go-forward", (event) => {
+    if (!senderMatchesView(event.sender, bayclawTabBarView)) return;
+    const contents = bayclawContents();
+    if (contents && !contents.isDestroyed()) {
+      if (contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
+      contents.focus();
+    }
+  });
+
+  ipcMain.on("bayclaw-tabs:reload", (event) => {
+    if (!senderMatchesView(event.sender, bayclawTabBarView)) return;
+    const contents = bayclawContents();
+    if (contents && !contents.isDestroyed()) {
+      contents.reload();
+      contents.focus();
+    }
+  });
+
   // Rail bridge: reachable only from the local rail view.
   ipcMain.handle("chrome:get-state", (event): ShellViewBadgeSummary => {
     if (!senderMatchesView(event.sender, railView)) {
@@ -4680,13 +5493,28 @@ function registerIpcHandlers(): void {
 
   ipcMain.on("star:show-notification", (event, value: unknown) => {
     if (!isTrustedStarSender(event)) return;
-    if (!value || typeof value !== "object") return;
-    const record = value as Record<string, unknown>;
-    if (typeof record.title !== "string" || typeof record.body !== "string") return;
-    if (!Notification.isSupported()) return;
+    const payload = parseStarNotificationPayload(value);
+    if (!payload || !Notification.isSupported()) return;
+
+    const entryUrl = resolveStarUiEntryUrl();
+    const currentStarUrl =
+      starView && !starView.webContents.isDestroyed()
+        ? starView.webContents.getURL()
+        : "";
+    const suppressed =
+      activeView === "star" &&
+      windowForeground(mainWindow) &&
+      isViewingStarNotificationDestination(currentStarUrl, payload, entryUrl);
+    if (!starNotificationGate.shouldShow(payload.id, suppressed)) return;
+
+    starUnreadCount += 1;
+    applyUnreadBadge();
+    broadcastBadgeSummary();
+
+    const notificationGeneration = notificationSessionGeneration;
     const notification = new Notification({
-      title: record.title,
-      body: record.body,
+      title: payload.title,
+      body: payload.body,
     });
     const release = (): void => {
       activeNotifications.delete(notification);
@@ -4695,16 +5523,54 @@ function registerIpcHandlers(): void {
     notification.on("failed", release);
     notification.on("click", () => {
       release();
+      if (notificationGeneration !== notificationSessionGeneration) return;
       focusMainWindow();
       setActiveView("star");
+      starUnreadCount = 0;
+      applyUnreadBadge();
+      broadcastBadgeSummary();
+
+      if (!payload.sessionKey) return;
+      const liveEntryUrl = resolveStarUiEntryUrl() ?? entryUrl;
+      const fallbackPath = buildStarSessionPath(payload.sessionKey, payload.agentId);
+      const targetUrl = liveEntryUrl
+        ? buildStarSessionUrl(liveEntryUrl, payload.sessionKey, payload.agentId)
+        : null;
+      let targetPath = fallbackPath;
+      if (targetUrl) {
+        try {
+          const parsedTarget = new URL(targetUrl);
+          targetPath = `${parsedTarget.pathname}${parsedTarget.search}${parsedTarget.hash}`;
+        } catch {
+          targetPath = fallbackPath;
+        }
+      }
+
+      if (starView && !starView.webContents.isDestroyed()) {
+        const starCurrentUrl = starView.webContents.getURL();
+        if (
+          liveEntryUrl &&
+          targetPath &&
+          isSameServerOrigin(starCurrentUrl, liveEntryUrl)
+        ) {
+          starView.webContents.send("star:navigate-session-path", targetPath);
+        } else if (targetUrl) {
+          void starView.webContents.loadURL(targetUrl).catch(() => undefined);
+        }
+      }
     });
     rememberActiveNotification(notification);
     notification.show();
+
+    if (process.platform === "win32" && !windowForeground(mainWindow)) {
+      mainWindow?.flashFrame(true);
+    }
   });
 
   ipcMain.on("star:set-unread-badge", (event, rawCount: unknown) => {
     if (!isTrustedStarSender(event)) return;
     starUnreadCount = normalizeBadgeCount(rawCount);
+    applyUnreadBadge();
     broadcastBadgeSummary();
   });
 
@@ -6448,6 +7314,11 @@ function buildApplicationMenu(): void {
         void openCurrentPageInBrowser();
       },
       selectView: (view) => setActiveView(view),
+      newTab: () => newBayClawTab(),
+      closeActiveTabOrWindow: () => closeBayClawTabOrHideWindow(),
+      reopenClosedTab: () => reopenClosedBayClawTab(),
+      selectNextTab: () => stepBayClawTab(1),
+      selectPreviousTab: () => stepBayClawTab(-1),
     },
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -6562,6 +7433,7 @@ if (!gotSingleInstanceLock) {
   app.on("before-quit", () => {
     isQuitting = true;
     flushWindowState();
+    flushPersistBayClawTabsSync();
     stopUpdateScheduler();
     stopUnifiedAuth();
     stopManagedCapabilities();

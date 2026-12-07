@@ -198,3 +198,82 @@ describe("WebNavigationProvider desktop deep-link navigation", () => {
     expect(router.push).toHaveBeenCalledWith("/acme/issues/MUL-77#comment-4");
   });
 });
+
+describe("WebNavigationProvider desktop multi-tab bridge", () => {
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).desktopAPI;
+    vi.restoreAllMocks();
+  });
+
+  it("keeps openInNewTab undefined in plain browsers without desktopAPI.openTab", () => {
+    const adapter = renderAdapter();
+    expect(adapter().openInNewTab).toBeUndefined();
+  });
+
+  it("exposes openInNewTab after mount when desktopAPI.openTab is present and validates paths", () => {
+    const openTab = vi.fn();
+    Object.defineProperty(window, "desktopAPI", {
+      configurable: true,
+      value: {
+        shellKind: "thin",
+        openTab,
+      },
+    });
+
+    const adapter = renderAdapter();
+    expect(adapter().openInNewTab).toBeTypeOf("function");
+
+    adapter().openInNewTab?.("/acme/issues/MUL-42", "MUL-42", { activate: true });
+    adapter().openInNewTab?.("/acme/inbox?open_in_app=1#top");
+    adapter().openInNewTab?.("https://evil.example/phish", "Evil", { activate: true });
+    adapter().openInNewTab?.("//evil.example/phish");
+
+    expect(openTab).toHaveBeenCalledTimes(2);
+    expect(openTab).toHaveBeenNthCalledWith(1, "/acme/issues/MUL-42", {
+      title: "MUL-42",
+      activate: true,
+    });
+    expect(openTab).toHaveBeenNthCalledWith(2, "/acme/inbox#top", {
+      activate: false,
+    });
+  });
+
+  it("routes multica:navigate background-tab and foreground-tab events to desktopAPI.openTab instead of window.open", () => {
+    const openTab = vi.fn();
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    Object.defineProperty(window, "desktopAPI", {
+      configurable: true,
+      value: {
+        shellKind: "thin",
+        openTab,
+      },
+    });
+
+    renderAdapter();
+
+    window.dispatchEvent(
+      new CustomEvent("multica:navigate", {
+        detail: { path: "/acme/issues/MUL-8", disposition: "background-tab" },
+      }),
+    );
+    window.dispatchEvent(
+      new CustomEvent("multica:navigate", {
+        detail: { path: "/acme/issues/MUL-9", disposition: "foreground-tab" },
+      }),
+    );
+    window.dispatchEvent(
+      new CustomEvent("multica:navigate", {
+        detail: { path: "//evil.example/bad", disposition: "foreground-tab" },
+      }),
+    );
+
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(openTab).toHaveBeenCalledTimes(2);
+    expect(openTab).toHaveBeenNthCalledWith(1, "/acme/issues/MUL-8", {
+      activate: false,
+    });
+    expect(openTab).toHaveBeenNthCalledWith(2, "/acme/issues/MUL-9", {
+      activate: true,
+    });
+  });
+});

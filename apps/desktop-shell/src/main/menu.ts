@@ -11,6 +11,11 @@ export interface ApplicationMenuActions {
   copyCurrentUrl: () => void;
   openCurrentPageInBrowser: () => void;
   selectView?: (view: DesktopViewId) => void;
+  newTab?: () => void;
+  closeActiveTabOrWindow?: () => void;
+  reopenClosedTab?: () => void;
+  selectNextTab?: () => void;
+  selectPreviousTab?: () => void;
 }
 
 export interface BuildApplicationMenuOptions {
@@ -96,6 +101,62 @@ function navigateMenu(
   };
 }
 
+function tabMenu(
+  actions: ApplicationMenuActions,
+): MenuItemConstructorOptions | null {
+  const lifecycleItems: MenuItemConstructorOptions[] = [];
+  if (actions.newTab) {
+    lifecycleItems.push({
+      label: "New Tab",
+      accelerator: "CmdOrCtrl+T",
+      click: () => actions.newTab?.(),
+    });
+  }
+  if (actions.closeActiveTabOrWindow) {
+    lifecycleItems.push({
+      label: "Close Tab",
+      accelerator: "CmdOrCtrl+W",
+      click: () => actions.closeActiveTabOrWindow?.(),
+    });
+  }
+  if (actions.reopenClosedTab) {
+    lifecycleItems.push({
+      label: "Reopen Closed Tab",
+      accelerator: "CmdOrCtrl+Shift+T",
+      click: () => actions.reopenClosedTab?.(),
+    });
+  }
+
+  const cycleItems: MenuItemConstructorOptions[] = [];
+  if (actions.selectNextTab) {
+    cycleItems.push({
+      label: "Next Tab",
+      accelerator: "Ctrl+Tab",
+      click: () => actions.selectNextTab?.(),
+    });
+  }
+  if (actions.selectPreviousTab) {
+    cycleItems.push({
+      label: "Previous Tab",
+      accelerator: "Ctrl+Shift+Tab",
+      click: () => actions.selectPreviousTab?.(),
+    });
+  }
+
+  if (lifecycleItems.length === 0 && cycleItems.length === 0) return null;
+
+  const submenu: MenuItemConstructorOptions[] = [...lifecycleItems];
+  if (lifecycleItems.length > 0 && cycleItems.length > 0) {
+    submenu.push({ type: "separator" });
+  }
+  submenu.push(...cycleItems);
+
+  return {
+    label: "Tab",
+    submenu,
+  };
+}
+
 function appMenu(
   isMac: boolean,
   appName: string,
@@ -133,7 +194,7 @@ function appMenu(
         syncCliAndSkills,
         ...unifiedLoginItems,
         { type: "separator" },
-        { role: "close" },
+        ...(actions.closeActiveTabOrWindow ? [] : [{ role: "close" as const }]),
         { role: "quit" },
       ],
     };
@@ -168,11 +229,13 @@ export function buildApplicationMenuTemplate(
 ): MenuItemConstructorOptions[] {
   const { platform, appName, actions } = options;
   const isMac = platform === "darwin";
+  const tabs = tabMenu(actions);
   return [
     appMenu(isMac, appName, actions),
     { role: "editMenu" },
     viewMenu(actions, options.starEnabled),
     navigateMenu(isMac, actions),
+    ...(tabs ? [tabs] : []),
     { role: "windowMenu" },
   ];
 }
