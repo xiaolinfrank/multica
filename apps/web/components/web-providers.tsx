@@ -11,6 +11,7 @@ import packageJson from "../package.json";
 import { LocaleBundle } from "@/components/i18n/locale-bundle";
 import { WebNavigationProvider } from "@/platform/navigation";
 import { WebScrollRestorationProvider } from "@/platform/scroll-restoration";
+import { OpenInAppPrompt } from "@/components/open-in-app-prompt";
 import {
   setLoggedInCookie,
   clearLoggedInCookie,
@@ -117,6 +118,7 @@ export function WebProviders({
           >
             <WebNavigationProvider>
               <WebScrollRestorationProvider>{children}</WebScrollRestorationProvider>
+              <OpenInAppPrompt locale={locale} />
               {process.env.NODE_ENV === "development" && devToolbarApiUrl && (
                 <WebDevToolbar apiUrl={devToolbarApiUrl} />
               )}

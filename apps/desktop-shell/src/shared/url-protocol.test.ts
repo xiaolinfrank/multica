@@ -5,8 +5,11 @@ import {
   extractProtocolUrlFromArgv,
   isSameServerOrigin,
   isValidServerUrl,
+  normalizeSafeNavigationPath,
   normalizeServerUrl,
   parseBayclawOpenUrl,
+  parseBayclawProtocolUrl,
+  resolveProtocolNavigationTarget,
   serverOrigin,
 } from "./url-protocol";
 
@@ -196,5 +199,85 @@ describe("extractProtocolUrlFromArgv", () => {
     expect(extractProtocolUrlFromArgv([])).toBeNull();
     expect(extractProtocolUrlFromArgv(["--url=https://bayclaw.example.com"])).toBeNull();
     expect(extractProtocolUrlFromArgv(["bayclaw-open:/open?path=x"])).toBeNull();
+  });
+});
+
+describe("parseBayclawProtocolUrl & navigation safety", () => {
+  it("parses bayclaw-open://open as open-path and bayclaw-open://navigate as navigate", () => {
+    expect(
+      parseBayclawProtocolUrl(
+        `${PROTOCOL_SCHEME}://open?path=${encodeURIComponent("/Volumes/Share/Doc")}`,
+      ),
+    ).toEqual({ kind: "open-path", path: "/Volumes/Share/Doc" });
+
+    expect(
+      parseBayclawProtocolUrl(
+        `${PROTOCOL_SCHEME}://navigate?path=${encodeURIComponent("/team/issues/MUL-42?tab=activity#comment-9")}`,
+      ),
+    ).toEqual({
+      kind: "navigate",
+      path: "/team/issues/MUL-42?tab=activity#comment-9",
+    });
+  });
+
+  it("ignores smuggled host or url params on navigate links", () => {
+    expect(
+      parseBayclawProtocolUrl(
+        `${PROTOCOL_SCHEME}://navigate?url=https://evil.example&host=evil.example&path=${encodeURIComponent("/team/inbox")}`,
+      ),
+    ).toEqual({ kind: "navigate", path: "/team/inbox" });
+  });
+
+  it("rejects protocol-relative, backslash, scheme, control-char, and oversized navigation paths", () => {
+    for (const bad of [
+      "",
+      "   ",
+      "team/issues/1",
+      "//evil.example/phish",
+      "/\\evil.example/phish",
+      "https://evil.example/team",
+      "javascript:alert(1)",
+      "/team/issues\u0000/1",
+      "/team/issues\n/1",
+      `/${"a".repeat(2048)}`,
+    ]) {
+      expect(normalizeSafeNavigationPath(bad)).toBeNull();
+      expect(
+        parseBayclawProtocolUrl(
+          `${PROTOCOL_SCHEME}://navigate?path=${encodeURIComponent(bad)}`,
+        ),
+      ).toBeNull();
+    }
+  });
+
+  it("resolves navigation targets strictly within the configured server origin and subpath", () => {
+    expect(
+      resolveProtocolNavigationTarget(
+        "https://bayclaw.example.com",
+        "/team/issues/MUL-7?view=full#c1",
+      ),
+    ).toBe("https://bayclaw.example.com/team/issues/MUL-7?view=full#c1");
+
+    expect(
+      resolveProtocolNavigationTarget(
+        "https://bayclaw.example.com/app",
+        "/team/inbox",
+      ),
+    ).toBe("https://bayclaw.example.com/app/team/inbox");
+
+    // Avoid double-prefixing when the handed-off path already carries the base subpath.
+    expect(
+      resolveProtocolNavigationTarget(
+        "https://bayclaw.example.com/app",
+        "/app/team/inbox",
+      ),
+    ).toBe("https://bayclaw.example.com/app/team/inbox");
+
+    expect(
+      resolveProtocolNavigationTarget(
+        "https://bayclaw.example.com",
+        "//evil.example/steal",
+      ),
+    ).toBeNull();
   });
 });
