@@ -43,6 +43,8 @@ func TestLoadConfig_FullAndFallbacks(t *testing.T) {
 		"AI_GATEWAY_ENABLED":                "true",
 		"AI_GATEWAY_LLM_BASE_URL":           "http://127.0.0.1:3425/v1/",
 		"AI_GATEWAY_LLM_API_KEY":            "upstream-llm-key",
+		"AI_GATEWAY_UPSTREAM_USER_AGENT":    "openclaw/2026.11.1",
+		"AI_GATEWAY_UPSTREAM_HEADERS_JSON":  `{"X-App":"cli","x-stainless-lang":"js"}`,
 		"AI_GATEWAY_LLM_MODELS_JSON":        `[{"id":"group/star-chat","name":"Star Chat","api":"openai-completions","contextWindow":200000,"reasoning":true,"input":["text","image"],"default":true}]`,
 		"AI_GATEWAY_EMBEDDING_MODEL":        "vendor/text-embedding-4b",
 		"AI_GATEWAY_EMBEDDING_DIMENSIONS":   "2560",
@@ -71,6 +73,12 @@ func TestLoadConfig_FullAndFallbacks(t *testing.T) {
 	if cfg.EffectiveEmbeddingAPIKey() != "upstream-llm-key" {
 		t.Fatalf("EffectiveEmbeddingAPIKey = %q", cfg.EffectiveEmbeddingAPIKey())
 	}
+	if cfg.UpstreamUserAgent != "openclaw/2026.11.1" {
+		t.Fatalf("UpstreamUserAgent = %q, want openclaw/2026.11.1", cfg.UpstreamUserAgent)
+	}
+	if cfg.UpstreamHeaders["X-App"] != "cli" || cfg.UpstreamHeaders["X-Stainless-Lang"] != "js" {
+		t.Fatalf("unexpected UpstreamHeaders = %#v", cfg.UpstreamHeaders)
+	}
 	if cfg.EmbeddingDimensions != 2560 {
 		t.Fatalf("EmbeddingDimensions = %d, want 2560", cfg.EmbeddingDimensions)
 	}
@@ -98,6 +106,12 @@ func TestLoadConfig_ValidationErrors(t *testing.T) {
 		{"negative daily tokens", map[string]string{"AI_GATEWAY_DEFAULT_DAILY_TOKENS": "-10"}},
 		{"negative daily searches", map[string]string{"AI_GATEWAY_DEFAULT_DAILY_SEARCHES": "-5"}},
 		{"unsupported search provider", map[string]string{"AI_GATEWAY_SEARCH_PROVIDER": "unknown-provider"}},
+		{"invalid upstream user agent crlf", map[string]string{"AI_GATEWAY_UPSTREAM_USER_AGENT": "openclaw\r\nX-Injected: 1"}},
+		{"invalid upstream headers json", map[string]string{"AI_GATEWAY_UPSTREAM_HEADERS_JSON": `{bad`}},
+		{"reserved upstream header authorization", map[string]string{"AI_GATEWAY_UPSTREAM_HEADERS_JSON": `{"Authorization":"Bearer hijack"}`}},
+		{"reserved upstream header x-api-key", map[string]string{"AI_GATEWAY_UPSTREAM_HEADERS_JSON": `{"x-api-key":"hijack"}`}},
+		{"invalid upstream header name", map[string]string{"AI_GATEWAY_UPSTREAM_HEADERS_JSON": `{"Bad Header":"v"}`}},
+		{"invalid upstream header value crlf", map[string]string{"AI_GATEWAY_UPSTREAM_HEADERS_JSON": `{"X-App":"cli\nInjected: 1"}`}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

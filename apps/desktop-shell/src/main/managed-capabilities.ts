@@ -671,6 +671,7 @@ export async function applyManagedCapabilitiesToOpenClawConfig(
             ? { reasoning: model.reasoning }
             : {}),
           ...(Array.isArray(model.input) ? { input: [...model.input] } : {}),
+          compat: { sendSessionAffinityHeaders: true },
         }))
       : [];
     providers[MANAGED_PROVIDER_ID] = {

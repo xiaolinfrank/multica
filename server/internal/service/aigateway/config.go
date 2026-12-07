@@ -56,6 +56,8 @@ type Config struct {
 	LLMBaseURL           string
 	LLMAPIKey            string
 	LLMModels            []ModelDescriptor
+	UpstreamUserAgent    string
+	UpstreamHeaders      map[string]string
 	EmbeddingBaseURL     string
 	EmbeddingAPIKey      string
 	EmbeddingModel       string
@@ -83,6 +85,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		Enabled:              parseBoolEnv(getenv("AI_GATEWAY_ENABLED")),
 		LLMBaseURL:           strings.TrimRight(strings.TrimSpace(getenv("AI_GATEWAY_LLM_BASE_URL")), "/"),
 		LLMAPIKey:            strings.TrimSpace(getenv("AI_GATEWAY_LLM_API_KEY")),
+		UpstreamUserAgent:    strings.TrimSpace(getenv("AI_GATEWAY_UPSTREAM_USER_AGENT")),
 		EmbeddingBaseURL:     strings.TrimRight(strings.TrimSpace(getenv("AI_GATEWAY_EMBEDDING_BASE_URL")), "/"),
 		EmbeddingAPIKey:      strings.TrimSpace(getenv("AI_GATEWAY_EMBEDDING_API_KEY")),
 		EmbeddingModel:       NormalizeModelID(getenv("AI_GATEWAY_EMBEDDING_MODEL")),
@@ -104,6 +107,22 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("parse AI_GATEWAY_LLM_MODELS_JSON: %w", err)
 		}
 		cfg.LLMModels = normalizeModelDescriptors(parsed)
+	}
+
+	if cfg.UpstreamUserAgent != "" && hasHeaderValueControlChars(cfg.UpstreamUserAgent) {
+		return Config{}, fmt.Errorf("parse AI_GATEWAY_UPSTREAM_USER_AGENT: contains invalid control characters")
+	}
+
+	if rawHeaders := strings.TrimSpace(getenv("AI_GATEWAY_UPSTREAM_HEADERS_JSON")); rawHeaders != "" {
+		var parsed map[string]string
+		if err := json.Unmarshal([]byte(rawHeaders), &parsed); err != nil {
+			return Config{}, fmt.Errorf("parse AI_GATEWAY_UPSTREAM_HEADERS_JSON: %w", err)
+		}
+		validated, err := validateUpstreamHeaders(parsed)
+		if err != nil {
+			return Config{}, fmt.Errorf("parse AI_GATEWAY_UPSTREAM_HEADERS_JSON: %w", err)
+		}
+		cfg.UpstreamHeaders = validated
 	}
 
 	if rawDims := strings.TrimSpace(getenv("AI_GATEWAY_EMBEDDING_DIMENSIONS")); rawDims != "" {
@@ -208,6 +227,14 @@ type Service struct {
 // NewService builds a ready-to-use AI gateway service from cfg.
 func NewService(cfg Config) *Service {
 	cfg.LLMBaseURL = strings.TrimRight(strings.TrimSpace(cfg.LLMBaseURL), "/")
+	cfg.UpstreamUserAgent = strings.TrimSpace(cfg.UpstreamUserAgent)
+	if len(cfg.UpstreamHeaders) > 0 {
+		if sanitized, err := validateUpstreamHeaders(cfg.UpstreamHeaders); err == nil {
+			cfg.UpstreamHeaders = sanitized
+		} else {
+			cfg.UpstreamHeaders = nil
+		}
+	}
 	cfg.EmbeddingBaseURL = strings.TrimRight(strings.TrimSpace(cfg.EmbeddingBaseURL), "/")
 	cfg.EmbeddingModel = NormalizeModelID(cfg.EmbeddingModel)
 	cfg.SearchProvider = strings.ToLower(strings.TrimSpace(cfg.SearchProvider))
@@ -358,4 +385,83 @@ func normalizeModelDescriptors(in []ModelDescriptor) []ModelDescriptor {
 		})
 	}
 	return out
+}
+
+var reservedUpstreamHeaders = map[string]struct{}{
+	"authorization":       {},
+	"connection":          {},
+	"content-length":      {},
+	"cookie":              {},
+	"host":                {},
+	"keep-alive":          {},
+	"proxy-authenticate":  {},
+	"proxy-authorization": {},
+	"te":                  {},
+	"trailer":             {},
+	"transfer-encoding":   {},
+	"upgrade":             {},
+	"x-actor-source":      {},
+	"x-agent-id":          {},
+	"x-api-key":           {},
+	"x-user-id":           {},
+	"x-workspace-id":      {},
+}
+
+func hasHeaderValueControlChars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 0x20 && c != '\t') || c == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func isValidHeaderToken(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if isAlphaNum {
+			continue
+		}
+		switch c {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func validateUpstreamHeaders(raw map[string]string) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(raw))
+	for rawKey, rawVal := range raw {
+		key := strings.TrimSpace(rawKey)
+		if !isValidHeaderToken(key) {
+			return nil, fmt.Errorf("invalid header name %q", rawKey)
+		}
+		lower := strings.ToLower(key)
+		if _, forbidden := reservedUpstreamHeaders[lower]; forbidden {
+			return nil, fmt.Errorf("header %q is reserved and cannot be configured", key)
+		}
+		val := strings.TrimSpace(rawVal)
+		if hasHeaderValueControlChars(val) {
+			return nil, fmt.Errorf("header %q value contains invalid control characters", key)
+		}
+		if val == "" {
+			continue
+		}
+		out[http.CanonicalHeaderKey(key)] = val
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }

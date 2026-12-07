@@ -586,23 +586,7 @@ func (h *Handler) forwardAndTrackUpstream(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Copy only safe client protocol headers; explicitly exclude Authorization,
-	// Cookie, X-User-ID, X-Api-Key, and all internal actor headers.
-	copyHeaderIfPresent(r.Header, upstreamReq.Header, "Content-Type")
-	if upstreamReq.Header.Get("Content-Type") == "" {
-		upstreamReq.Header.Set("Content-Type", "application/json")
-	}
-	copyHeaderIfPresent(r.Header, upstreamReq.Header, "Accept")
-	copyHeaderIfPresent(r.Header, upstreamReq.Header, "Anthropic-Version")
-	copyHeaderIfPresent(r.Header, upstreamReq.Header, "Anthropic-Beta")
-	copyHeaderIfPresent(r.Header, upstreamReq.Header, "OpenAI-Beta")
-
-	if spec.APIKey != "" {
-		upstreamReq.Header.Set("Authorization", "Bearer "+spec.APIKey)
-		if spec.IsAnthropic {
-			upstreamReq.Header.Set("x-api-key", spec.APIKey)
-		}
-	}
+	applyUpstreamForwardHeaders(r.Header, upstreamReq.Header, svc.Config, spec.APIKey, spec.IsAnthropic)
 
 	client := svc.LLMHTTPClient
 	if client == nil {
@@ -1200,6 +1184,69 @@ func copyHeaderIfPresent(src, dst http.Header, name string) {
 	if vals := src.Values(name); len(vals) > 0 {
 		for _, v := range vals {
 			dst.Add(name, v)
+		}
+	}
+}
+
+// applyUpstreamForwardHeaders copies safe client protocol, agent, SDK, and
+// session-affinity headers while strictly excluding Authorization, Cookie,
+// X-Api-Key, X-User-ID, X-Agent-ID, and other internal actor headers.
+// Server-configured upstream headers and credentials always win last.
+func applyUpstreamForwardHeaders(src, dst http.Header, cfg aigateway.Config, apiKey string, isAnthropic bool) {
+	copyHeaderIfPresent(src, dst, "Content-Type")
+	if dst.Get("Content-Type") == "" {
+		dst.Set("Content-Type", "application/json")
+	}
+
+	safeHeaders := []string{
+		"Accept",
+		"Anthropic-Version",
+		"Anthropic-Beta",
+		"Anthropic-Dangerous-Direct-Browser-Access",
+		"OpenAI-Beta",
+		"OpenAI-Organization",
+		"OpenAI-Project",
+		"User-Agent",
+		"X-App",
+		"X-Title",
+		"HTTP-Referer",
+		"X-Session-Affinity",
+		"X-Session-Id",
+		"Session-Id",
+		"session_id",
+		"X-Client-Request-Id",
+		"X-Opencode-Session",
+	}
+	for _, name := range safeHeaders {
+		copyHeaderIfPresent(src, dst, name)
+	}
+
+	// Preserve safe Anthropic/OpenAI JS SDK telemetry headers (X-Stainless-*)
+	// used by upstream routing gateways to preserve native client shapes.
+	for k, vals := range src {
+		if strings.HasPrefix(strings.ToLower(k), "x-stainless-") {
+			for _, v := range vals {
+				dst.Add(k, v)
+			}
+		}
+	}
+
+	for k, v := range cfg.UpstreamHeaders {
+		if k != "" && v != "" {
+			dst.Set(k, v)
+		}
+	}
+	if ua := strings.TrimSpace(cfg.UpstreamUserAgent); ua != "" {
+		dst.Set("User-Agent", ua)
+	}
+
+	// Always enforce server-owned upstream credentials last.
+	dst.Del("Authorization")
+	dst.Del("X-Api-Key")
+	if apiKey != "" {
+		dst.Set("Authorization", "Bearer "+apiKey)
+		if isAnthropic {
+			dst.Set("x-api-key", apiKey)
 		}
 	}
 }
