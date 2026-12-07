@@ -6,6 +6,13 @@ export const PROTOCOL_SCHEME = "bayclaw-open";
 /** Upper bound for a deep-linked path; matches the server's collab_path ceiling. */
 const MAX_PROTOCOL_PATH_BYTES = 1024;
 
+/** Upper bound for an in-app route handed off via `bayclaw-open://navigate`. */
+const MAX_PROTOCOL_NAVIGATE_BYTES = 2048;
+
+export type BayclawProtocolAction =
+  | { kind: "open-path"; path: string }
+  | { kind: "navigate"; path: string };
+
 const CONTROL_CHARACTERS = /\p{Cc}/u;
 
 /** Loopback names that may use plain http during local development. */
@@ -104,6 +111,109 @@ export function parseBayclawOpenUrl(rawUrl: string): { path: string } | null {
   if (Buffer.byteLength(path, "utf8") > MAX_PROTOCOL_PATH_BYTES) return null;
 
   return { path };
+}
+
+/**
+ * Validates and normalizes an in-app relative navigation path (`/workspace/...`)
+ * including optional query and hash. Rejects protocol-relative URLs (`//...`),
+ * backslashes, control characters, and oversized payloads so deep links can
+ * never redirect outside the shell's configured server origin.
+ */
+export function normalizeSafeNavigationPath(rawPath: string): string | null {
+  if (typeof rawPath !== "string") return null;
+  if (CONTROL_CHARACTERS.test(rawPath)) return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+    return null;
+  }
+  if (Buffer.byteLength(trimmed, "utf8") > MAX_PROTOCOL_NAVIGATE_BYTES) {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed, "https://bayclaw.invalid");
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== "https://bayclaw.invalid") return null;
+  if (!parsed.pathname.startsWith("/") || parsed.pathname.startsWith("//")) {
+    return null;
+  }
+  const normalized = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  if (Buffer.byteLength(normalized, "utf8") > MAX_PROTOCOL_NAVIGATE_BYTES) {
+    return null;
+  }
+  return normalized;
+}
+
+/**
+ * Parses all supported `bayclaw-open://` deep links:
+ * - `bayclaw-open://open?path=<NAS path>` → open local/NAS folder
+ * - `bayclaw-open://navigate?path=<relative route>` → focus app & navigate
+ *
+ * Extra parameters such as `host` or `url` are ignored: server origin and NAS
+ * host always come exclusively from trusted shell configuration.
+ */
+export function parseBayclawProtocolUrl(
+  rawUrl: string,
+): BayclawProtocolAction | null {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (url.protocol.toLowerCase() !== `${PROTOCOL_SCHEME}:`) return null;
+  if (url.pathname !== "" && url.pathname !== "/") return null;
+
+  const action = url.hostname.toLowerCase();
+  if (action === "open") {
+    const parsed = parseBayclawOpenUrl(trimmed);
+    return parsed ? { kind: "open-path", path: parsed.path } : null;
+  }
+  if (action === "navigate") {
+    const rawPath = url.searchParams.get("path");
+    if (rawPath === null) return null;
+    const safePath = normalizeSafeNavigationPath(rawPath);
+    return safePath ? { kind: "navigate", path: safePath } : null;
+  }
+  return null;
+}
+
+/**
+ * Resolves a validated relative navigation path against the shell's configured
+ * `serverUrl`, preserving any optional server base subpath without allowing
+ * cross-origin escapes.
+ */
+export function resolveProtocolNavigationTarget(
+  serverUrl: string,
+  relativePath: string,
+): string | null {
+  const normalizedServer = normalizeServerUrl(serverUrl);
+  const safePath = normalizeSafeNavigationPath(relativePath);
+  if (!normalizedServer || !safePath) return null;
+
+  let serverParsed: URL;
+  try {
+    serverParsed = new URL(normalizedServer);
+  } catch {
+    return null;
+  }
+
+  const basePath = serverParsed.pathname.replace(/\/+$/, "");
+  const combinedPath =
+    basePath && (safePath === basePath || safePath.startsWith(`${basePath}/`))
+      ? safePath
+      : `${basePath}${safePath}`;
+  const target = `${serverParsed.origin}${combinedPath}`;
+  return isSameServerOrigin(target, normalizedServer) ? target : null;
 }
 
 /** Finds the first `bayclaw-open://` argument (Windows cold start / second instance). */

@@ -9,6 +9,7 @@ import type {
 
 const FOREGROUND_CHANGED_CHANNEL = "shell:window-foreground-changed";
 const INBOX_OPEN_CHANNEL = "shell:inbox-open";
+const NAVIGATE_PATH_CHANNEL = "shell:navigate-path";
 
 /**
  * The web UI is told the inbox listener is live only while at least one
@@ -16,9 +17,14 @@ const INBOX_OPEN_CHANNEL = "shell:inbox-open";
  * process clears this per cross-document navigation as well.
  */
 let inboxOpenSubscribers = 0;
+let navigatePathSubscribers = 0;
 
 function setInboxOpenReady(ready: boolean): void {
   ipcRenderer.send("shell:inbox-open-ready", ready);
+}
+
+function setNavigatePathReady(ready: boolean): void {
+  ipcRenderer.send("shell:navigate-path-ready", ready);
 }
 
 /**
@@ -96,6 +102,31 @@ const desktopAPI = {
       ipcRenderer.removeListener(INBOX_OPEN_CHANNEL, handler);
       inboxOpenSubscribers -= 1;
       if (inboxOpenSubscribers === 0) setInboxOpenReady(false);
+    };
+  },
+  /**
+   * Subscribes to in-app route navigation handed off via `bayclaw-open://navigate`.
+   * Mirrors `onInboxOpen` so external link handoffs reuse the live SPA router
+   * without triggering a full document reload.
+   */
+  onNavigatePath: (callback: (path: string) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, targetPath: unknown): void => {
+      if (typeof targetPath === "string" && targetPath.startsWith("/")) {
+        callback(targetPath);
+      }
+    };
+
+    navigatePathSubscribers += 1;
+    if (navigatePathSubscribers === 1) setNavigatePathReady(true);
+    ipcRenderer.on(NAVIGATE_PATH_CHANNEL, handler);
+
+    let subscribed = true;
+    return () => {
+      if (!subscribed) return;
+      subscribed = false;
+      ipcRenderer.removeListener(NAVIGATE_PATH_CHANNEL, handler);
+      navigatePathSubscribers -= 1;
+      if (navigatePathSubscribers === 0) setNavigatePathReady(false);
     };
   },
 };

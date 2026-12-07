@@ -167,3 +167,34 @@ describe("WebNavigationProvider prefetch", () => {
     expect(router.prefetch).toHaveBeenCalledWith("/acme/issues/MUL-1", { kind: "full" });
   });
 });
+
+describe("WebNavigationProvider desktop deep-link navigation", () => {
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).desktopAPI;
+  });
+
+  it("navigates via router.push when desktopAPI.onNavigatePath fires a safe relative path", () => {
+    let listener: ((path: string) => void) | null = null;
+    const unsubscribe = vi.fn();
+    Object.defineProperty(window, "desktopAPI", {
+      configurable: true,
+      value: {
+        onNavigatePath: (handler: (path: string) => void) => {
+          listener = handler;
+          return unsubscribe;
+        },
+      },
+    });
+
+    renderAdapter();
+    expect(listener).not.toBeNull();
+
+    act(() => {
+      listener?.("/acme/issues/MUL-77#comment-4");
+      listener?.("//evil.example/blocked");
+    });
+
+    expect(router.push).toHaveBeenCalledTimes(1);
+    expect(router.push).toHaveBeenCalledWith("/acme/issues/MUL-77#comment-4");
+  });
+});

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useSyncExternalStore } from "react";
+import { Suspense, useEffect, useRef, useSyncExternalStore } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { PrefetchKind } from "next/dist/client/components/router-reducer/router-reducer-types";
 import {
@@ -8,6 +8,10 @@ import {
   type NavigationAdapter,
 } from "@multica/views/navigation";
 import { canGoBackInApp } from "./in-app-history";
+import {
+  buildBayclawAppNavigateUrl,
+  normalizeAppNavigatePath,
+} from "./open-in-app";
 
 /**
  * Web half of the `multica:navigate` bridge — the event shared content
@@ -76,6 +80,31 @@ function NavigationProviderInner({
   );
   useInternalLinkHandler(router);
 
+  const routerRef = useRef(router);
+  useEffect(() => {
+    routerRef.current = router;
+  }, [router]);
+
+  useEffect(() => {
+    const onNavigatePath = (
+      window as unknown as {
+        desktopAPI?: {
+          onNavigatePath?: (
+            handler: (path: string) => void,
+          ) => (() => void) | void | undefined;
+        };
+      }
+    ).desktopAPI?.onNavigatePath;
+    if (!onNavigatePath) return;
+    const unsubscribe = onNavigatePath((targetPath) => {
+      const safePath = normalizeAppNavigatePath(targetPath);
+      if (safePath) routerRef.current.push(safePath);
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, []);
+
   const adapter: NavigationAdapter = {
     push: router.push,
     replace: router.replace,
@@ -88,6 +117,11 @@ function NavigationProviderInner({
     getShareableUrl: (path: string) =>
       typeof window === "undefined" ? path : window.location.origin + path,
     openInDesktop: (path: string) => {
+      const bayclawUrl = buildBayclawAppNavigateUrl(path);
+      if (bayclawUrl) {
+        window.location.href = bayclawUrl;
+        return;
+      }
       const url = window.location.origin + path;
       window.location.href = `multica://open/issue?url=${encodeURIComponent(url)}`;
     },

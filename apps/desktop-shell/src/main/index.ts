@@ -58,8 +58,10 @@ import type {
 } from "../shared/types";
 import {
   PROTOCOL_SCHEME,
+  type BayclawProtocolAction,
   extractProtocolUrlFromArgv,
-  parseBayclawOpenUrl,
+  parseBayclawProtocolUrl,
+  resolveProtocolNavigationTarget,
 } from "../shared/url-protocol";
 import {
   NotificationGate,
@@ -359,9 +361,13 @@ const notificationGate = new NotificationGate();
 const activeNotifications = new Set<Notification>();
 /** Contents whose web UI is listening for in-app inbox navigation. */
 const inboxOpenReadyContents = new Set<WebContents>();
+/** Contents whose web UI is listening for `bayclaw-open://navigate` route handoffs. */
+const navigatePathReadyContents = new Set<WebContents>();
 /** Per-contents unread counts, counted in the OS badge/tray as one workspace. */
 const unreadBadgeCounts = new Map<WebContents, number>();
-const pendingProtocolPaths: string[] = [];
+const pendingProtocolActions: BayclawProtocolAction[] = [];
+/** Deep-linked route waiting for initial BayClaw login unlock. */
+let pendingPostAuthNavigatePath: string | null = null;
 
 function configPath(): string {
   return path.join(app.getPath("userData"), "shell-config.json");
@@ -1983,10 +1989,16 @@ function configureContentWindow(
   contents.on(
     "did-start-navigation",
     (_event, _url, isInPage, isMainFrame) => {
-      if (!isInPage && isMainFrame) inboxOpenReadyContents.delete(contents);
+      if (!isInPage && isMainFrame) {
+        inboxOpenReadyContents.delete(contents);
+        navigatePathReadyContents.delete(contents);
+      }
     },
   );
-  contents.on("render-process-gone", () => inboxOpenReadyContents.delete(contents));
+  contents.on("render-process-gone", () => {
+    inboxOpenReadyContents.delete(contents);
+    navigatePathReadyContents.delete(contents);
+  });
   const clearBadgeOnLoginUrl = (url: string): void => {
     const config = currentConfig;
     if (!config || contents !== bayclawContents()) return;
@@ -1998,6 +2010,7 @@ function configureContentWindow(
   });
   contents.on("destroyed", () => {
     inboxOpenReadyContents.delete(contents);
+    navigatePathReadyContents.delete(contents);
     clearUnreadBadgeFor(contents);
   });
 }
@@ -2505,8 +2518,14 @@ function updateBayClawAuthGate(unlocked: boolean): void {
       starServicesStarted = true;
       void startLocalAgents(config);
     }
-    const landing = resolveInitialView(config, null, true);
-    setActiveView(landing);
+    const pendingPath = pendingPostAuthNavigatePath;
+    pendingPostAuthNavigatePath = null;
+    if (pendingPath) {
+      openProtocolNavigate(pendingPath);
+    } else {
+      const landing = resolveInitialView(config, null, true);
+      setActiveView(landing);
+    }
     return;
   }
 
@@ -3540,7 +3559,7 @@ function reportProtocolFailure(
 async function openProtocolPath(targetPath: string): Promise<void> {
   const config = currentConfig;
   if (!config) {
-    pendingProtocolPaths.push(targetPath);
+    pendingProtocolActions.push({ kind: "open-path", path: targetPath });
     return;
   }
   focusMainWindow();
@@ -3556,20 +3575,59 @@ async function openProtocolPath(targetPath: string): Promise<void> {
   }
 }
 
-function handleIncomingProtocolUrl(rawUrl: string): void {
-  const parsed = parseBayclawOpenUrl(rawUrl);
-  if (!parsed) return;
-  if (!app.isReady() || !currentConfig) {
-    pendingProtocolPaths.push(parsed.path);
+function openProtocolNavigate(relativePath: string): void {
+  const config = currentConfig;
+  const contents = bayclawContents();
+  if (!config || !contents || contents.isDestroyed()) {
+    pendingProtocolActions.push({ kind: "navigate", path: relativePath });
     return;
   }
-  void openProtocolPath(parsed.path);
+  focusMainWindow();
+
+  if (shouldGateDesktopOnBayClawLogin(config) && !bayclawAuthUnlocked) {
+    pendingPostAuthNavigatePath = relativePath;
+    setActiveView("bayclaw");
+    return;
+  }
+
+  setActiveView("bayclaw");
+
+  if (
+    isTrustedWebOrigin(contents.getURL(), config.serverUrl) &&
+    navigatePathReadyContents.has(contents)
+  ) {
+    contents.send("shell:navigate-path", relativePath);
+    return;
+  }
+
+  const targetUrl = resolveProtocolNavigationTarget(config.serverUrl, relativePath);
+  if (targetUrl && isTrustedWebOrigin(targetUrl, config.serverUrl)) {
+    void contents.loadURL(targetUrl).catch(() => undefined);
+  }
+}
+
+function dispatchProtocolAction(action: BayclawProtocolAction): void {
+  if (action.kind === "navigate") {
+    openProtocolNavigate(action.path);
+    return;
+  }
+  void openProtocolPath(action.path);
+}
+
+function handleIncomingProtocolUrl(rawUrl: string): void {
+  const parsed = parseBayclawProtocolUrl(rawUrl);
+  if (!parsed) return;
+  if (!app.isReady() || !currentConfig) {
+    pendingProtocolActions.push(parsed);
+    return;
+  }
+  dispatchProtocolAction(parsed);
 }
 
 function flushPendingProtocolPaths(): void {
   if (!currentConfig) return;
-  const pending = pendingProtocolPaths.splice(0);
-  for (const targetPath of pending) void openProtocolPath(targetPath);
+  const pending = pendingProtocolActions.splice(0);
+  for (const action of pending) dispatchProtocolAction(action);
 }
 
 /**
@@ -4151,6 +4209,16 @@ function registerIpcHandlers(): void {
     if (!event.sender || event.sender === setupWindow?.webContents) return;
     if (ready === true) inboxOpenReadyContents.add(event.sender);
     else inboxOpenReadyContents.delete(event.sender);
+  });
+
+  ipcMain.on("shell:navigate-path-ready", (event, ready: unknown) => {
+    const config = currentConfig;
+    if (!config || !isTrustedWebOrigin(event.senderFrame?.url, config.serverUrl)) {
+      return;
+    }
+    if (!event.sender || event.sender === setupWindow?.webContents) return;
+    if (ready === true) navigatePathReadyContents.add(event.sender);
+    else navigatePathReadyContents.delete(event.sender);
   });
 
   ipcMain.handle("shell:get-info", (event): ShellInfo => {
