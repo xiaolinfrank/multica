@@ -271,3 +271,76 @@ describe("view switching menu items", () => {
     expect(findItem(findMenu(template, "View"), "Star Assistant").enabled).toBe(false);
   });
 });
+
+describe("tab menu items", () => {
+  function createTabActions() {
+    return {
+      newTab: vi.fn(),
+      closeActiveTabOrWindow: vi.fn(),
+      reopenClosedTab: vi.fn(),
+      selectNextTab: vi.fn(),
+      selectPreviousTab: vi.fn(),
+    };
+  }
+
+  it("adds a Tab menu after Navigate with expected accelerators on macOS while keeping View shortcuts intact", () => {
+    const tabActions = createTabActions();
+    const selectView = vi.fn();
+    const template = buildApplicationMenuTemplate({
+      platform: "darwin",
+      appName: "BayClaw",
+      starEnabled: true,
+      actions: { ...createActions(), selectView, ...tabActions },
+    });
+
+    expect(template.map((item) => item.label ?? item.role)).toEqual([
+      "BayClaw",
+      "editMenu",
+      "View",
+      "Navigate",
+      "Tab",
+      "windowMenu",
+    ]);
+
+    const view = findMenu(template, "View");
+    expect(findItem(view, "Star Assistant").accelerator).toBe("CmdOrCtrl+1");
+    expect(findItem(view, "Team Space").accelerator).toBe("CmdOrCtrl+2");
+    expect(findItem(view, "Local Agents Monitor").accelerator).toBe("CmdOrCtrl+3");
+
+    const tab = findMenu(template, "Tab");
+    expect(findItem(tab, "New Tab").accelerator).toBe("CmdOrCtrl+T");
+    expect(findItem(tab, "Close Tab").accelerator).toBe("CmdOrCtrl+W");
+    expect(findItem(tab, "Reopen Closed Tab").accelerator).toBe("CmdOrCtrl+Shift+T");
+    expect(findItem(tab, "Next Tab").accelerator).toBe("Ctrl+Tab");
+    expect(findItem(tab, "Previous Tab").accelerator).toBe("Ctrl+Shift+Tab");
+
+    invoke(findItem(tab, "New Tab"));
+    invoke(findItem(tab, "Close Tab"));
+    invoke(findItem(tab, "Reopen Closed Tab"));
+    invoke(findItem(tab, "Next Tab"));
+    invoke(findItem(tab, "Previous Tab"));
+
+    expect(tabActions.newTab).toHaveBeenCalledTimes(1);
+    expect(tabActions.closeActiveTabOrWindow).toHaveBeenCalledTimes(1);
+    expect(tabActions.reopenClosedTab).toHaveBeenCalledTimes(1);
+    expect(tabActions.selectNextTab).toHaveBeenCalledTimes(1);
+    expect(tabActions.selectPreviousTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("omits the default close role on non-macOS when closeActiveTabOrWindow owns CmdOrCtrl+W", () => {
+    const tabActions = createTabActions();
+    const template = buildApplicationMenuTemplate({
+      platform: "win32",
+      appName: "BayClaw",
+      actions: { ...createActions(), ...tabActions },
+    });
+
+    expect(roles(findMenu(template, "BayClaw"))).not.toContain("close");
+    expect(roles(findMenu(template, "BayClaw"))).toContain("quit");
+
+    const tab = findMenu(template, "Tab");
+    expect(findItem(tab, "Close Tab").accelerator).toBe("CmdOrCtrl+W");
+    invoke(findItem(tab, "Close Tab"));
+    expect(tabActions.closeActiveTabOrWindow).toHaveBeenCalledTimes(1);
+  });
+});

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ShellConfig } from "../shared/types";
 import {
   ACTIVITY_BAR_HEIGHT,
+  BAYCLAW_TAB_BAR_HEIGHT,
   DEFAULT_DRAWER_WIDTH,
   MIN_CONTENT_WIDTH_WITH_DRAWER,
   RAIL_WIDTH,
@@ -144,6 +145,7 @@ describe("computeViewBounds", () => {
   it("reserves the rail on the left when shown", () => {
     expect(computeViewBounds({ width: 1280, height: 800 }, true)).toEqual({
       rail: { x: 0, y: 0, width: RAIL_WIDTH, height: 800 },
+      tabBar: null,
       content: { x: RAIL_WIDTH, y: 0, width: 1280 - RAIL_WIDTH, height: 800 },
       activityBar: null,
       drawer: null,
@@ -153,6 +155,7 @@ describe("computeViewBounds", () => {
   it("uses the full content area when the rail is hidden", () => {
     expect(computeViewBounds({ width: 1024, height: 768 }, false)).toEqual({
       rail: null,
+      tabBar: null,
       content: { x: 0, y: 0, width: 1024, height: 768 },
       activityBar: null,
       drawer: null,
@@ -174,6 +177,7 @@ describe("computeViewBounds", () => {
   it("clamps negative, fractional, and non-finite sizes", () => {
     expect(computeViewBounds({ width: -50, height: -10 }, false)).toEqual({
       rail: null,
+      tabBar: null,
       content: { x: 0, y: 0, width: 0, height: 0 },
       activityBar: null,
       drawer: null,
@@ -187,6 +191,7 @@ describe("computeViewBounds", () => {
     expect(computeViewBounds({ width: Number.NaN, height: Number.POSITIVE_INFINITY }, true))
       .toEqual({
         rail: null,
+        tabBar: null,
         content: { x: 0, y: 0, width: 0, height: 0 },
         activityBar: null,
         drawer: null,
@@ -202,6 +207,7 @@ describe("computeViewBounds", () => {
     const bodyH = 900 - ACTIVITY_BAR_HEIGHT;
     expect(bounds).toEqual({
       rail: { x: 0, y: 0, width: RAIL_WIDTH, height: 900 },
+      tabBar: null,
       activityBar: {
         x: RAIL_WIDTH,
         y: bodyH,
@@ -221,6 +227,81 @@ describe("computeViewBounds", () => {
         height: bodyH,
       },
     });
+  });
+
+  it("places the 36px BayClaw tab bar above both content and drawer without overlap", () => {
+    expect(BAYCLAW_TAB_BAR_HEIGHT).toBe(36);
+    const bounds = computeViewBounds({ width: 1400, height: 900 }, true, {
+      showBayClawTabBar: true,
+      showActivityBar: true,
+      showDrawer: true,
+    });
+    const areaW = 1400 - RAIL_WIDTH;
+    const bodyH = 900 - ACTIVITY_BAR_HEIGHT;
+    const contentH = bodyH - BAYCLAW_TAB_BAR_HEIGHT;
+    expect(bounds).toEqual({
+      rail: { x: 0, y: 0, width: RAIL_WIDTH, height: 900 },
+      tabBar: {
+        x: RAIL_WIDTH,
+        y: 0,
+        width: areaW,
+        height: BAYCLAW_TAB_BAR_HEIGHT,
+      },
+      activityBar: {
+        x: RAIL_WIDTH,
+        y: bodyH,
+        width: areaW,
+        height: ACTIVITY_BAR_HEIGHT,
+      },
+      drawer: {
+        x: RAIL_WIDTH + (areaW - DEFAULT_DRAWER_WIDTH),
+        y: BAYCLAW_TAB_BAR_HEIGHT,
+        width: DEFAULT_DRAWER_WIDTH,
+        height: contentH,
+      },
+      content: {
+        x: RAIL_WIDTH,
+        y: BAYCLAW_TAB_BAR_HEIGHT,
+        width: areaW - DEFAULT_DRAWER_WIDTH,
+        height: contentH,
+      },
+    });
+  });
+
+  it("spans the full width without rail and hides the tab bar on very short or zero-width windows", () => {
+    const noRail = computeViewBounds({ width: 800, height: 600 }, false, {
+      showBayClawTabBar: true,
+    });
+    expect(noRail).toEqual({
+      rail: null,
+      tabBar: { x: 0, y: 0, width: 800, height: BAYCLAW_TAB_BAR_HEIGHT },
+      content: {
+        x: 0,
+        y: BAYCLAW_TAB_BAR_HEIGHT,
+        width: 800,
+        height: 600 - BAYCLAW_TAB_BAR_HEIGHT,
+      },
+      activityBar: null,
+      drawer: null,
+    });
+
+    const tooShort = computeViewBounds(
+      { width: 900, height: BAYCLAW_TAB_BAR_HEIGHT + 120 },
+      false,
+      { showBayClawTabBar: true },
+    );
+    expect(tooShort.tabBar).toBeNull();
+    expect(tooShort.content).toEqual({
+      x: 0,
+      y: 0,
+      width: 900,
+      height: BAYCLAW_TAB_BAR_HEIGHT + 120,
+    });
+
+    const zeroWidth = computeViewBounds({ width: 0, height: 600 }, false, {
+      showBayClawTabBar: true,
+    });
+    expect(zeroWidth.tabBar).toBeNull();
   });
 
   it("clamps drawer width to 52% and keeps minimum content width, hiding drawer on narrow windows", () => {

@@ -634,6 +634,59 @@ export interface InboxOpenPayload {
   chatSessionId?: string;
 }
 
+/**
+ * A native OS banner requested by the Star (HelixHelm / OpenClaw) view when an
+ * agent finishes a reply or encounters a run error.
+ */
+export interface StarNotificationPayload {
+  id: string;
+  title: string;
+  body: string;
+  sessionKey?: string;
+  agentId?: string;
+  runId?: string;
+  tone?: "reply" | "error";
+}
+
+export type BayClawTabRouteKind =
+  | "home"
+  | "inbox"
+  | "issues"
+  | "projects"
+  | "cockpit"
+  | "chat"
+  | "agents"
+  | "settings"
+  | "docs"
+  | "other";
+
+export interface BayClawTabSummary {
+  id: string;
+  url: string;
+  path: string;
+  title: string;
+  pinned: boolean;
+  loading: boolean;
+  active: boolean;
+  hibernated: boolean;
+  routeKind: BayClawTabRouteKind;
+  workspaceSlug: string | null;
+}
+
+export interface BayClawTabBarState {
+  tabs: BayClawTabSummary[];
+  activeTabId: string | null;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  canReopenClosed: boolean;
+}
+
+export interface OpenTabOptions {
+  title?: string;
+  activate?: boolean;
+  dedupe?: boolean;
+}
+
 export interface ShellInfo {
   name: "bayclaw-desktop-shell";
   version: string;

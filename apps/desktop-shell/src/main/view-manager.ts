@@ -10,6 +10,9 @@ export const RAIL_WIDTH = 52;
 /** Height of the Layer 1 global bottom activity bar in device-independent pixels. */
 export const ACTIVITY_BAR_HEIGHT = 38;
 
+/** Height of the BayClaw multi-tab bar in device-independent pixels. */
+export const BAYCLAW_TAB_BAR_HEIGHT = 36;
+
 /** Default width of the Layer 2 right-side live execution drawer. */
 export const DEFAULT_DRAWER_WIDTH = 460;
 
@@ -27,6 +30,7 @@ export interface ViewRect {
 }
 
 export interface ViewLayoutOptions {
+  showBayClawTabBar?: boolean;
   showActivityBar?: boolean;
   showDrawer?: boolean;
   drawerWidth?: number;
@@ -34,6 +38,7 @@ export interface ViewLayoutOptions {
 
 export interface ComputedViewBounds {
   rail: ViewRect | null;
+  tabBar: ViewRect | null;
   content: ViewRect;
   activityBar: ViewRect | null;
   drawer: ViewRect | null;
@@ -136,6 +141,16 @@ export function computeViewBounds(
     : null;
   const bodyH = hasActivityBar ? areaH - ACTIVITY_BAR_HEIGHT : areaH;
 
+  const hasTabBar =
+    options?.showBayClawTabBar === true &&
+    areaW > 0 &&
+    bodyH > BAYCLAW_TAB_BAR_HEIGHT + 120;
+  const tabBar: ViewRect | null = hasTabBar
+    ? { x: areaX, y: 0, width: areaW, height: BAYCLAW_TAB_BAR_HEIGHT }
+    : null;
+  const contentTop = hasTabBar ? BAYCLAW_TAB_BAR_HEIGHT : 0;
+  const contentH = hasTabBar ? bodyH - BAYCLAW_TAB_BAR_HEIGHT : bodyH;
+
   let drawer: ViewRect | null = null;
   let content: ViewRect;
   if (
@@ -153,27 +168,28 @@ export function computeViewBounds(
     const drawerW = Math.min(clampedByRatio, areaW - MIN_CONTENT_WIDTH_WITH_DRAWER);
     drawer = {
       x: areaX + (areaW - drawerW),
-      y: 0,
+      y: contentTop,
       width: drawerW,
-      height: bodyH,
+      height: contentH,
     };
     content = {
       x: areaX,
-      y: 0,
+      y: contentTop,
       width: areaW - drawerW,
-      height: bodyH,
+      height: contentH,
     };
   } else {
     content = {
       x: areaX,
-      y: 0,
+      y: contentTop,
       width: areaW,
-      height: bodyH,
+      height: contentH,
     };
   }
 
   return {
     rail,
+    tabBar,
     content,
     activityBar,
     drawer,
