@@ -3366,6 +3366,17 @@ type TodoItem struct {
 	LinkedCockpitNodeID pgtype.UUID        `json:"linked_cockpit_node_id"`
 }
 
+type TodoItemAssignee struct {
+	TodoID          pgtype.UUID        `json:"todo_id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	UserID          pgtype.UUID        `json:"user_id"`
+	Position        int32              `json:"position"`
+	CompletedAt     pgtype.Timestamptz `json:"completed_at"`
+	CompletedByType pgtype.Text        `json:"completed_by_type"`
+	CompletedByID   pgtype.UUID        `json:"completed_by_id"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+}
+
 type User struct {
 	ID                      pgtype.UUID        `json:"id"`
 	Name                    string             `json:"name"`

@@ -158,6 +158,7 @@ var concurrentIndexCleanups = map[string]string{
 	"9184_ai_gateway_usage_created_idx":                         "idx_ai_gateway_usage_created",
 	"9186_desktop_tunnel_node_user_idx":                         "idx_desktop_tunnel_node_user",
 	"9187_desktop_tunnel_node_device_uidx":                      "idx_desktop_tunnel_node_user_device_active",
+	"9189_todo_item_assignee_workspace_user_idx":                "idx_todo_item_assignee_workspace_user",
 	"9001_cockpit_artifact_id_idx":                              "cockpit_artifact_id_idx",
 	"9002_cockpit_artifact_creation_key_idx":                    "cockpit_artifact_creation_key_idx",
 	"9003_cockpit_artifact_owner_idx":                           "cockpit_artifact_owner_idx",

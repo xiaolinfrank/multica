@@ -215,11 +215,16 @@ func (f *privateRouteFixture) comment() string {
 // only project members may load it.
 func (f *privateRouteFixture) todo() string {
 	return f.once("todo", func() string {
-		return f.fx.Insert(f.t, "todo_item", dbfx.Cols{
+		todoID := f.fx.Insert(f.t, "todo_item", dbfx.Cols{
 			"workspace_id": f.fx.WorkspaceID, "title": "Private route probe todo",
 			"assignee_user_id": f.shared.insiderID, "creator_type": "member",
 			"creator_id": f.shared.insiderID, "linked_issue_id": f.issue(),
 		})
+		f.fx.InsertNoID(f.t, "todo_item_assignee", dbfx.Cols{
+			"todo_id": todoID, "workspace_id": f.fx.WorkspaceID,
+			"user_id": f.shared.insiderID, "position": 0,
+		}, "todo_id = $1", todoID)
+		return todoID
 	})
 }
 

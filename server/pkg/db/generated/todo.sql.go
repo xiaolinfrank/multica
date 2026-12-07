@@ -11,6 +11,36 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const completeAllTodoItemAssignees = `-- name: CompleteAllTodoItemAssignees :execrows
+UPDATE todo_item_assignee
+SET completed_at = now(),
+    completed_by_type = $1::text,
+    completed_by_id = $2::uuid
+WHERE workspace_id = $3
+  AND todo_id = $4
+  AND completed_at IS NULL
+`
+
+type CompleteAllTodoItemAssigneesParams struct {
+	CompletedByType string      `json:"completed_by_type"`
+	CompletedByID   pgtype.UUID `json:"completed_by_id"`
+	WorkspaceID     pgtype.UUID `json:"workspace_id"`
+	TodoID          pgtype.UUID `json:"todo_id"`
+}
+
+func (q *Queries) CompleteAllTodoItemAssignees(ctx context.Context, arg CompleteAllTodoItemAssigneesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, completeAllTodoItemAssignees,
+		arg.CompletedByType,
+		arg.CompletedByID,
+		arg.WorkspaceID,
+		arg.TodoID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const completeTodoItem = `-- name: CompleteTodoItem :one
 UPDATE todo_item
 SET status = 'done',
@@ -75,6 +105,39 @@ func (q *Queries) CompleteTodoItem(ctx context.Context, arg CompleteTodoItemPara
 	return i, err
 }
 
+const completeTodoItemAssignee = `-- name: CompleteTodoItemAssignee :execrows
+UPDATE todo_item_assignee
+SET completed_at = now(),
+    completed_by_type = $1::text,
+    completed_by_id = $2::uuid
+WHERE workspace_id = $3
+  AND todo_id = $4
+  AND user_id = $5
+  AND completed_at IS NULL
+`
+
+type CompleteTodoItemAssigneeParams struct {
+	CompletedByType string      `json:"completed_by_type"`
+	CompletedByID   pgtype.UUID `json:"completed_by_id"`
+	WorkspaceID     pgtype.UUID `json:"workspace_id"`
+	TodoID          pgtype.UUID `json:"todo_id"`
+	UserID          pgtype.UUID `json:"user_id"`
+}
+
+func (q *Queries) CompleteTodoItemAssignee(ctx context.Context, arg CompleteTodoItemAssigneeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, completeTodoItemAssignee,
+		arg.CompletedByType,
+		arg.CompletedByID,
+		arg.WorkspaceID,
+		arg.TodoID,
+		arg.UserID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countTodoItems = `-- name: CountTodoItems :one
 WITH RECURSIVE cockpit_tree AS (
     SELECT n.id, n.parent_id, n.project_id, ARRAY[n.id] AS path
@@ -94,9 +157,35 @@ LEFT JOIN cockpit_tree ct_wi ON ct_wi.id = t.linked_work_item_id
 LEFT JOIN cockpit_tree ct_cn ON ct_cn.id = t.linked_cockpit_node_id
 WHERE t.workspace_id = $1
   AND t.deleted_at IS NULL
-  AND ($2::text IS NULL OR t.status = $2)
-  AND ($3::uuid IS NULL OR t.assignee_user_id = $3)
-  AND ($4::uuid IS NULL OR t.assignee_user_id <> $4)
+  AND (
+      $2::uuid IS NULL
+      OR EXISTS (
+          SELECT 1 FROM todo_item_assignee ta
+          WHERE ta.todo_id = t.id
+            AND ta.workspace_id = t.workspace_id
+            AND ta.user_id = $2::uuid
+            AND (
+                $3::text IS NULL
+                OR ($3::text = 'open' AND t.status = 'open' AND ta.completed_at IS NULL)
+                OR ($3::text = 'done' AND (t.status = 'done' OR (t.status = 'open' AND ta.completed_at IS NOT NULL)))
+                OR ($3::text = 'cancelled' AND t.status = 'cancelled')
+            )
+      )
+  )
+  AND (
+      $2::uuid IS NOT NULL
+      OR $3::text IS NULL
+      OR t.status = $3::text
+  )
+  AND (
+      $4::uuid IS NULL
+      OR EXISTS (
+          SELECT 1 FROM todo_item_assignee ta
+          WHERE ta.todo_id = t.id
+            AND ta.workspace_id = t.workspace_id
+            AND ta.user_id <> $4::uuid
+      )
+  )
   AND ($5::text IS NULL OR t.creator_type = $5)
   AND ($6::uuid IS NULL OR t.creator_id = $6)
   AND ($7::uuid IS NULL OR COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id) = $7)
@@ -115,8 +204,8 @@ WHERE t.workspace_id = $1
 
 type CountTodoItemsParams struct {
 	WorkspaceID           pgtype.UUID   `json:"workspace_id"`
-	Status                pgtype.Text   `json:"status"`
 	AssigneeUserID        pgtype.UUID   `json:"assignee_user_id"`
+	Status                pgtype.Text   `json:"status"`
 	ExcludeAssigneeUserID pgtype.UUID   `json:"exclude_assignee_user_id"`
 	CreatorType           pgtype.Text   `json:"creator_type"`
 	CreatorID             pgtype.UUID   `json:"creator_id"`
@@ -137,8 +226,8 @@ type CountTodoItemsParams struct {
 func (q *Queries) CountTodoItems(ctx context.Context, arg CountTodoItemsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countTodoItems,
 		arg.WorkspaceID,
-		arg.Status,
 		arg.AssigneeUserID,
+		arg.Status,
 		arg.ExcludeAssigneeUserID,
 		arg.CreatorType,
 		arg.CreatorID,
@@ -286,6 +375,24 @@ func (q *Queries) CreateTodoItem(ctx context.Context, arg CreateTodoItemParams) 
 	return i, err
 }
 
+const deleteRemovedTodoItemAssignees = `-- name: DeleteRemovedTodoItemAssignees :exec
+DELETE FROM todo_item_assignee
+WHERE workspace_id = $1
+  AND todo_id = $2
+  AND NOT (user_id = ANY($3::uuid[]))
+`
+
+type DeleteRemovedTodoItemAssigneesParams struct {
+	WorkspaceID pgtype.UUID   `json:"workspace_id"`
+	TodoID      pgtype.UUID   `json:"todo_id"`
+	KeepUserIds []pgtype.UUID `json:"keep_user_ids"`
+}
+
+func (q *Queries) DeleteRemovedTodoItemAssignees(ctx context.Context, arg DeleteRemovedTodoItemAssigneesParams) error {
+	_, err := q.db.Exec(ctx, deleteRemovedTodoItemAssignees, arg.WorkspaceID, arg.TodoID, arg.KeepUserIds)
+	return err
+}
+
 const getCockpitNodeByProjectIDForTodo = `-- name: GetCockpitNodeByProjectIDForTodo :one
 SELECT id
 FROM cockpit_node
@@ -320,58 +427,6 @@ func (q *Queries) GetMaxTodoItemPosition(ctx context.Context, workspaceID pgtype
 	var max_position float64
 	err := row.Scan(&max_position)
 	return max_position, err
-}
-
-const getTodoItemByCommentAndAssignee = `-- name: GetTodoItemByCommentAndAssignee :one
-SELECT id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id FROM todo_item
-WHERE workspace_id = $1
-  AND source_comment_id = $2
-  AND assignee_user_id = $3
-  AND deleted_at IS NULL
-`
-
-type GetTodoItemByCommentAndAssigneeParams struct {
-	WorkspaceID     pgtype.UUID `json:"workspace_id"`
-	SourceCommentID pgtype.UUID `json:"source_comment_id"`
-	AssigneeUserID  pgtype.UUID `json:"assignee_user_id"`
-}
-
-func (q *Queries) GetTodoItemByCommentAndAssignee(ctx context.Context, arg GetTodoItemByCommentAndAssigneeParams) (TodoItem, error) {
-	row := q.db.QueryRow(ctx, getTodoItemByCommentAndAssignee, arg.WorkspaceID, arg.SourceCommentID, arg.AssigneeUserID)
-	var i TodoItem
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.Title,
-		&i.Notes,
-		&i.Status,
-		&i.Priority,
-		&i.DueDate,
-		&i.Position,
-		&i.Visibility,
-		&i.AssigneeUserID,
-		&i.CreatorType,
-		&i.CreatorID,
-		&i.SourceTaskID,
-		&i.CompletedByType,
-		&i.CompletedByID,
-		&i.CompletedAt,
-		&i.SourceType,
-		&i.ProjectID,
-		&i.LinkedIssueID,
-		&i.SourceCommentID,
-		&i.LinkedMeetingID,
-		&i.LinkedWorkItemID,
-		&i.PromotedIssueID,
-		&i.IdempotencyKey,
-		&i.Revision,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.DeletedAt,
-		&i.ModuleID,
-		&i.LinkedCockpitNodeID,
-	)
-	return i, err
 }
 
 const getTodoItemByID = `-- name: GetTodoItemByID :one
@@ -576,10 +631,49 @@ WITH RECURSIVE cockpit_tree AS (
     WHERE n.workspace_id = $2 AND NOT (n.id = ANY(ct.path))
 )
 SELECT
-    count(*) FILTER (WHERE t.status = 'open' AND t.assignee_user_id = $1::uuid) AS my_open,
-    count(*) FILTER (WHERE t.status = 'open' AND t.assignee_user_id = $1::uuid AND t.due_date < CURRENT_DATE) AS my_overdue,
-    count(*) FILTER (WHERE t.status = 'open' AND t.creator_type = 'agent' AND t.assignee_user_id = $1::uuid) AS from_agents_open,
-    count(*) FILTER (WHERE t.status = 'open' AND t.creator_type = 'member' AND t.creator_id = $1::uuid AND t.assignee_user_id <> $1::uuid) AS assigned_by_me_open,
+    count(*) FILTER (
+        WHERE t.status = 'open'
+          AND EXISTS (
+              SELECT 1 FROM todo_item_assignee ta
+              WHERE ta.todo_id = t.id
+                AND ta.workspace_id = t.workspace_id
+                AND ta.user_id = $1::uuid
+                AND ta.completed_at IS NULL
+          )
+    ) AS my_open,
+    count(*) FILTER (
+        WHERE t.status = 'open'
+          AND t.due_date < CURRENT_DATE
+          AND EXISTS (
+              SELECT 1 FROM todo_item_assignee ta
+              WHERE ta.todo_id = t.id
+                AND ta.workspace_id = t.workspace_id
+                AND ta.user_id = $1::uuid
+                AND ta.completed_at IS NULL
+          )
+    ) AS my_overdue,
+    count(*) FILTER (
+        WHERE t.status = 'open'
+          AND t.creator_type = 'agent'
+          AND EXISTS (
+              SELECT 1 FROM todo_item_assignee ta
+              WHERE ta.todo_id = t.id
+                AND ta.workspace_id = t.workspace_id
+                AND ta.user_id = $1::uuid
+                AND ta.completed_at IS NULL
+          )
+    ) AS from_agents_open,
+    count(*) FILTER (
+        WHERE t.status = 'open'
+          AND t.creator_type = 'member'
+          AND t.creator_id = $1::uuid
+          AND EXISTS (
+              SELECT 1 FROM todo_item_assignee ta
+              WHERE ta.todo_id = t.id
+                AND ta.workspace_id = t.workspace_id
+                AND ta.user_id <> $1::uuid
+          )
+    ) AS assigned_by_me_open,
     count(*) FILTER (WHERE t.status = 'open') AS workspace_open
 FROM todo_item t
 LEFT JOIN module m ON m.id = t.module_id AND m.workspace_id = t.workspace_id
@@ -617,6 +711,155 @@ func (q *Queries) GetTodoSummary(ctx context.Context, arg GetTodoSummaryParams) 
 		&i.WorkspaceOpen,
 	)
 	return i, err
+}
+
+const listCommentMentionTodoItems = `-- name: ListCommentMentionTodoItems :many
+SELECT id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id FROM todo_item
+WHERE workspace_id = $1
+  AND source_comment_id = $2
+  AND source_type = 'comment_mention'
+  AND deleted_at IS NULL
+ORDER BY created_at ASC, id ASC
+`
+
+type ListCommentMentionTodoItemsParams struct {
+	WorkspaceID     pgtype.UUID `json:"workspace_id"`
+	SourceCommentID pgtype.UUID `json:"source_comment_id"`
+}
+
+func (q *Queries) ListCommentMentionTodoItems(ctx context.Context, arg ListCommentMentionTodoItemsParams) ([]TodoItem, error) {
+	rows, err := q.db.Query(ctx, listCommentMentionTodoItems, arg.WorkspaceID, arg.SourceCommentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TodoItem{}
+	for rows.Next() {
+		var i TodoItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.Title,
+			&i.Notes,
+			&i.Status,
+			&i.Priority,
+			&i.DueDate,
+			&i.Position,
+			&i.Visibility,
+			&i.AssigneeUserID,
+			&i.CreatorType,
+			&i.CreatorID,
+			&i.SourceTaskID,
+			&i.CompletedByType,
+			&i.CompletedByID,
+			&i.CompletedAt,
+			&i.SourceType,
+			&i.ProjectID,
+			&i.LinkedIssueID,
+			&i.SourceCommentID,
+			&i.LinkedMeetingID,
+			&i.LinkedWorkItemID,
+			&i.PromotedIssueID,
+			&i.IdempotencyKey,
+			&i.Revision,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+			&i.ModuleID,
+			&i.LinkedCockpitNodeID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTodoItemAssignees = `-- name: ListTodoItemAssignees :many
+SELECT todo_id, workspace_id, user_id, position, completed_at, completed_by_type, completed_by_id, created_at
+FROM todo_item_assignee
+WHERE workspace_id = $1
+  AND todo_id = $2
+ORDER BY position ASC, created_at ASC, user_id ASC
+`
+
+type ListTodoItemAssigneesParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	TodoID      pgtype.UUID `json:"todo_id"`
+}
+
+func (q *Queries) ListTodoItemAssignees(ctx context.Context, arg ListTodoItemAssigneesParams) ([]TodoItemAssignee, error) {
+	rows, err := q.db.Query(ctx, listTodoItemAssignees, arg.WorkspaceID, arg.TodoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TodoItemAssignee{}
+	for rows.Next() {
+		var i TodoItemAssignee
+		if err := rows.Scan(
+			&i.TodoID,
+			&i.WorkspaceID,
+			&i.UserID,
+			&i.Position,
+			&i.CompletedAt,
+			&i.CompletedByType,
+			&i.CompletedByID,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTodoItemAssigneesByTodoIDs = `-- name: ListTodoItemAssigneesByTodoIDs :many
+SELECT todo_id, workspace_id, user_id, position, completed_at, completed_by_type, completed_by_id, created_at
+FROM todo_item_assignee
+WHERE workspace_id = $1
+  AND todo_id = ANY($2::uuid[])
+ORDER BY todo_id, position ASC, created_at ASC, user_id ASC
+`
+
+type ListTodoItemAssigneesByTodoIDsParams struct {
+	WorkspaceID pgtype.UUID   `json:"workspace_id"`
+	TodoIds     []pgtype.UUID `json:"todo_ids"`
+}
+
+func (q *Queries) ListTodoItemAssigneesByTodoIDs(ctx context.Context, arg ListTodoItemAssigneesByTodoIDsParams) ([]TodoItemAssignee, error) {
+	rows, err := q.db.Query(ctx, listTodoItemAssigneesByTodoIDs, arg.WorkspaceID, arg.TodoIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TodoItemAssignee{}
+	for rows.Next() {
+		var i TodoItemAssignee
+		if err := rows.Scan(
+			&i.TodoID,
+			&i.WorkspaceID,
+			&i.UserID,
+			&i.Position,
+			&i.CompletedAt,
+			&i.CompletedByType,
+			&i.CompletedByID,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listTodoItems = `-- name: ListTodoItems :many
@@ -658,9 +901,35 @@ LEFT JOIN cockpit_node cn ON cn.id = t.linked_cockpit_node_id AND cn.workspace_i
 LEFT JOIN cockpit_tree ct_cn ON ct_cn.id = cn.id
 WHERE t.workspace_id = $1
   AND t.deleted_at IS NULL
-  AND ($2::text IS NULL OR t.status = $2)
-  AND ($3::uuid IS NULL OR t.assignee_user_id = $3)
-  AND ($4::uuid IS NULL OR t.assignee_user_id <> $4)
+  AND (
+      $2::uuid IS NULL
+      OR EXISTS (
+          SELECT 1 FROM todo_item_assignee ta
+          WHERE ta.todo_id = t.id
+            AND ta.workspace_id = t.workspace_id
+            AND ta.user_id = $2::uuid
+            AND (
+                $3::text IS NULL
+                OR ($3::text = 'open' AND t.status = 'open' AND ta.completed_at IS NULL)
+                OR ($3::text = 'done' AND (t.status = 'done' OR (t.status = 'open' AND ta.completed_at IS NOT NULL)))
+                OR ($3::text = 'cancelled' AND t.status = 'cancelled')
+            )
+      )
+  )
+  AND (
+      $2::uuid IS NOT NULL
+      OR $3::text IS NULL
+      OR t.status = $3::text
+  )
+  AND (
+      $4::uuid IS NULL
+      OR EXISTS (
+          SELECT 1 FROM todo_item_assignee ta
+          WHERE ta.todo_id = t.id
+            AND ta.workspace_id = t.workspace_id
+            AND ta.user_id <> $4::uuid
+      )
+  )
   AND ($5::text IS NULL OR t.creator_type = $5)
   AND ($6::uuid IS NULL OR t.creator_id = $6)
   AND ($7::uuid IS NULL OR COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id) = $7)
@@ -683,8 +952,8 @@ LIMIT $20 OFFSET $19
 
 type ListTodoItemsParams struct {
 	WorkspaceID           pgtype.UUID   `json:"workspace_id"`
-	Status                pgtype.Text   `json:"status"`
 	AssigneeUserID        pgtype.UUID   `json:"assignee_user_id"`
+	Status                pgtype.Text   `json:"status"`
 	ExcludeAssigneeUserID pgtype.UUID   `json:"exclude_assignee_user_id"`
 	CreatorType           pgtype.Text   `json:"creator_type"`
 	CreatorID             pgtype.UUID   `json:"creator_id"`
@@ -751,8 +1020,8 @@ type ListTodoItemsRow struct {
 func (q *Queries) ListTodoItems(ctx context.Context, arg ListTodoItemsParams) ([]ListTodoItemsRow, error) {
 	rows, err := q.db.Query(ctx, listTodoItems,
 		arg.WorkspaceID,
-		arg.Status,
 		arg.AssigneeUserID,
+		arg.Status,
 		arg.ExcludeAssigneeUserID,
 		arg.CreatorType,
 		arg.CreatorID,
@@ -831,6 +1100,80 @@ func (q *Queries) ListTodoItems(ctx context.Context, arg ListTodoItemsParams) ([
 	return items, nil
 }
 
+const lockTodoItemForUpdate = `-- name: LockTodoItemForUpdate :one
+SELECT id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id FROM todo_item
+WHERE id = $1
+  AND workspace_id = $2
+  AND deleted_at IS NULL
+FOR UPDATE
+`
+
+type LockTodoItemForUpdateParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) LockTodoItemForUpdate(ctx context.Context, arg LockTodoItemForUpdateParams) (TodoItem, error) {
+	row := q.db.QueryRow(ctx, lockTodoItemForUpdate, arg.ID, arg.WorkspaceID)
+	var i TodoItem
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Title,
+		&i.Notes,
+		&i.Status,
+		&i.Priority,
+		&i.DueDate,
+		&i.Position,
+		&i.Visibility,
+		&i.AssigneeUserID,
+		&i.CreatorType,
+		&i.CreatorID,
+		&i.SourceTaskID,
+		&i.CompletedByType,
+		&i.CompletedByID,
+		&i.CompletedAt,
+		&i.SourceType,
+		&i.ProjectID,
+		&i.LinkedIssueID,
+		&i.SourceCommentID,
+		&i.LinkedMeetingID,
+		&i.LinkedWorkItemID,
+		&i.PromotedIssueID,
+		&i.IdempotencyKey,
+		&i.Revision,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.ModuleID,
+		&i.LinkedCockpitNodeID,
+	)
+	return i, err
+}
+
+const reopenAllTodoItemAssignees = `-- name: ReopenAllTodoItemAssignees :execrows
+UPDATE todo_item_assignee
+SET completed_at = NULL,
+    completed_by_type = NULL,
+    completed_by_id = NULL
+WHERE workspace_id = $1
+  AND todo_id = $2
+  AND completed_at IS NOT NULL
+`
+
+type ReopenAllTodoItemAssigneesParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	TodoID      pgtype.UUID `json:"todo_id"`
+}
+
+func (q *Queries) ReopenAllTodoItemAssignees(ctx context.Context, arg ReopenAllTodoItemAssigneesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reopenAllTodoItemAssignees, arg.WorkspaceID, arg.TodoID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const reopenTodoItem = `-- name: ReopenTodoItem :one
 UPDATE todo_item
 SET status = 'open',
@@ -886,6 +1229,31 @@ func (q *Queries) ReopenTodoItem(ctx context.Context, arg ReopenTodoItemParams) 
 		&i.LinkedCockpitNodeID,
 	)
 	return i, err
+}
+
+const reopenTodoItemAssignee = `-- name: ReopenTodoItemAssignee :execrows
+UPDATE todo_item_assignee
+SET completed_at = NULL,
+    completed_by_type = NULL,
+    completed_by_id = NULL
+WHERE workspace_id = $1
+  AND todo_id = $2
+  AND user_id = $3
+  AND completed_at IS NOT NULL
+`
+
+type ReopenTodoItemAssigneeParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	TodoID      pgtype.UUID `json:"todo_id"`
+	UserID      pgtype.UUID `json:"user_id"`
+}
+
+func (q *Queries) ReopenTodoItemAssignee(ctx context.Context, arg ReopenTodoItemAssigneeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reopenTodoItemAssignee, arg.WorkspaceID, arg.TodoID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const resolveCockpitNodeForTodoByCode = `-- name: ResolveCockpitNodeForTodoByCode :one
@@ -1012,6 +1380,45 @@ func (q *Queries) ResolveCockpitNodeForTodoByID(ctx context.Context, arg Resolve
 		&i.Level,
 	)
 	return i, err
+}
+
+const seedTodoItemAssignee = `-- name: SeedTodoItemAssignee :exec
+INSERT INTO todo_item_assignee (
+    todo_id, workspace_id, user_id, position,
+    completed_at, completed_by_type, completed_by_id
+) VALUES (
+    $1,
+    $2,
+    $3,
+    $4,
+    $5,
+    $6,
+    $7
+)
+ON CONFLICT (todo_id, user_id) DO NOTHING
+`
+
+type SeedTodoItemAssigneeParams struct {
+	TodoID          pgtype.UUID        `json:"todo_id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	UserID          pgtype.UUID        `json:"user_id"`
+	Position        int32              `json:"position"`
+	CompletedAt     pgtype.Timestamptz `json:"completed_at"`
+	CompletedByType pgtype.Text        `json:"completed_by_type"`
+	CompletedByID   pgtype.UUID        `json:"completed_by_id"`
+}
+
+func (q *Queries) SeedTodoItemAssignee(ctx context.Context, arg SeedTodoItemAssigneeParams) error {
+	_, err := q.db.Exec(ctx, seedTodoItemAssignee,
+		arg.TodoID,
+		arg.WorkspaceID,
+		arg.UserID,
+		arg.Position,
+		arg.CompletedAt,
+		arg.CompletedByType,
+		arg.CompletedByID,
+	)
+	return err
 }
 
 const setTodoItemPosition = `-- name: SetTodoItemPosition :one
@@ -1178,6 +1585,59 @@ func (q *Queries) SoftDeleteTodoItem(ctx context.Context, arg SoftDeleteTodoItem
 	return i, err
 }
 
+const touchTodoItemRevision = `-- name: TouchTodoItemRevision :one
+UPDATE todo_item
+SET revision = revision + 1,
+    updated_at = now()
+WHERE id = $1
+  AND workspace_id = $2
+  AND deleted_at IS NULL
+RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id
+`
+
+type TouchTodoItemRevisionParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) TouchTodoItemRevision(ctx context.Context, arg TouchTodoItemRevisionParams) (TodoItem, error) {
+	row := q.db.QueryRow(ctx, touchTodoItemRevision, arg.ID, arg.WorkspaceID)
+	var i TodoItem
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Title,
+		&i.Notes,
+		&i.Status,
+		&i.Priority,
+		&i.DueDate,
+		&i.Position,
+		&i.Visibility,
+		&i.AssigneeUserID,
+		&i.CreatorType,
+		&i.CreatorID,
+		&i.SourceTaskID,
+		&i.CompletedByType,
+		&i.CompletedByID,
+		&i.CompletedAt,
+		&i.SourceType,
+		&i.ProjectID,
+		&i.LinkedIssueID,
+		&i.SourceCommentID,
+		&i.LinkedMeetingID,
+		&i.LinkedWorkItemID,
+		&i.PromotedIssueID,
+		&i.IdempotencyKey,
+		&i.Revision,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.ModuleID,
+		&i.LinkedCockpitNodeID,
+	)
+	return i, err
+}
+
 const updateTodoItem = `-- name: UpdateTodoItem :one
 UPDATE todo_item
 SET title = COALESCE($1::text, title),
@@ -1281,6 +1741,48 @@ func (q *Queries) UpdateTodoItem(ctx context.Context, arg UpdateTodoItemParams) 
 		&i.DeletedAt,
 		&i.ModuleID,
 		&i.LinkedCockpitNodeID,
+	)
+	return i, err
+}
+
+const upsertTodoItemAssignee = `-- name: UpsertTodoItemAssignee :one
+INSERT INTO todo_item_assignee (
+    todo_id, workspace_id, user_id, position
+) VALUES (
+    $1,
+    $2,
+    $3,
+    $4
+)
+ON CONFLICT (todo_id, user_id) DO UPDATE
+    SET position = EXCLUDED.position
+RETURNING todo_id, workspace_id, user_id, position, completed_at, completed_by_type, completed_by_id, created_at
+`
+
+type UpsertTodoItemAssigneeParams struct {
+	TodoID      pgtype.UUID `json:"todo_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	UserID      pgtype.UUID `json:"user_id"`
+	Position    int32       `json:"position"`
+}
+
+func (q *Queries) UpsertTodoItemAssignee(ctx context.Context, arg UpsertTodoItemAssigneeParams) (TodoItemAssignee, error) {
+	row := q.db.QueryRow(ctx, upsertTodoItemAssignee,
+		arg.TodoID,
+		arg.WorkspaceID,
+		arg.UserID,
+		arg.Position,
+	)
+	var i TodoItemAssignee
+	err := row.Scan(
+		&i.TodoID,
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.Position,
+		&i.CompletedAt,
+		&i.CompletedByType,
+		&i.CompletedByID,
+		&i.CreatedAt,
 	)
 	return i, err
 }

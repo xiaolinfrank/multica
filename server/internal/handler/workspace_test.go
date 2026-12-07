@@ -639,12 +639,20 @@ INSERT INTO inbox_item (
 )
 VALUES ($1, 'member', $2, 'workspace-delete-test', $3, 'Workspace delete tenant isolation')
 `, fixture.workspaceID, testUserID, fixture.issueID)
-		dbfx.Exec(t, `
+		var todoID string
+		dbfx.QueryRow(t, `
 INSERT INTO todo_item (
 	workspace_id, title, assignee_user_id, creator_type, creator_id, linked_issue_id
 )
 VALUES ($1, 'Workspace delete tenant isolation', $2, 'member', $2, $3)
-`, fixture.workspaceID, testUserID, fixture.issueID)
+RETURNING id
+`, fixture.workspaceID, testUserID, fixture.issueID).Scan(&todoID)
+		dbfx.Exec(t, `
+INSERT INTO todo_item_assignee (
+	todo_id, workspace_id, user_id, position
+)
+VALUES ($1, $2, $3, 0)
+`, todoID, fixture.workspaceID, testUserID)
 		dbfx.Exec(t, `
 INSERT INTO runtime_profile (
 	workspace_id, display_name, protocol_family, command_name, created_by
@@ -675,6 +683,7 @@ VALUES ($1, $2, gen_random_uuid(), 's3://workspace-delete/tenant-isolation')
 		"comment":                      "workspace_id",
 		"inbox_item":                   "workspace_id",
 		"todo_item":                    "workspace_id",
+		"todo_item_assignee":           "workspace_id",
 		"runtime_profile":              "workspace_id",
 		"task_usage_hourly_dirty":      "workspace_id",
 		"channel_media_pending_object": "workspace_id",
@@ -683,7 +692,7 @@ VALUES ($1, $2, gen_random_uuid(), 's3://workspace-delete/tenant-isolation')
 		dbfx.QueryRow(t, `
 SELECT COUNT(*) FROM `+table+` WHERE `+predicate+` = $1
 `, targetWorkspaceID).Scan(&targetCount)
-		if table == "todo_item" && targetCount != 0 {
+		if (table == "todo_item" || table == "todo_item_assignee") && targetCount != 0 {
 			t.Fatalf("deleted target %s rows = %d, want 0", table, targetCount)
 		}
 		var count int
