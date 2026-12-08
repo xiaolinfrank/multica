@@ -108,6 +108,49 @@ export interface ManagedAiQuotaSummary {
   usedSearchesToday: number;
 }
 
+export type StarMicPermission =
+  | "granted" | "denied" | "not-determined" | "restricted" | "unsupported";
+
+export type StarVoiceErrorCode =
+  | "unauthenticated" | "policy_disabled" | "ai_gateway_disabled" | "asr_not_configured"
+  | "quota_exceeded" | "too_many_sessions" | "bad_request" | "session_too_long"
+  | "idle_timeout" | "upstream_unavailable" | "upstream_error" | "internal"
+  | "signed_out" | "network" | "busy";
+
+export interface StarVoiceAvailability {
+  enabled: boolean;
+  reason?: "signed_out" | "asr_not_configured" | "ai_gateway_disabled"
+    | "policy_disabled" | "offline" | "unknown";
+  maxSessionSeconds?: number;
+}
+
+export interface StarVoiceHotword {
+  word: string;
+  weight?: number;
+}
+
+export type StarVoiceStartResult =
+  | { ok: true; sessionId: string; maxSessionMs: number }
+  | { ok: false; code: StarVoiceErrorCode; message: string; retryable: boolean };
+
+export type StarVoiceEvent =
+  | { sessionId: string; type: "partial"; index: number; text: string }
+  | { sessionId: string; type: "segment"; index: number; text: string; startMs: number; endMs: number }
+  | { sessionId: string; type: "end"; audioMs: number }
+  | { sessionId: string; type: "error"; code: StarVoiceErrorCode; message: string; retryable: boolean };
+
+export interface StarDesktopVoiceAPI {
+  getAvailability(): Promise<StarVoiceAvailability>;
+  getMicPermission(): Promise<StarMicPermission>;
+  requestMicPermission(): Promise<StarMicPermission>;
+  openMicSettings(): Promise<{ ok: boolean }>;
+  start(options?: { hotwords?: StarVoiceHotword[] }): Promise<StarVoiceStartResult>;
+  sendAudio(sessionId: string, pcm: ArrayBuffer): void;
+  stop(sessionId: string): Promise<{ ok: boolean }>;
+  cancel(sessionId: string): void;
+  onEvent(callback: (event: StarVoiceEvent) => void): () => void;
+}
+
 export interface ManagedCapabilitiesServerConfig {
   schemaVersion: 1;
   enabled: boolean;
@@ -132,6 +175,12 @@ export interface ManagedCapabilitiesServerConfig {
   webSearch: {
     enabled: boolean;
     provider: string;
+  };
+  asr: {
+    enabled: boolean;
+    maxSessionSeconds?: number;
+    dailySeconds?: number;
+    usedSecondsToday?: number;
   };
   quota: ManagedAiQuotaSummary;
 }

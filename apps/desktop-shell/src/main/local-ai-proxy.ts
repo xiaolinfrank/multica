@@ -1,13 +1,9 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import type { Socket } from "node:net";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import tls from "node:tls";
 import { normalizeServerUrl } from "../shared/url-protocol";
-import { shouldScopeInsecureTls } from "./server-config";
+import { createAiUpstreamAgent, defaultAiUpstreamCaCertPath } from "./ai-upstream-agent";
 
 const CONTROL_CHARACTERS = /\p{Cc}/u;
 
@@ -77,10 +73,6 @@ interface NormalizedUpstreamConfig {
   endpoints: LocalAiProxyEndpoints;
   externalAgent?: http.Agent | https.Agent;
   createConnection?: http.ClientRequestArgs["createConnection"];
-}
-
-function defaultCaCertPath(): string {
-  return join(homedir(), ".multica", "certs", "bayclaw-ca.pem");
 }
 
 function sanitizeEndpointPath(raw: unknown, fallback: string): string {
@@ -256,17 +248,6 @@ function resolveUpstreamTarget(
   return null;
 }
 
-function loadCustomCaBundle(caCertPath: string | null): string[] | undefined {
-  if (!caCertPath) return undefined;
-  try {
-    const pem = readFileSync(caCertPath, "utf8").trim();
-    if (!pem) return undefined;
-    return [...tls.rootCertificates, pem];
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Pure-Node loopback AI proxy (`127.0.0.1:0`) bridging local Star/OpenClaw
  * processes to the BayClaw managed AI gateway.
@@ -294,7 +275,7 @@ export class LocalAiProxy {
   private pat: string | null = null;
   private upstream: NormalizedUpstreamConfig | null = null;
   private ownedHttpAgent: http.Agent | null = null;
-  private ownedHttpsAgent: https.Agent | null = null;
+  private ownedHttpsAgent: http.Agent | null = null;
   private readonly activeSockets = new Set<Socket>();
   private readonly inFlightUpstream = new Set<http.ClientRequest>();
 
@@ -304,7 +285,7 @@ export class LocalAiProxy {
         ? options.localToken.trim()
         : randomBytes(32).toString("hex");
     this.defaultCaCertPath =
-      options.caCertPath === undefined ? defaultCaCertPath() : options.caCertPath;
+      options.caCertPath === undefined ? defaultAiUpstreamCaCertPath() : options.caCertPath;
     this.defaultAgent = options.agent;
     this.defaultCreateConnection = options.createConnection;
     this.upstreamConnectTimeoutMs =
@@ -466,39 +447,17 @@ export class LocalAiProxy {
     const externalAgent = upstream.externalAgent ?? this.defaultAgent;
     if (externalAgent) return externalAgent;
 
-    const createConnection =
-      upstream.createConnection ?? this.defaultCreateConnection;
-
+    const options = {
+      expectedHost: upstream.expectedHost,
+      allowSelfSignedCert: upstream.allowSelfSignedCert,
+      caCertPath: upstream.caCertPath,
+      keepAlive: true,
+      createConnection: upstream.createConnection ?? this.defaultCreateConnection,
+    };
     if (parsedTarget.protocol === "https:") {
-      if (!this.ownedHttpsAgent) {
-        const insecure = shouldScopeInsecureTls(
-          parsedTarget.toString(),
-          upstream.expectedHost,
-          upstream.allowSelfSignedCert,
-        );
-        const ca = insecure ? undefined : loadCustomCaBundle(upstream.caCertPath);
-        const agentOptions: https.AgentOptions = {
-          keepAlive: true,
-          rejectUnauthorized: !insecure,
-          ...(ca ? { ca } : {}),
-        };
-        const agent = new https.Agent(agentOptions);
-        if (createConnection) {
-          agent.createConnection = createConnection as typeof agent.createConnection;
-        }
-        this.ownedHttpsAgent = agent;
-      }
-      return this.ownedHttpsAgent;
+      return (this.ownedHttpsAgent ??= createAiUpstreamAgent(parsedTarget, options));
     }
-
-    if (!this.ownedHttpAgent) {
-      const agent = new http.Agent({ keepAlive: true });
-      if (createConnection) {
-        agent.createConnection = createConnection as typeof agent.createConnection;
-      }
-      this.ownedHttpAgent = agent;
-    }
-    return this.ownedHttpAgent;
+    return (this.ownedHttpAgent ??= createAiUpstreamAgent(parsedTarget, options));
   }
 
   private handleRequest(

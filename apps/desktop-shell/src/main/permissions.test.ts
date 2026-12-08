@@ -22,18 +22,29 @@ function check(
   });
 }
 
+type CheckDetails = {
+  securityOrigin: string;
+  embeddingOrigin?: string;
+  mediaType?: "audio" | "video" | "unknown";
+};
+
+type RequestDetails = {
+  requestingUrl?: string;
+  mediaTypes?: Array<"audio" | "video">;
+};
+
 type CheckHandler = (
   webContents: unknown,
   permission: string,
   requestingOrigin: string,
-  details: { securityOrigin: string; embeddingOrigin?: string },
+  details: CheckDetails,
 ) => boolean;
 
 type RequestHandler = (
   webContents: { getURL: () => string },
   permission: string,
   callback: (granted: boolean) => void,
-  details: { requestingUrl?: string },
+  details: RequestDetails,
 ) => void;
 
 function createMockSession() {
@@ -58,15 +69,14 @@ function createMockSession() {
   const runCheck = (
     permission: string,
     origin: string,
-    details: { securityOrigin: string; embeddingOrigin?: string } = {
-      securityOrigin: origin,
-    },
+    details: CheckDetails = { securityOrigin: origin },
   ): boolean => (record.checkHandler as CheckHandler)(null, permission, origin, details);
 
   const runRequest = (
     permission: string,
     requestingUrl: string | undefined,
     windowUrl: string,
+    mediaTypes?: RequestDetails["mediaTypes"],
   ): boolean => {
     let granted: boolean | null = null;
     (record.requestHandler as RequestHandler)(
@@ -75,7 +85,7 @@ function createMockSession() {
       (value) => {
         granted = value;
       },
-      { requestingUrl },
+      { requestingUrl, mediaTypes },
     );
     if (granted === null) throw new Error("permission request callback not called");
     return granted;
@@ -169,6 +179,59 @@ describe("isPermissionAllowedForOrigin", () => {
 });
 
 describe("installSessionPermissionHandlers", () => {
+  it("allows microphone capture for the trusted Star origin", () => {
+    const { session, runCheck, runRequest } = createMockSession();
+    installSessionPermissionHandlers(session, () => serverUrl, { allowAudioCapture: true });
+
+    expect(runCheck("media", serverUrl, { securityOrigin: serverUrl, mediaType: "audio" })).toBe(true);
+    expect(runRequest("media", serverUrl, serverUrl, ["audio"])).toBe(true);
+  });
+
+  it("denies video, mixed media, unspecified media, and display capture for Star", () => {
+    const { session, runCheck, runRequest } = createMockSession();
+    installSessionPermissionHandlers(session, () => serverUrl, { allowAudioCapture: true });
+
+    for (const mediaType of ["video", "unknown", undefined] as const) {
+      expect(runCheck("media", serverUrl, { securityOrigin: serverUrl, mediaType })).toBe(false);
+    }
+    expect(runRequest("media", serverUrl, serverUrl, ["video"])).toBe(false);
+    expect(runRequest("media", serverUrl, serverUrl, ["audio", "video"])).toBe(false);
+    expect(runRequest("media", serverUrl, serverUrl, [])).toBe(false);
+    expect(runRequest("media", serverUrl, serverUrl)).toBe(false);
+    expect(runCheck("display-capture", serverUrl, { securityOrigin: serverUrl, mediaType: "audio" })).toBe(false);
+    expect(runRequest("display-capture", serverUrl, serverUrl, ["audio"])).toBe(false);
+  });
+
+  it("denies audio in Team Space and resets the opt-in when reinstalling with defaults", () => {
+    const { session, runCheck, runRequest } = createMockSession();
+    const details: CheckDetails = { securityOrigin: serverUrl, mediaType: "audio" };
+    installSessionPermissionHandlers(session, () => serverUrl);
+    expect(runCheck("media", serverUrl, details)).toBe(false);
+    expect(runRequest("media", serverUrl, serverUrl, ["audio"])).toBe(false);
+
+    installSessionPermissionHandlers(session, () => serverUrl, { allowAudioCapture: true });
+    expect(runCheck("media", serverUrl, details)).toBe(true);
+    expect(runRequest("media", serverUrl, serverUrl, ["audio"])).toBe(true);
+
+    installSessionPermissionHandlers(session, () => serverUrl);
+    expect(runCheck("media", serverUrl, details)).toBe(false);
+    expect(runRequest("media", serverUrl, serverUrl, ["audio"])).toBe(false);
+  });
+
+  it("denies audio on a foreign origin even in the Star session", () => {
+    const { session, runCheck, runRequest } = createMockSession();
+    const foreignOrigin = "https://other.example.com";
+    installSessionPermissionHandlers(session, () => serverUrl, { allowAudioCapture: true });
+
+    expect(runCheck("media", foreignOrigin, { securityOrigin: foreignOrigin, mediaType: "audio" })).toBe(false);
+    expect(runRequest("media", foreignOrigin, serverUrl, ["audio"])).toBe(false);
+    expect(runCheck("media", serverUrl, {
+      securityOrigin: serverUrl,
+      embeddingOrigin: foreignOrigin,
+      mediaType: "audio",
+    })).toBe(false);
+  });
+
   it("registers both handlers exactly once per session", () => {
     const { session, record } = createMockSession();
 

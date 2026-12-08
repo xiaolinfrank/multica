@@ -1,17 +1,20 @@
+// @vitest-environment node
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { StarOpenTodoPayload } from "../shared/types";
+import type { StarDesktopVoiceAPI, StarOpenTodoPayload } from "../shared/types";
 
-const { exposeInMainWorld, getPathForFileMock } = vi.hoisted(() => ({
+const { exposeInMainWorld, getPathForFileMock, invoke, send } = vi.hoisted(() => ({
   exposeInMainWorld: vi.fn(),
   getPathForFileMock: vi.fn(),
+  invoke: vi.fn(),
+  send: vi.fn(),
 }));
 
 vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");
   return {
     contextBridge: { exposeInMainWorld },
-    ipcRenderer: new EventEmitter(),
+    ipcRenderer: Object.assign(new EventEmitter(), { invoke, send }),
     webFrame: { executeJavaScript: vi.fn().mockResolvedValue(undefined) },
     webUtils: { getPathForFile: getPathForFileMock },
   };
@@ -27,6 +30,7 @@ let ipc: EventEmitter;
 let localAgents: LocalAgentsAPI;
 let onOpenTodo: (callback: (payload: StarOpenTodoPayload) => void) => () => void;
 let getPathForFile: (file: File) => string;
+let voice: StarDesktopVoiceAPI;
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -39,11 +43,52 @@ beforeEach(async () => {
   localAgents = starDesktopAPI.localAgents;
   onOpenTodo = starDesktopAPI.onOpenTodo;
   getPathForFile = starDesktopAPI.getPathForFile;
+  voice = starDesktopAPI.voice;
 });
 
 afterEach(() => {
   ipc.removeAllListeners();
   vi.unstubAllGlobals();
+});
+
+describe("Star voice IPC", () => {
+  it("uses invoke for results and sends audio and cancel without waiting", async () => {
+    const options = { hotwords: [{ word: "星舵", weight: 10 }] };
+    const pcm = new ArrayBuffer(1280);
+    await voice.getAvailability();
+    await voice.getMicPermission();
+    await voice.requestMicPermission();
+    await voice.openMicSettings();
+    await voice.start(options);
+    await voice.stop("session");
+    voice.sendAudio("session", pcm);
+    voice.cancel("session");
+    expect(invoke.mock.calls).toEqual([
+      ["star:voice-get-availability"],
+      ["star:voice-get-mic-permission"],
+      ["star:voice-request-mic-permission"],
+      ["star:voice-open-mic-settings"],
+      ["star:voice-start", options],
+      ["star:voice-stop", "session"],
+    ]);
+    expect(send.mock.calls).toEqual([
+      ["star:voice-audio", "session", pcm],
+      ["star:voice-cancel", "session"],
+    ]);
+  });
+
+  it("filters malformed events and removes the listener on unsubscribe", () => {
+    const channel = "star:voice-event";
+    const callback = vi.fn();
+    const unsubscribe = voice.onEvent(callback);
+    const event = { sessionId: "session", type: "partial", index: 0, text: "星舵" };
+    ipc.emit(channel, {}, { ...event, index: "0" });
+    ipc.emit(channel, {}, { ...event, type: "ready" });
+    ipc.emit(channel, {}, event);
+    unsubscribe();
+    ipc.emit(channel, {}, event);
+    expect(callback).toHaveBeenCalledExactlyOnceWith(event);
+  });
 });
 
 describe("Star local execution page handoff", () => {

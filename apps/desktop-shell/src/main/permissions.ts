@@ -2,10 +2,9 @@ import type { Session } from "electron";
 import { isTrustedWebOrigin } from "./window-security";
 
 /**
- * The only web capabilities the remote UI may use. Everything a page can ask
- * for beyond this — camera, microphone, location, USB, serial, file system
- * access, display capture — is refused, so a compromised or misconfigured page
- * cannot reach the desktop's hardware.
+ * Web capabilities available to trusted remote content by default. The Star
+ * view additionally allows microphone-only capture. Camera, display capture,
+ * and other capabilities outside this policy are denied.
  */
 export const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set([
   "notifications",
@@ -32,9 +31,12 @@ export interface PermissionCheckInput {
  * server. An empty or unparsable configuration denies everything.
  */
 export function isPermissionAllowedForOrigin(input: PermissionCheckInput): boolean {
+  return ALLOWED_PERMISSIONS.has(input.permission) && isPermissionOriginTrusted(input);
+}
+
+function isPermissionOriginTrusted(input: Omit<PermissionCheckInput, "permission">): boolean {
   const serverUrl = input.serverUrl;
   if (!serverUrl) return false;
-  if (!ALLOWED_PERMISSIONS.has(input.permission)) return false;
   if (!isTrustedWebOrigin(input.requestingUrlOrOrigin, serverUrl)) return false;
 
   if (
@@ -48,8 +50,13 @@ export function isPermissionAllowedForOrigin(input: PermissionCheckInput): boole
   return true;
 }
 
+interface PermissionSessionOptions {
+  allowAudioCapture?: boolean;
+}
+
 interface PermissionSessionState {
   getServerUrl: () => string | null;
+  allowAudioCapture: boolean;
 }
 
 export type PermissionSession = Pick<
@@ -66,39 +73,48 @@ const sessionStates = new WeakMap<PermissionSession, PermissionSessionState>();
 
 /**
  * Scopes every permission check and request on `session` to the configured
- * server origin. Safe to call repeatedly: a second call only swaps the
- * configuration getter.
+ * server origin. Reinstalling updates the getter and capture policy in place.
  */
 export function installSessionPermissionHandlers(
   session: PermissionSession,
   getServerUrl: () => string | null,
+  { allowAudioCapture = false }: PermissionSessionOptions = {},
 ): void {
   const existing = sessionStates.get(session);
   if (existing) {
     existing.getServerUrl = getServerUrl;
+    existing.allowAudioCapture = allowAudioCapture;
     return;
   }
 
-  const state: PermissionSessionState = { getServerUrl };
+  const state: PermissionSessionState = { getServerUrl, allowAudioCapture };
   sessionStates.set(session, state);
 
   session.setPermissionCheckHandler(
-    (_webContents, permission, requestingOrigin, details) =>
-      isPermissionAllowedForOrigin({
-        permission,
+    (_webContents, permission, requestingOrigin, details) => {
+      const allowed = permission === "media"
+        ? state.allowAudioCapture && details.mediaType === "audio"
+        : ALLOWED_PERMISSIONS.has(permission);
+      return allowed && isPermissionOriginTrusted({
         requestingUrlOrOrigin: requestingOrigin || details.securityOrigin,
         embeddingOrigin: details.embeddingOrigin,
         serverUrl: state.getServerUrl(),
-      }),
+      });
+    },
   );
 
   session.setPermissionRequestHandler(
     (webContents, permission, callback, details) => {
-      const requesting = details.requestingUrl || webContents.getURL();
+      const mediaTypes = "mediaTypes" in details ? details.mediaTypes : undefined;
+      const allowed = permission === "media"
+        ? state.allowAudioCapture &&
+          mediaTypes !== undefined &&
+          mediaTypes.length > 0 &&
+          mediaTypes.every((type) => type === "audio")
+        : ALLOWED_PERMISSIONS.has(permission);
       callback(
-        isPermissionAllowedForOrigin({
-          permission,
-          requestingUrlOrOrigin: requesting,
+        allowed && isPermissionOriginTrusted({
+          requestingUrlOrOrigin: details.requestingUrl || webContents.getURL(),
           serverUrl: state.getServerUrl(),
         }),
       );

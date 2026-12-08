@@ -15,6 +15,7 @@ import type {
   ManagedCapabilitiesSnapshot,
   StarCapabilitiesConfig,
   StarCapabilityMode,
+  StarVoiceAvailability,
 } from "../shared/types";
 import { coerceStarCapabilities, defaultStarCapabilities } from "./config";
 import type { LocalAiProxyUpstreamConfig } from "./local-ai-proxy";
@@ -246,6 +247,42 @@ function parseQuotaSummary(raw: unknown): ManagedAiQuotaSummary {
   };
 }
 
+function parseAsrConfig(raw: unknown): ManagedCapabilitiesServerConfig["asr"] {
+  if (!isPlainObject(raw) || typeof raw.enabled !== "boolean") {
+    return { enabled: false };
+  }
+  // Keep the missing-ASR default distinguishable when re-reading cached config.
+  const maxSessionSeconds = nonNegativeInt(raw.maxSessionSeconds, -1);
+  if (maxSessionSeconds < 0) return { enabled: false };
+  return {
+    enabled: raw.enabled,
+    maxSessionSeconds,
+    dailySeconds: nonNegativeInt(raw.dailySeconds),
+    usedSecondsToday: nonNegativeInt(raw.usedSecondsToday),
+  };
+}
+
+export function getStarVoiceAvailability(
+  snapshot: ManagedCapabilitiesSnapshot,
+  hasPat: boolean,
+  isOffline: boolean,
+): StarVoiceAvailability {
+  if (!hasPat) return { enabled: false, reason: "signed_out" };
+  if (isOffline || snapshot.status === "offline") {
+    return { enabled: false, reason: "offline" };
+  }
+  const server = snapshot.server;
+  if (!server || server.asr.maxSessionSeconds === undefined) {
+    return { enabled: false, reason: "asr_not_configured" };
+  }
+  if (server.asr.enabled) {
+    return { enabled: true, maxSessionSeconds: server.asr.maxSessionSeconds };
+  }
+  if (!server.enabled) return { enabled: false, reason: "ai_gateway_disabled" };
+  if (!server.userEnabled) return { enabled: false, reason: "policy_disabled" };
+  return { enabled: false, reason: "asr_not_configured" };
+}
+
 /** Validates and normalizes the JSON returned by `GET /api/desktop/managed-config`. */
 export function parseManagedCapabilitiesServerConfig(
   raw: unknown,
@@ -304,6 +341,7 @@ export function parseManagedCapabilitiesServerConfig(
           ? rawWebSearch.provider.trim()
           : "",
     },
+    asr: parseAsrConfig(raw.asr),
     quota: parseQuotaSummary(raw.quota),
   };
 }

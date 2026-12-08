@@ -18,7 +18,11 @@
     "package:mac": "pnpm run build && node scripts/package.mjs --mac",
     "package:win": "pnpm run build && node scripts/package.mjs --win"
   },
+  "dependencies": {
+    "ws": "^8.23.0"
+  },
   "devDependencies": {
+    "@types/ws": "^8.18.2",
     "@multica/eslint-config": "workspace:*",
     "@multica/tsconfig": "workspace:*",
     "@types/node": "catalog:",

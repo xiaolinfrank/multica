@@ -118,6 +118,31 @@ The local status screen uses a separate `star-status.js` preload whose channels
 are accepted only from that exact `file://` view, so a remote or loopback Star
 page never receives install, rollback, or settings capabilities.
 
+### Star voice input
+
+`window.starDesktopAPI.voice` streams PCM s16le mono audio at 16 kHz through the
+shell main process to the configured BayClaw server. The main process applies
+its managed AI upstream transport settings and keeps the device PAT in the main
+process. The managed config supplies ASR availability and session limits.
+
+| IPC channel | Purpose |
+| --- | --- |
+| `star:voice-get-availability` | Read managed ASR availability |
+| `star:voice-get-mic-permission` | Read system microphone permission |
+| `star:voice-request-mic-permission` | Request microphone permission on macOS |
+| `star:voice-open-mic-settings` | Open system microphone privacy settings |
+| `star:voice-start` | Start a session and wait for readiness |
+| `star:voice-audio` | Send audio to the active session |
+| `star:voice-stop` | Finish audio and wait for a terminal result |
+| `star:voice-cancel` | Cancel the active session |
+| `star:voice-event` | Deliver recognition and terminal events to the session owner |
+
+The Star session grants microphone capture to the trusted origin for audio-only
+requests. Camera, mixed audio/video, and display capture are denied. Team Space
+continues to deny microphone capture. On macOS, the packaged app declares the
+microphone purpose through `NSMicrophoneUsageDescription` in Info.plist and
+includes the `com.apple.security.device.audio-input` entitlement.
+
 ### Team CLI profile sync
 
 "Link Star to Team Workspace…" (tray) runs `multica`'s browser consent login
@@ -486,10 +511,11 @@ Rules:
   `.exe`, `.lnk`, `.ps1`, and similar are revealed in the file manager instead.
 - **Same-origin IPC.** Every IPC handler checks the sender frame's origin
   against `serverUrl` first. A foreign frame gets `untrusted_origin`.
-- **Scoped session permissions.** Only `notifications`, `clipboard-read`,
-  `clipboard-sanitized-write`, and `fullscreen` are granted, and only to the
-  configured origin (including any embedding frame). Camera, microphone,
-  location, USB, serial, file system, and display capture are always denied.
+- **Scoped session permissions.** `notifications`, `clipboard-read`,
+  `clipboard-sanitized-write`, and `fullscreen` are granted only to the
+  configured origin (including any embedding frame). Star also permits
+  audio-only microphone capture as described above. Camera, location, USB,
+  serial, file system, and display capture are denied.
 - **Guarded downloads.** `shell:download-url` accepts root-relative proxy
   capabilities resolved against the configured server, and absolute `http(s)`
   URLs; `file:`, `smb:`, `javascript:`, `data:`, `bayclaw-open:`, and

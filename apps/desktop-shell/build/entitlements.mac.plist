@@ -14,6 +14,9 @@
   <!-- Outbound HTTPS to the configured BayClaw server. -->
   <key>com.apple.security.network.client</key>
   <true/>
+  <!-- Microphone access for voice input in the Star view. -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
   <!-- Required for osascript `mount volume` when opening an unmounted SMB NAS share. -->
   <key>com.apple.security.automation.apple-events</key>
   <true/>

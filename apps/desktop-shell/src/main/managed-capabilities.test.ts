@@ -23,9 +23,11 @@ import {
   ManagedCapabilitiesController,
   applyManagedCapabilitiesToOpenClawConfig,
   fetchManagedCapabilitiesConfig,
+  getStarVoiceAvailability,
   managedCapabilitiesBackupPath,
   managedCapabilitiesCachePath,
   openClawConfigPath,
+  parseManagedCapabilitiesServerConfig,
   readManagedCapabilitiesCache,
   writeManagedCapabilitiesCache,
 } from "./managed-capabilities";
@@ -79,6 +81,12 @@ function sampleServerConfig(
       enabled: true,
       provider: "managed",
     },
+    asr: {
+      enabled: true,
+      maxSessionSeconds: 1800,
+      dailySeconds: 7200,
+      usedSecondsToday: 0,
+    },
     quota: {
       dailyTokenLimit: 2_000_000,
       usedTokensToday: 12_345,
@@ -98,6 +106,47 @@ async function seedOpenClawConfig(
   await writeFile(target, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
   return target;
 }
+
+describe("managed voice capabilities", () => {
+  it("parses ASR fields and defaults missing or invalid fields safely", () => {
+    const config = sampleServerConfig();
+    expect(parseManagedCapabilitiesServerConfig(config)?.asr).toEqual(config.asr);
+    expect(parseManagedCapabilitiesServerConfig({ ...config, asr: undefined })?.asr)
+      .toEqual({ enabled: false });
+    expect(parseManagedCapabilitiesServerConfig({
+      ...config,
+      asr: { enabled: true, maxSessionSeconds: "1800" },
+    })?.asr).toEqual({ enabled: false });
+  });
+
+  it("uses authentication, connectivity and server configuration to explain availability", () => {
+    const server = sampleServerConfig();
+    const snapshot: ManagedCapabilitiesSnapshot = {
+      status: "ready",
+      localProxyUrl: null,
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      server,
+      lastSyncedAt: null,
+      embeddingReindexNotice: null,
+    };
+    expect(getStarVoiceAvailability(snapshot, true, false))
+      .toEqual({ enabled: true, maxSessionSeconds: 1800 });
+    expect(getStarVoiceAvailability(snapshot, false, true).reason).toBe("signed_out");
+    expect(getStarVoiceAvailability(snapshot, true, true).reason).toBe("offline");
+    expect(getStarVoiceAvailability({ ...snapshot, status: "offline" }, true, false).reason)
+      .toBe("offline");
+    const legacy = { ...server, enabled: false, asr: { enabled: false } };
+    expect(getStarVoiceAvailability({ ...snapshot, server: legacy }, true, false).reason)
+      .toBe("asr_not_configured");
+    const disabled = { ...server, asr: { ...server.asr, enabled: false } };
+    expect(getStarVoiceAvailability({ ...snapshot, server: { ...disabled, enabled: false } }, true, false).reason)
+      .toBe("ai_gateway_disabled");
+    expect(getStarVoiceAvailability({ ...snapshot, server: { ...disabled, userEnabled: false } }, true, false).reason)
+      .toBe("policy_disabled");
+    expect(getStarVoiceAvailability({ ...snapshot, server: disabled }, true, false).reason)
+      .toBe("asr_not_configured");
+  });
+});
 
 describe("fetchManagedCapabilitiesConfig & offline cache", () => {
   it("fetches /api/desktop/managed-config with Bearer PAT and parses config", async () => {

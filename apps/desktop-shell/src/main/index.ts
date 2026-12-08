@@ -13,6 +13,7 @@ import {
   screen,
   session,
   shell,
+  systemPreferences,
   Tray,
   WebContentsView,
 } from "electron";
@@ -60,6 +61,9 @@ import type {
   StarOwnerIdentity,
   StarRuntimeStatus,
   StarStatusSnapshot,
+  StarMicPermission,
+  StarVoiceAvailability,
+  StarVoiceStartResult,
   StartInteractiveSessionRequest,
   StartInteractiveSessionResult,
   UnifiedAuthSnapshot,
@@ -159,8 +163,11 @@ import {
   linkDesktopSessionWithServer,
   readUnifiedAuthState,
 } from "./unified-auth";
+import { defaultAiUpstreamCaCertPath } from "./ai-upstream-agent";
 import { LocalAiProxy, type LocalAiProxyUpstreamConfig } from "./local-ai-proxy";
-import { ManagedCapabilitiesController } from "./managed-capabilities";
+import { getStarVoiceAvailability, ManagedCapabilitiesController } from "./managed-capabilities";
+import { StarVoiceBridge } from "./star-voice-bridge";
+import { createMicPermission } from "./mic-permission";
 import {
   NetdSupervisor,
   buildCanonicalServerUrl,
@@ -355,8 +362,16 @@ let unifiedAuth: UnifiedAuthManager | null = null;
 let unifiedAuthRenewTimer: ReturnType<typeof setInterval> | null = null;
 let localAiProxy: LocalAiProxy | null = null;
 let localAiProxyStartPromise: Promise<number | null> | null = null;
-let lastLocalAiProxyUpstream: LocalAiProxyUpstreamConfig | null = null;
+let lastManagedAiUpstream: LocalAiProxyUpstreamConfig | null = null;
 let managedCapabilities: ManagedCapabilitiesController | null = null;
+const starVoiceBridge = new StarVoiceBridge();
+const micPermission = createMicPermission({
+  platform: process.platform,
+  systemPreferences,
+  // The permission helper selects a fixed OS settings URL.
+  // eslint-disable-next-line no-restricted-syntax
+  openExternal: (url) => shell.openExternal(url),
+});
 let starMemoryMonitor: StarMemoryMonitor | null = null;
 let netdSupervisor: NetdSupervisor | null = null;
 let currentPacScript: string | null = null;
@@ -491,21 +506,24 @@ function broadcastNetworkStatus(): void {
   broadcastBadgeSummary();
 }
 
-function applyLocalAiProxyUpstream(
+function applyManagedAiUpstream(
   upstream: LocalAiProxyUpstreamConfig | null,
 ): void {
-  lastLocalAiProxyUpstream = upstream;
+  lastManagedAiUpstream = upstream;
   if (!upstream) {
     localAiProxy?.setUpstreamConfig(null);
+    starVoiceBridge.setUpstreamConfig(null);
     return;
   }
   const createConnection = netdSupervisor?.getCreateConnectionForServerUrl(
     upstream.serverUrl,
   );
-  localAiProxy?.setUpstreamConfig({
+  const upstreamConfig = {
     ...upstream,
     ...(createConnection ? { createConnection } : {}),
-  });
+  };
+  localAiProxy?.setUpstreamConfig(upstreamConfig);
+  starVoiceBridge.setUpstreamConfig(upstreamConfig);
 }
 
 async function applyProxyAcrossAllSessions(
@@ -538,8 +556,8 @@ async function applyProxyAcrossAllSessions(
       console.warn("[desktop-shell] Failed to reapply PAC across net partitions:", error);
     });
 
-  if (lastLocalAiProxyUpstream) {
-    applyLocalAiProxyUpstream(lastLocalAiProxyUpstream);
+  if (lastManagedAiUpstream) {
+    applyManagedAiUpstream(lastManagedAiUpstream);
   }
 }
 
@@ -1324,6 +1342,7 @@ function stopUnifiedAuth(): void {
   }
   unifiedAuth?.dispose();
   unifiedAuth = null;
+  starVoiceBridge.setAuthToken(null);
 }
 
 /**
@@ -1335,7 +1354,7 @@ function createUnifiedAuthManager(): UnifiedAuthManager | null {
   const config = currentConfig;
   if (!config) return null;
   const homeDir = os.homedir();
-  return new UnifiedAuthManager({
+  const manager = new UnifiedAuthManager({
     serverUrl: config.serverUrl,
     profileName: starProfileName(),
     deviceName: os.hostname(),
@@ -1373,6 +1392,7 @@ function createUnifiedAuthManager(): UnifiedAuthManager | null {
       }
     },
     onAuthTokenChanged: (pat) => {
+      if (unifiedAuth === manager) starVoiceBridge.setAuthToken(pat);
       localAiProxy?.setAuthToken(pat);
       void managedCapabilities?.handleAuthChanged(pat).catch(() => undefined);
       if (pat) {
@@ -1381,16 +1401,13 @@ function createUnifiedAuthManager(): UnifiedAuthManager | null {
     },
     isOffline: () => currentNetworkTransportState() === "offline" || !net.isOnline(),
   });
-}
-
-function defaultBayClawCaCertPath(): string {
-  return path.join(os.homedir(), ".multica", "certs", "bayclaw-ca.pem");
+  return manager;
 }
 
 function ensureLocalAiProxyStarted(): Promise<number | null> {
   if (!localAiProxy) {
     localAiProxy = new LocalAiProxy({
-      caCertPath: defaultBayClawCaCertPath(),
+      caCertPath: defaultAiUpstreamCaCertPath(),
     });
   }
   const existingPort = localAiProxy.getPort();
@@ -1529,8 +1546,8 @@ function startManagedCapabilities(): void {
   stopManagedCapabilities();
   const config = currentConfig;
   if (!config) return;
-  const caCertPath = defaultBayClawCaCertPath();
-  applyLocalAiProxyUpstream({
+  const caCertPath = defaultAiUpstreamCaCertPath();
+  applyManagedAiUpstream({
     serverUrl: config.serverUrl,
     allowSelfSignedCert: config.allowSelfSignedCert,
     caCertPath,
@@ -1555,10 +1572,11 @@ function startManagedCapabilities(): void {
       baseUrl: localAiProxy?.getBaseUrl() ?? null,
     }),
     onUpdateProxyUpstream: (upstream) => {
-      applyLocalAiProxyUpstream(upstream);
+      applyManagedAiUpstream(upstream);
     },
     onUpdateProxyAuthToken: (pat) => {
       localAiProxy?.setAuthToken(pat);
+      starVoiceBridge.setAuthToken(pat);
     },
     requestJson: (url, options) =>
       getMainNetTransport().requestJson(url, options),
@@ -3699,7 +3717,7 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
   installSessionPermissionHandlers(starView.webContents.session, () => {
     const origins = starSupervisor?.getNavigationOptions().starOrigins ?? [];
     return origins[0] ?? null;
-  });
+  }, { allowAudioCapture: true });
 
   starView.webContents.on("will-navigate", (event, targetUrl) => {
     if (!handleStarNavigation(targetUrl)) event.preventDefault();
@@ -5747,6 +5765,42 @@ function registerIpcHandlers(): void {
   );
 
   // Star bridge: reachable only from the Star view on a trusted Star origin.
+  ipcMain.handle("star:voice-get-availability", (event): StarVoiceAvailability => {
+    if (!isTrustedStarSender(event)) return { enabled: false, reason: "unknown" };
+    return getStarVoiceAvailability(
+      managedCapabilitiesSnapshot(),
+      starVoiceBridge.hasAuthToken(),
+      currentNetworkTransportState() === "offline" || !net.isOnline(),
+    );
+  });
+  ipcMain.handle("star:voice-get-mic-permission", (event): StarMicPermission =>
+    isTrustedStarSender(event) ? micPermission.getMicPermission() : "unsupported",
+  );
+  ipcMain.handle("star:voice-request-mic-permission", (event) =>
+    isTrustedStarSender(event) ? micPermission.requestMicPermission() : "unsupported",
+  );
+  ipcMain.handle("star:voice-open-mic-settings", (event) =>
+    isTrustedStarSender(event) ? micPermission.openMicSettings() : { ok: false },
+  );
+  ipcMain.handle("star:voice-start", (event, options: unknown): Promise<StarVoiceStartResult> | StarVoiceStartResult => {
+    if (!isTrustedStarSender(event)) {
+      return { ok: false, code: "internal", message: "Voice input is unavailable here", retryable: false };
+    }
+    return starVoiceBridge.start(event.sender, options);
+  });
+  ipcMain.on("star:voice-audio", (event, sessionId: unknown, pcm: unknown) => {
+    if (!isTrustedStarSender(event) || typeof sessionId !== "string") return;
+    starVoiceBridge.sendAudio(event.sender, sessionId, pcm);
+  });
+  ipcMain.handle("star:voice-stop", (event, sessionId: unknown) => {
+    if (!isTrustedStarSender(event) || typeof sessionId !== "string") return { ok: false };
+    return starVoiceBridge.stop(event.sender, sessionId);
+  });
+  ipcMain.on("star:voice-cancel", (event, sessionId: unknown) => {
+    if (!isTrustedStarSender(event) || typeof sessionId !== "string") return;
+    starVoiceBridge.cancel(event.sender, sessionId);
+  });
+
   ipcMain.handle(
     "star:open-team-url",
     (event, rawUrl: unknown): { ok: boolean } => {
@@ -7816,6 +7870,7 @@ if (!gotSingleInstanceLock) {
     flushWindowState();
     flushPersistBayClawTabsSync();
     stopUpdateScheduler();
+    starVoiceBridge.dispose();
     stopUnifiedAuth();
     stopManagedCapabilities();
     stopStarMemoryMonitor();

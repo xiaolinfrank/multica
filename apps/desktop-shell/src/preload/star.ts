@@ -17,10 +17,12 @@ import type {
   RenameSpaceRequest,
   RenameTabRequest,
   StarCliLinkStatus,
+  StarDesktopVoiceAPI,
   StarLocalAgentCardSummary,
   StarNotificationPayload,
   StarOpenTodoPayload,
   StarRuntimeStatus,
+  StarVoiceEvent,
   StartInteractiveSessionRequest,
   StartInteractiveSessionResult,
   UnifiedAuthSnapshot,
@@ -66,6 +68,46 @@ ipcRenderer.on(OPEN_TODO_CHANNEL, (_event, value: unknown) => {
   for (const listener of openTodoListeners) listener(payload);
 });
 
+const VOICE_EVENT_CHANNEL = "star:voice-event";
+
+function isVoiceEvent(value: unknown): value is StarVoiceEvent {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const event = value as Record<string, unknown>;
+  if (typeof event.sessionId !== "string" || !event.sessionId) return false;
+  switch (event.type) {
+    case "partial":
+      return Number.isInteger(event.index) && typeof event.text === "string";
+    case "segment":
+      return Number.isInteger(event.index) && typeof event.text === "string" &&
+        Number.isFinite(event.startMs) && Number.isFinite(event.endMs);
+    case "end":
+      return Number.isFinite(event.audioMs);
+    case "error":
+      return typeof event.code === "string" && typeof event.message === "string" &&
+        typeof event.retryable === "boolean";
+    default:
+      return false;
+  }
+}
+
+const voice: StarDesktopVoiceAPI = {
+  getAvailability: () => ipcRenderer.invoke("star:voice-get-availability"),
+  getMicPermission: () => ipcRenderer.invoke("star:voice-get-mic-permission"),
+  requestMicPermission: () => ipcRenderer.invoke("star:voice-request-mic-permission"),
+  openMicSettings: () => ipcRenderer.invoke("star:voice-open-mic-settings"),
+  start: (options) => ipcRenderer.invoke("star:voice-start", options),
+  sendAudio: (sessionId, pcm) => ipcRenderer.send("star:voice-audio", sessionId, pcm),
+  stop: (sessionId) => ipcRenderer.invoke("star:voice-stop", sessionId),
+  cancel: (sessionId) => ipcRenderer.send("star:voice-cancel", sessionId),
+  onEvent: (callback) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: unknown): void => {
+      if (isVoiceEvent(payload)) callback(payload);
+    };
+    ipcRenderer.on(VOICE_EVENT_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(VOICE_EVENT_CHANNEL, handler);
+  },
+};
+
 /**
  * The bridge attached only to the Star (HelixHelm) view. Star may open a
  * same-window team link, inspect narrow local-agent card summaries, operate the
@@ -75,6 +117,7 @@ ipcRenderer.on(OPEN_TODO_CHANNEL, (_event, value: unknown) => {
  */
 const starDesktopAPI = {
   shellKind: "bayclaw-unified" as const,
+  voice,
   openTeamUrl: (url: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke("star:open-team-url", url),
   openTeamPath: (relativePath: string): Promise<{ ok: boolean }> =>
