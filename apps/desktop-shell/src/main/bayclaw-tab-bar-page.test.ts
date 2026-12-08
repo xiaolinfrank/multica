@@ -33,20 +33,50 @@ describe("renderBayClawTabBarPageHtml", () => {
     expect(html).toContain("titleEl.textContent");
   });
 
-  it("matches the 36px deep teal chrome palette and window drag regions", () => {
-    expect(html).toContain("height: 36px");
-    expect(html).toContain("--bg: #10282b");
-    expect(html).toContain("--tab-active: #1b3d42");
-    expect(html).toContain("--tab-hover: #163438");
-    expect(html).toContain("--border: #254347");
-    expect(html).toContain("--text: #edefe7");
-    expect(html).toContain("--muted: #9cb5b2");
-    expect(html).toContain("--accent: #7cc4fa");
+  it("matches the 40px shell chrome with themed tabs and macOS traffic light clearance", () => {
+    expect(html).toContain('<html lang="zh-Hans" data-theme="light">');
+    expect(html).toContain("height: 40px");
+    expect(html).toMatch(/:root\[data-theme="light"\]\s*\{[^}]*--bg: #f4f4f6;[^}]*--tab-active: #ffffff;/);
+    expect(html).toMatch(/:root\[data-theme="dark"\]\s*\{[^}]*--bg: #111216;[^}]*--tab-active: #222530;/);
+    expect(html).toContain("box-shadow: var(--tab-active-shadow)");
+    expect(html).toContain('.bar[data-traffic-light-inset="true"] { padding-left: 78px; }');
     expect(html).toContain("-webkit-app-region: drag");
     expect(html).toContain("-webkit-app-region: no-drag");
-    expect(html).toContain("max-width: 190px");
-    expect(html).toContain("min-width: 96px");
+    expect(html).toContain("height: 30px");
+    expect(html).toContain("max-width: 196px");
+    expect(html).toContain("min-width: 100px");
     expect(html).toContain("width: 34px");
+  });
+
+  it("applies theme and inset on state changes, including legacy snapshots", () => {
+    const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? "";
+    const rootAttributes = new Map<string, string>();
+    const barAttributes = new Map<string, string>();
+    const document = {
+      documentElement: { setAttribute: rootAttributes.set.bind(rootAttributes) },
+      getElementById: (id: string) => id === "bar"
+        ? { setAttribute: barAttributes.set.bind(barAttributes) }
+        : null,
+    };
+    let render: (snapshot: unknown) => void = () => {
+      throw new Error("Tab bar did not subscribe to state changes");
+    };
+    const window = {
+      bayclawTabBarAPI: {
+        onStateChanged(callback: typeof render) {
+          render = callback;
+        },
+      },
+    };
+    new Function("window", "document", script)(window, document);
+
+    render({ tabs: [], theme: "dark", trafficLightInset: true });
+    expect(rootAttributes.get("data-theme")).toBe("dark");
+    expect(barAttributes.get("data-traffic-light-inset")).toBe("true");
+
+    render({ tabs: [] });
+    expect(rootAttributes.get("data-theme")).toBe("light");
+    expect(barAttributes.get("data-traffic-light-inset")).toBe("false");
   });
 
   it("includes navigation buttons, scrollable tab strip, new tab button, and IPC bridge hooks", () => {

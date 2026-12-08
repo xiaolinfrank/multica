@@ -114,7 +114,7 @@ export function formatStarUpgradePrompt(
   const versionSuffix = detectedVersion ? `（v${detectedVersion}）` : "";
 
   const detail = options.helixhelmDetected
-    ? `检测到本机已有星舵实例${versionSuffix}。开启后将自动附着连接并保留现有记忆、模型与通道配置，同时在左侧提供星舵、团队空间与本机执行监控三视图切换。\n\n若暂不开启，将继续保持原有团队空间单视图，之后可随时在「设置」中开启。`
+    ? `检测到本机已有星舵实例${versionSuffix}。开启后将自动附着连接并保留现有记忆、模型与通道配置，同时在左侧提供星舵与贝壳双视图切换。\n\n若暂不开启，将继续保持原有团队空间单视图，之后可随时在「设置」中开启。`
     : "开启后可在桌面端一站使用星舵个人助理与团队空间（支持一键安装受管星舵运行时、统一登录与技能自动更新），不影响现有团队空间使用。\n\n若暂不开启，将继续保持原有团队空间单视图，之后可随时在「设置」中开启。";
 
   return {

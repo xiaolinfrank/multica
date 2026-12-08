@@ -26,25 +26,16 @@ describe("shouldShowRail", () => {
     expect(shouldShowRail(config(), true)).toBe(false);
   });
 
-  it("shows the rail when Star or Herdr is enabled", () => {
-    expect(
-      shouldShowRail(
-        config({ star: { enabled: true, mode: "local", defaultLanding: "star" } }),
-        false,
-      ),
-    ).toBe(true);
-    expect(
-      shouldShowRail(
-        config({ herdr: { enabled: true, autoDiscoverAgents: true } }),
-        false,
-      ),
-    ).toBe(true);
-    expect(
-      shouldShowRail(
-        config({ star: { enabled: true, mode: "local", defaultLanding: "star" } }),
-        true,
-      ),
-    ).toBe(true);
+  it("shows the rail when Star is enabled regardless of Herdr availability", () => {
+    const starConfig = config({ star: { enabled: true, mode: "local", defaultLanding: "star" } });
+    expect(shouldShowRail(starConfig, false)).toBe(true);
+    expect(shouldShowRail(starConfig, true)).toBe(true);
+  });
+
+  it("stays hidden when Herdr alone is enabled", () => {
+    const herdrConfig = config({ herdr: { enabled: true, autoDiscoverAgents: true } });
+    expect(shouldShowRail(herdrConfig, false)).toBe(false);
+    expect(shouldShowRail(herdrConfig, true)).toBe(false);
   });
 
   it("stays hidden when Star and Herdr are explicitly disabled", () => {
@@ -81,7 +72,7 @@ describe("shouldShowRail", () => {
 });
 
 describe("shouldGateDesktopOnBayClawLogin", () => {
-  it("gates only when Star or Herdr views are enabled", () => {
+  it("gates only when Star is enabled", () => {
     expect(shouldGateDesktopOnBayClawLogin(config())).toBe(false);
     expect(
       shouldGateDesktopOnBayClawLogin(
@@ -97,7 +88,7 @@ describe("shouldGateDesktopOnBayClawLogin", () => {
       shouldGateDesktopOnBayClawLogin(
         config({ herdr: { enabled: true, autoDiscoverAgents: true } }),
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
 });
 
@@ -120,12 +111,14 @@ describe("resolveInitialView", () => {
     expect(
       resolveInitialView(config({ star: { ...base, defaultLanding: "bayclaw" } }), "star"),
     ).toBe("bayclaw");
-    expect(
-      resolveInitialView(config({ star: { ...base, defaultLanding: "last" } }), "monitor"),
-    ).toBe("monitor");
-    expect(
-      resolveInitialView(config({ star: { ...base, defaultLanding: "last" } }), null),
-    ).toBe("star");
+  });
+
+  it("restores either current destination and falls back to Star for a legacy or absent destination", () => {
+    const lastConfig = config({ star: { enabled: true, mode: "local", defaultLanding: "last" } });
+    expect(resolveInitialView(lastConfig, "bayclaw")).toBe("bayclaw");
+    expect(resolveInitialView(lastConfig, "star")).toBe("star");
+    expect(resolveInitialView(lastConfig, "monitor")).toBe("star");
+    expect(resolveInitialView(lastConfig, null)).toBe("star");
   });
 
   it("forces BayClaw login screen across all Star modes while auth is locked", () => {
@@ -142,7 +135,8 @@ describe("resolveInitialView", () => {
 });
 
 describe("computeViewBounds", () => {
-  it("reserves the rail on the left when shown", () => {
+  it("reserves a 76px rail on the left when shown", () => {
+    expect(RAIL_WIDTH).toBe(76);
     expect(computeViewBounds({ width: 1280, height: 800 }, true)).toEqual({
       rail: { x: 0, y: 0, width: RAIL_WIDTH, height: 800 },
       tabBar: null,
@@ -229,8 +223,8 @@ describe("computeViewBounds", () => {
     });
   });
 
-  it("places the 36px BayClaw tab bar above both content and drawer without overlap", () => {
-    expect(BAYCLAW_TAB_BAR_HEIGHT).toBe(36);
+  it("places the 40px BayClaw tab bar above both content and drawer without overlap", () => {
+    expect(BAYCLAW_TAB_BAR_HEIGHT).toBe(40);
     const bounds = computeViewBounds({ width: 1400, height: 900 }, true, {
       showBayClawTabBar: true,
       showActivityBar: true,
@@ -336,7 +330,7 @@ describe("shouldShowActivityBar", () => {
     status: "working" as const,
   };
 
-  it("hides when auth is locked, rail is hidden, or monitor view is active", () => {
+  it("hides when auth is locked or the rail is hidden", () => {
     expect(
       shouldShowActivityBar({
         bayclawAuthUnlocked: false,
@@ -352,8 +346,8 @@ describe("shouldShowActivityBar", () => {
     expect(
       shouldShowActivityBar({
         bayclawAuthUnlocked: true,
-        railVisible: true,
-        activeView: "monitor",
+        railVisible: false,
+        activeView: "bayclaw",
         terminals: [activeTask],
         recentCompletedAddresses: new Map(),
         nowMs: now,

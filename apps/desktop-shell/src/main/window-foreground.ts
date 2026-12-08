@@ -61,8 +61,8 @@ export interface ViewForegroundHandle {
 /**
  * Foreground signalling for a `WebContentsView` inside a shared window. The
  * view counts as foreground only while its window is foreground *and* that
- * view is the active one, so switching to Star or the monitor tells BayClaw it
- * lost focus without closing the window.
+ * view is active. Switching to Star tells BayClaw it lost focus while the
+ * window stays open.
  */
 export function installViewForegroundEvents(
   win: ForegroundWindow,

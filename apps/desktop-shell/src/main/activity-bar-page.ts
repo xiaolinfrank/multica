@@ -13,7 +13,7 @@ const FILE_NAME = "bayclaw-shell-activity-bar.html";
  */
 export function renderActivityBarPageHtml(): string {
   return `<!doctype html>
-<html lang="zh-Hans">
+<html lang="zh-Hans" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta
@@ -23,18 +23,35 @@ export function renderActivityBarPageHtml(): string {
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>本机执行状态栏</title>
     <style>
-      :root {
+      :root, :root[data-theme="light"] {
+        color-scheme: light;
+        --bg: #f4f4f6;
+        --panel: #ffffff;
+        --border: #dadde5;
+        --hover: #e8e9ee;
+        --text: #0b0c10;
+        --muted: #5a6070;
+        --accent: #5b3df5;
+        --manual: #1a58b5;
+        --working: #047857;
+        --blocked: #92400e;
+        --done: #64748b;
+        --error: #be123c;
+      }
+      :root[data-theme="dark"] {
         color-scheme: dark;
-        --bg: #10282b;
-        --panel: #163438;
-        --border: #28494d;
-        --text: #edefe7;
-        --muted: #9cb5b2;
-        --accent: #f4ad82;
-        --working: #87d8cd;
-        --blocked: #f4ad82;
-        --done: #9cb5b2;
-        --error: #f88989;
+        --bg: #111216;
+        --panel: #1b1d25;
+        --border: #303442;
+        --hover: #252834;
+        --text: #f4f6fb;
+        --muted: #a3aabd;
+        --accent: #b5a8ff;
+        --manual: #93c5fd;
+        --working: #6ee7b7;
+        --blocked: #f5b971;
+        --done: #94a3b8;
+        --error: #fda4af;
       }
       * { box-sizing: border-box; }
       html, body {
@@ -59,8 +76,8 @@ export function renderActivityBarPageHtml(): string {
         transition: background 140ms ease, border-color 140ms ease;
       }
       .bar[data-blocked="true"] {
-        background: #2b2219;
-        border-top-color: #8c5a37;
+        background: color-mix(in srgb, var(--blocked) 8%, var(--bg));
+        border-top-color: color-mix(in srgb, var(--blocked) 34%, var(--bg));
       }
       .left {
         display: flex;
@@ -77,26 +94,21 @@ export function renderActivityBarPageHtml(): string {
         background: var(--done);
       }
       .dot[data-tone="working"] {
-        background: var(--working);
-        box-shadow: 0 0 0 0 rgba(135, 216, 205, 0.55);
-        animation: pulse-working 1.8s infinite;
+        color: var(--working);
+        background: currentColor;
+        animation: status-pulse 1.8s infinite;
       }
       .dot[data-tone="blocked"] {
-        background: var(--blocked);
-        box-shadow: 0 0 0 0 rgba(244, 173, 130, 0.65);
-        animation: pulse-blocked 1.4s infinite;
+        color: var(--blocked);
+        background: currentColor;
+        animation: status-pulse 1.4s infinite;
       }
       .dot[data-tone="error"] { background: var(--error); }
       .dot[data-tone="done"] { background: var(--done); }
-      @keyframes pulse-working {
-        0% { box-shadow: 0 0 0 0 rgba(135, 216, 205, 0.55); }
-        70% { box-shadow: 0 0 0 6px rgba(135, 216, 205, 0); }
-        100% { box-shadow: 0 0 0 0 rgba(135, 216, 205, 0); }
-      }
-      @keyframes pulse-blocked {
-        0% { box-shadow: 0 0 0 0 rgba(244, 173, 130, 0.65); }
-        70% { box-shadow: 0 0 0 6px rgba(244, 173, 130, 0); }
-        100% { box-shadow: 0 0 0 0 rgba(244, 173, 130, 0); }
+      @keyframes status-pulse {
+        0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent); }
+        70% { box-shadow: 0 0 0 6px transparent; }
+        100% { box-shadow: 0 0 0 0 transparent; }
       }
       .summary {
         display: inline-flex;
@@ -112,9 +124,9 @@ export function renderActivityBarPageHtml(): string {
         flex: 0 0 auto;
       }
       .bar[data-blocked="true"] .summary {
-        border-color: #8c5a37;
-        background: rgba(244, 173, 130, 0.16);
-        color: #ffd7bd;
+        border-color: color-mix(in srgb, var(--blocked) 34%, var(--bg));
+        background: color-mix(in srgb, var(--blocked) 12%, var(--bg));
+        color: var(--blocked);
       }
       .task-chip {
         display: inline-flex;
@@ -130,13 +142,13 @@ export function renderActivityBarPageHtml(): string {
       }
       .task-chip:hover {
         border-color: var(--working);
-        background: #1d4045;
+        background: var(--hover);
       }
       .agent-badge {
         padding: 1px 6px;
         border-radius: 999px;
-        border: 1px solid rgba(135, 216, 205, 0.35);
-        background: rgba(135, 216, 205, 0.14);
+        border: 1px solid color-mix(in srgb, var(--working) 32%, transparent);
+        background: color-mix(in srgb, var(--working) 12%, transparent);
         color: var(--working);
         font-size: 10px;
         font-weight: 600;
@@ -147,7 +159,7 @@ export function renderActivityBarPageHtml(): string {
         padding: 1px 6px;
         border-radius: 999px;
         border: 1px solid var(--border);
-        background: rgba(156, 181, 178, 0.12);
+        background: color-mix(in srgb, var(--muted) 12%, transparent);
         color: var(--text);
         font-size: 10px;
         font-weight: 600;
@@ -155,18 +167,18 @@ export function renderActivityBarPageHtml(): string {
         flex: 0 0 auto;
       }
       .source-badge[data-source="star"] {
-        border-color: rgba(244, 173, 130, 0.45);
-        background: rgba(244, 173, 130, 0.16);
+        border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
         color: var(--accent);
       }
       .source-badge[data-source="manual"] {
-        border-color: rgba(124, 196, 250, 0.4);
-        background: rgba(124, 196, 250, 0.14);
-        color: #9cd4fc;
+        border-color: color-mix(in srgb, var(--manual) 32%, transparent);
+        background: color-mix(in srgb, var(--manual) 12%, transparent);
+        color: var(--manual);
       }
       .source-badge[data-source="local"] {
         border-color: var(--border);
-        background: rgba(156, 181, 178, 0.12);
+        background: color-mix(in srgb, var(--muted) 12%, transparent);
         color: var(--muted);
       }
       .task-title {
@@ -211,19 +223,19 @@ export function renderActivityBarPageHtml(): string {
         cursor: pointer;
         white-space: nowrap;
       }
-      button:hover { background: #1e4146; }
+      button:hover { background: var(--hover); }
       button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       button.primary-amber {
-        border-color: var(--accent);
-        background: rgba(244, 173, 130, 0.22);
-        color: #ffe3d1;
+        border-color: color-mix(in srgb, var(--blocked) 45%, var(--bg));
+        background: color-mix(in srgb, var(--blocked) 14%, var(--panel));
+        color: var(--blocked);
         font-weight: 600;
       }
-      button.primary-amber:hover { background: rgba(244, 173, 130, 0.32); }
+      button.primary-amber:hover { background: color-mix(in srgb, var(--blocked) 20%, var(--panel)); }
       button.active-drawer {
-        border-color: rgba(135, 216, 205, 0.55);
-        background: rgba(135, 216, 205, 0.16);
-        color: #d6f7f2;
+        border-color: color-mix(in srgb, var(--working) 45%, var(--bg));
+        background: color-mix(in srgb, var(--working) 12%, var(--panel));
+        color: var(--working);
       }
       button.dismiss {
         width: 24px;
@@ -234,8 +246,12 @@ export function renderActivityBarPageHtml(): string {
         font-size: 14px;
       }
       button.dismiss:hover {
-        background: rgba(255, 255, 255, 0.08);
+        background: var(--hover);
         color: var(--text);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .bar { transition: none; }
+        .dot[data-tone] { animation: none; }
       }
       @media (max-width: 760px) {
         .preview { display: none; }
@@ -261,7 +277,7 @@ export function renderActivityBarPageHtml(): string {
       <div class="actions">
         <button id="blocked-cta" class="primary-amber" type="button" hidden>回复确认</button>
         <button id="drawer-btn" type="button">实时抽屉</button>
-        <button id="monitor-btn" type="button">执行中心</button>
+        <button id="monitor-btn" type="button">星舵执行页</button>
         <button
           id="dismiss-btn"
           class="dismiss"
@@ -337,6 +353,7 @@ export function renderActivityBarPageHtml(): string {
         }
 
         function render(snapshot) {
+          document.documentElement.setAttribute("data-theme", snapshot && snapshot.theme === "dark" ? "dark" : "light");
           current = snapshot && typeof snapshot === "object" ? snapshot : null;
           var activeCount = Number(current && current.activeCount) || 0;
           var blockedCount = Number(current && current.blockedCount) || 0;

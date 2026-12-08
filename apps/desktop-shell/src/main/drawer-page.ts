@@ -12,7 +12,7 @@ const FILE_NAME = "bayclaw-shell-drawer.html";
  */
 export function renderDrawerPageHtml(): string {
   return `<!doctype html>
-<html lang="zh-Hans">
+<html lang="zh-Hans" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta
@@ -22,19 +22,39 @@ export function renderDrawerPageHtml(): string {
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>本机实时执行</title>
     <style>
-      :root {
+      :root, :root[data-theme="light"] {
+        color-scheme: light;
+        --bg: #f4f4f6;
+        --panel: #ffffff;
+        --panel-2: #eceef3;
+        --border: #dadde5;
+        --hover: #e8e9ee;
+        --text: #0b0c10;
+        --muted: #5a6070;
+        --accent: #5b3df5;
+        --manual: #1a58b5;
+        --working: #047857;
+        --blocked: #92400e;
+        --done: #64748b;
+        --error: #be123c;
+        --shadow: 0 4px 14px rgba(15, 23, 42, 0.14);
+      }
+      :root[data-theme="dark"] {
         color-scheme: dark;
-        --bg: #10282b;
-        --panel: #163438;
-        --panel-2: #122e32;
-        --border: #28494d;
-        --text: #edefe7;
-        --muted: #9cb5b2;
-        --accent: #f4ad82;
-        --working: #87d8cd;
-        --blocked: #f4ad82;
-        --done: #9cb5b2;
-        --error: #f88989;
+        --bg: #111216;
+        --panel: #1b1d25;
+        --panel-2: #161820;
+        --border: #303442;
+        --hover: #252834;
+        --text: #f4f6fb;
+        --muted: #a3aabd;
+        --accent: #b5a8ff;
+        --manual: #93c5fd;
+        --working: #6ee7b7;
+        --blocked: #f5b971;
+        --done: #94a3b8;
+        --error: #fda4af;
+        --shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
       }
       * { box-sizing: border-box; }
       html, body {
@@ -84,14 +104,14 @@ export function renderDrawerPageHtml(): string {
       button {
         border: 1px solid var(--border);
         border-radius: 6px;
-        background: #1b3d42;
+        background: var(--panel-2);
         color: var(--text);
         font: 11px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         padding: 5px 9px;
         cursor: pointer;
         white-space: nowrap;
       }
-      button:hover { background: #224a50; }
+      button:hover:not(:disabled) { background: var(--hover); }
       button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       button:disabled { opacity: 0.45; cursor: default; }
       button.close-btn {
@@ -103,20 +123,20 @@ export function renderDrawerPageHtml(): string {
         background: transparent;
         border-color: transparent;
       }
-      button.close-btn:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
+      button.close-btn:hover { background: var(--hover); color: var(--text); }
       button.danger {
-        border-color: #6f3535;
-        background: #361c1f;
-        color: #fbb4b4;
+        border-color: color-mix(in srgb, var(--error) 35%, var(--panel));
+        background: color-mix(in srgb, var(--error) 12%, var(--panel));
+        color: var(--error);
       }
-      button.danger:hover { background: #462327; }
+      button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--error) 18%, var(--panel)); }
       button.amber {
-        border-color: var(--accent);
-        background: rgba(244, 173, 130, 0.22);
-        color: #ffe3d1;
+        border-color: color-mix(in srgb, var(--blocked) 45%, var(--panel));
+        background: color-mix(in srgb, var(--blocked) 14%, var(--panel));
+        color: var(--blocked);
         font-weight: 600;
       }
-      button.amber:hover { background: rgba(244, 173, 130, 0.32); }
+      button.amber:hover:not(:disabled) { background: color-mix(in srgb, var(--blocked) 20%, var(--panel)); }
       .task-strip {
         display: flex;
         align-items: center;
@@ -136,15 +156,15 @@ export function renderDrawerPageHtml(): string {
         padding: 4px 8px;
         border-radius: 999px;
         border: 1px solid var(--border);
-        background: #163438;
+        background: var(--panel);
         color: var(--muted);
         font-size: 11px;
         cursor: pointer;
         flex: 0 0 auto;
       }
       .task-pill[data-selected="true"] {
-        border-color: rgba(135, 216, 205, 0.55);
-        background: #1e464b;
+        border-color: color-mix(in srgb, var(--accent) 40%, var(--panel));
+        background: color-mix(in srgb, var(--accent) 12%, var(--panel));
         color: var(--text);
         font-weight: 600;
       }
@@ -180,8 +200,8 @@ export function renderDrawerPageHtml(): string {
         align-items: center;
         padding: 2px 7px;
         border-radius: 999px;
-        border: 1px solid rgba(135, 216, 205, 0.35);
-        background: rgba(135, 216, 205, 0.14);
+        border: 1px solid color-mix(in srgb, var(--working) 32%, transparent);
+        background: color-mix(in srgb, var(--working) 12%, transparent);
         color: var(--working);
         font-size: 11px;
         font-weight: 600;
@@ -192,24 +212,24 @@ export function renderDrawerPageHtml(): string {
         padding: 2px 7px;
         border-radius: 999px;
         border: 1px solid var(--border);
-        background: rgba(156, 181, 178, 0.12);
+        background: color-mix(in srgb, var(--muted) 12%, transparent);
         color: var(--text);
         font-size: 11px;
         font-weight: 600;
       }
       .source-badge[data-source="star"] {
-        border-color: rgba(244, 173, 130, 0.45);
-        background: rgba(244, 173, 130, 0.16);
+        border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
         color: var(--accent);
       }
       .source-badge[data-source="manual"] {
-        border-color: rgba(124, 196, 250, 0.4);
-        background: rgba(124, 196, 250, 0.14);
-        color: #9cd4fc;
+        border-color: color-mix(in srgb, var(--manual) 32%, transparent);
+        background: color-mix(in srgb, var(--manual) 12%, transparent);
+        color: var(--manual);
       }
       .source-badge[data-source="local"] {
         border-color: var(--border);
-        background: rgba(156, 181, 178, 0.12);
+        background: color-mix(in srgb, var(--muted) 12%, transparent);
         color: var(--muted);
       }
       .status-pill {
@@ -222,10 +242,20 @@ export function renderDrawerPageHtml(): string {
         font-size: 11px;
         color: var(--muted);
       }
-      .status-pill[data-status="working"] { border-color: rgba(135, 216, 205, 0.4); color: var(--working); background: rgba(135, 216, 205, 0.1); }
-      .status-pill[data-status="blocked"] { border-color: rgba(244, 173, 130, 0.5); color: var(--blocked); background: rgba(244, 173, 130, 0.14); }
-      .status-pill[data-status="done"] { border-color: var(--border); color: #c7dad7; }
-      .status-pill[data-status="exited"] { border-color: #6f3535; color: #fbb4b4; }
+      .status-pill[data-status="working"] {
+        border-color: color-mix(in srgb, var(--working) 35%, var(--panel));
+        color: var(--working);
+        background: color-mix(in srgb, var(--working) 10%, var(--panel));
+      }
+      .status-pill[data-status="blocked"] {
+        border-color: color-mix(in srgb, var(--blocked) 35%, var(--panel));
+        color: var(--blocked);
+        background: color-mix(in srgb, var(--blocked) 10%, var(--panel));
+      }
+      .status-pill[data-status="exited"] {
+        border-color: color-mix(in srgb, var(--error) 35%, var(--panel));
+        color: var(--error);
+      }
       .meta-text {
         color: var(--muted);
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -282,14 +312,16 @@ export function renderDrawerPageHtml(): string {
         flex-direction: column;
       }
       .terminal-pane[hidden], .spec-pane[hidden] { display: none; }
+      /* The ANSI renderer uses a palette tuned for a dark console. */
       .terminal-output {
+        color-scheme: dark;
         flex: 1;
         min-height: 0;
         margin: 0;
         padding: 12px;
         overflow: auto;
-        background: #0b1e21;
-        color: var(--text);
+        background: #16161a;
+        color: #e6edf5;
         font: 11.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         white-space: pre-wrap;
         word-break: break-word;
@@ -298,19 +330,18 @@ export function renderDrawerPageHtml(): string {
         position: absolute;
         right: 14px;
         bottom: 12px;
-        border-color: rgba(135, 216, 205, 0.55);
-        background: rgba(22, 52, 56, 0.94);
-        color: #d6f7f2;
+        background: var(--panel);
+        color: var(--text);
         border-radius: 999px;
         padding: 4px 10px;
-        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+        box-shadow: var(--shadow);
       }
       .spec-pane {
         flex: 1;
         min-height: 0;
         overflow: auto;
         padding: 12px;
-        background: #0d2225;
+        background: var(--bg);
       }
       .spec-section-title {
         font-size: 11px;
@@ -369,8 +400,8 @@ export function renderDrawerPageHtml(): string {
         gap: 8px;
       }
       .controls[data-blocked="true"] {
-        background: #2b2219;
-        border-top-color: #8c5a37;
+        background: color-mix(in srgb, var(--blocked) 8%, var(--panel));
+        border-top-color: color-mix(in srgb, var(--blocked) 34%, var(--panel));
       }
       .quick-row {
         display: flex;
@@ -390,7 +421,7 @@ export function renderDrawerPageHtml(): string {
         padding: 0 10px;
         border-radius: 7px;
         border: 1px solid var(--border);
-        background: #0d2225;
+        background: var(--bg);
         color: var(--text);
         font: 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       }
@@ -414,7 +445,7 @@ export function renderDrawerPageHtml(): string {
           <h1>本机实时执行</h1>
         </div>
         <div class="header-actions">
-          <button id="expand-btn" type="button">全屏展开</button>
+          <button id="expand-btn" type="button">在星舵展开</button>
           <button id="close-btn" class="close-btn" type="button" title="收起抽屉" aria-label="收起抽屉">×</button>
         </div>
       </header>
@@ -770,6 +801,7 @@ export function renderDrawerPageHtml(): string {
         }
 
         function render(next) {
+          document.documentElement.setAttribute("data-theme", next && next.theme === "dark" ? "dark" : "light");
           snapshot = next && typeof next === "object" ? next : snapshot;
           ensureSelected();
           renderTaskStrip();

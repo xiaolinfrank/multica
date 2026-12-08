@@ -3,9 +3,8 @@
  * Dual-use:
  *   1. Pure TypeScript helpers tested directly in Vitest.
  *   2. Compact ES5-safe browser script snippet embedded into
- *      `star-chat-cards.ts`, `activity-bar-page.ts`, `drawer-page.ts`, and
- *      `monitor-page.ts` so every surface derives identical Agent and Trigger
- *      Source badges without duplicating inference rules.
+ *      `star-chat-cards.ts`, `activity-bar-page.ts`, and `drawer-page.ts`
+ *      so every surface uses the same rules for Agent and Trigger Source badges.
  */
 
 export type TriggerSourceTone = "star" | "manual" | "local";

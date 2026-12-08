@@ -6,6 +6,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
   net,
   Notification,
   powerMonitor,
@@ -45,6 +46,7 @@ import type {
   PtyAttachResult,
   RenameSpaceRequest,
   RenameTabRequest,
+  ShellChromeTheme,
   ShellConfig,
   ShellInfo,
   ShellViewBadgeSummary,
@@ -172,7 +174,6 @@ import {
   writeLocalAgentRegistry,
 } from "./agent-registry";
 import { writeRailPageFile } from "./rail-page";
-import { writeMonitorPageFile } from "./monitor-page";
 import { writeActivityBarPageFile } from "./activity-bar-page";
 import { writeDrawerPageFile } from "./drawer-page";
 import {
@@ -258,6 +259,12 @@ import {
   type SeedRunReport,
 } from "./agent-seeder";
 
+import {
+  getShellThemePalette,
+  parseReportedShellTheme,
+  resolveEffectiveShellTheme,
+} from "./shell-theme";
+
 const APP_NAME = "BayClaw";
 /** Matches electron-builder.yml `appId` so Windows Action Center shows BayClaw. */
 const APP_USER_MODEL_ID = "ai.bayclaw.shell";
@@ -276,14 +283,17 @@ let bayclawTabsSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let railView: WebContentsView | null = null;
 let starView: WebContentsView | null = null;
 let starStatusView: WebContentsView | null = null;
-let monitorView: WebContentsView | null = null;
 let activityBarView: WebContentsView | null = null;
 let drawerView: WebContentsView | null = null;
 let activeView: DesktopViewId = "bayclaw";
+const reportedThemeByView: Partial<Record<DesktopViewId, ShellChromeTheme>> = {};
+const bayclawTabThemes = new WeakMap<WebContents, ShellChromeTheme>();
+let currentChromeTheme: ShellChromeTheme = nativeTheme.shouldUseDarkColors ? "dark" : "light";
 let railVisible = false;
 let drawerOpen = false;
 let drawerAddress: string | null = null;
-let pendingMonitorSelectAddress: string | null = null;
+let starPageLoaded = false;
+let pendingStarLocalAgentsPage: { address?: string } | null = null;
 let activityBarDismissedKey: string | null = null;
 const recentCompletedMap = new Map<string, number>();
 let recentCompletedExpireTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1633,11 +1643,58 @@ function toMonitorTerminalView(terminal: HerdrTerminalSummary): MonitorTerminalV
   };
 }
 
+function effectiveChromeTheme(): ShellChromeTheme {
+  const tab = bayclawContents();
+  return resolveEffectiveShellTheme(
+    activeView,
+    { ...reportedThemeByView, bayclaw: tab ? bayclawTabThemes.get(tab) : undefined },
+    nativeTheme.shouldUseDarkColors,
+  );
+}
+
+function syncLocalPageTheme(contents: WebContents, theme = effectiveChromeTheme()): void {
+  if (contents.isDestroyed()) return;
+  void contents.executeJavaScript(
+    `document.documentElement.setAttribute("data-theme", ${JSON.stringify(theme)})`,
+  ).catch(() => undefined);
+}
+
+function applyChromeThemeToViews(): void {
+  const theme = effectiveChromeTheme();
+  if (theme === currentChromeTheme) return;
+  currentChromeTheme = theme;
+  const palette = getShellThemePalette(theme);
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(palette.windowBg);
+  if (railView && !railView.webContents.isDestroyed()) railView.setBackgroundColor(palette.railBg);
+  if (bayclawTabBarView && !bayclawTabBarView.webContents.isDestroyed()) {
+    bayclawTabBarView.setBackgroundColor(palette.tabBarBg);
+  }
+  if (starStatusView && !starStatusView.webContents.isDestroyed()) {
+    starStatusView.setBackgroundColor(palette.contentBg);
+    syncLocalPageTheme(starStatusView.webContents, theme);
+  }
+  if (activityBarView && !activityBarView.webContents.isDestroyed()) {
+    activityBarView.setBackgroundColor(palette.windowBg);
+  }
+  if (drawerView && !drawerView.webContents.isDestroyed()) drawerView.setBackgroundColor(palette.windowBg);
+  if (setupWindow && !setupWindow.isDestroyed()) {
+    setupWindow.setBackgroundColor(palette.setupBg);
+    syncLocalPageTheme(setupWindow.webContents, theme);
+  }
+  broadcastBadgeSummary();
+  broadcastBayClawTabBarState();
+  pushActivityBarSnapshot();
+  pushDrawerSnapshot();
+}
+
 function badgeSummary(): ShellViewBadgeSummary {
   const auth = unifiedAuth?.getSnapshot();
   const tunnelEnabled = currentConfig?.tunnel?.enabled === true;
   return {
     activeView,
+    theme: effectiveChromeTheme(),
+    platform: process.platform,
+    isFullScreen: mainWindow?.isFullScreen() === true,
     starEnabled: currentConfig?.star?.enabled === true,
     starState: starStatus.state,
     bayclawUnread: currentBadgeCount(),
@@ -1659,11 +1716,8 @@ function badgeSummary(): ShellViewBadgeSummary {
 }
 
 function broadcastBadgeSummary(): void {
-  const summary = badgeSummary();
-  railView?.webContents.send("chrome:state-changed", summary);
-  if (monitorView && !monitorView.webContents.isDestroyed()) {
-    monitorView.webContents.send("chrome:state-changed", summary);
-  }
+  if (!railView || railView.webContents.isDestroyed()) return;
+  railView.webContents.send("chrome:state-changed", badgeSummary());
 }
 
 function buildMonitorSnapshot(): MonitorSnapshot {
@@ -1671,6 +1725,7 @@ function buildMonitorSnapshot(): MonitorSnapshot {
   pruneRecentCompleted(nowMs);
   const terminals = herdrBridge?.getTerminals() ?? [];
   return {
+    theme: effectiveChromeTheme(),
     herdrAvailable: herdrBridge?.isAvailable() === true,
     herdrAppAvailable: localAgents?.herdrAppAvailable === true,
     hcBinary: localAgents?.hcBinary ?? herdrBridge?.getHcBinary() ?? null,
@@ -1732,6 +1787,7 @@ function buildActivityBarSnapshot(): ActivityBarSnapshot {
   });
 
   return {
+    theme: effectiveChromeTheme(),
     visible,
     drawerOpen,
     drawerAddress,
@@ -1762,11 +1818,6 @@ function buildStarLocalAgentCards(): StarLocalAgentCardSummary[] {
     updatedAt: terminal.updatedAt,
     ...(terminal.finishedAt ? { finishedAt: terminal.finishedAt } : {}),
   }));
-}
-
-function pushMonitorSnapshot(): void {
-  if (!monitorView || monitorView.webContents.isDestroyed()) return;
-  monitorView.webContents.send("monitor:snapshot-changed", buildMonitorSnapshot());
 }
 
 function pushActivityBarSnapshot(): void {
@@ -1854,7 +1905,6 @@ function pushStarLocalAgentsSnapshot(): void {
 }
 
 function pushAllExecutionViews(): void {
-  pushMonitorSnapshot();
   pushActivityBarSnapshot();
   pushDrawerSnapshot();
   pushStarLocalAgentCards();
@@ -1926,7 +1976,6 @@ function refreshTray(): void {
         availableUpdateVersion,
         starEnabled,
         starState: starStatus.state,
-        activeAgentCount: activeAgentCount(),
         actions: {
           openApp: () => showPrimaryWindow(),
           openInbox: () => openInboxFromTray(),
@@ -1946,7 +1995,6 @@ function refreshTray(): void {
           ...(starEnabled
             ? {
                 openStar: () => setActiveView("star"),
-                openMonitor: () => openMonitorForTask(),
                 restartStar: () => {
                   void restartStar();
                 },
@@ -2422,27 +2470,23 @@ function loadServerIntoWindow(
   });
 }
 
-function viewForId(viewId: DesktopViewId): WebContentsView | null {
-  if (viewId === "star") return starView;
-  if (viewId === "monitor") return monitorView;
-  return activeBayClawTabView();
-}
-
 function getBayClawTabBarState(): BayClawTabBarState {
-  if (!bayclawTabs) {
-    return {
-      tabs: [],
-      activeTabId: null,
-      canGoBack: false,
-      canGoForward: false,
-      canReopenClosed: false,
-    };
-  }
   const history = bayclawContents()?.navigationHistory;
-  return bayclawTabs.toBarState({
+  const navigation = {
     canGoBack: history?.canGoBack() ?? false,
     canGoForward: history?.canGoForward() ?? false,
-  });
+  };
+  const tabs = bayclawTabs?.toBarState(navigation) ?? {
+    tabs: [],
+    activeTabId: null,
+    canReopenClosed: false,
+    ...navigation,
+  };
+  return {
+    ...tabs,
+    theme: effectiveChromeTheme(),
+    trafficLightInset: process.platform === "darwin" && !railVisible && mainWindow?.isFullScreen() !== true,
+  };
 }
 
 function broadcastBayClawTabBarState(): void {
@@ -2458,6 +2502,7 @@ function ensureBayClawTabBarView(win: BrowserWindow): void {
   bayclawTabBarView = new WebContentsView({
     webPreferences: secureWebPreferences("bayclaw-tab-bar.js"),
   });
+  bayclawTabBarView.setBackgroundColor(getShellThemePalette(effectiveChromeTheme()).tabBarBg);
   win.contentView.addChildView(bayclawTabBarView);
   bayclawTabBarView.setVisible(false);
   bayclawTabBarView.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -2521,6 +2566,11 @@ function createBayClawTabView(
   bayclawTabViews.set(tab.id, view);
 
   const webContents = view.webContents;
+  webContents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument && bayclawTabThemes.delete(webContents)) {
+      applyChromeThemeToViews();
+    }
+  });
   webContents.on("did-start-loading", () => {
     if (bayclawTabs?.updateTabLoading(tab.id, true)) {
       broadcastBayClawTabBarState();
@@ -2860,6 +2910,7 @@ function showBayClawTabContextMenu(tabId: string): void {
 function layoutViews(): void {
   const win = mainWindow;
   if (!win || win.isDestroyed()) return;
+  applyChromeThemeToViews();
   const [width, height] = win.getContentSize();
   const terminals = herdrBridge?.getTerminals() ?? [];
   const nowMs = Date.now();
@@ -2884,7 +2935,6 @@ function layoutViews(): void {
   const showDrawer =
     bayclawAuthUnlocked &&
     railVisible &&
-    activeView !== "monitor" &&
     !(starNativeUiActive && activeView === "star") &&
     drawerOpen;
 
@@ -2920,11 +2970,6 @@ function layoutViews(): void {
     view.setBounds(bounds.content);
     view.setVisible(activeView === "bayclaw" && tabId === activeTabId);
   }
-  if (monitorView && !monitorView.webContents.isDestroyed()) {
-    monitorView.setBounds(bounds.content);
-    monitorView.setVisible(activeView === "monitor");
-  }
-
   // The Star destination shows the live loopback page only while the runtime is
   // running; every other state shows the local `file://` status screen. The two
   // views never share a preload, so a remote page cannot reach status actions.
@@ -2960,35 +3005,12 @@ function layoutViews(): void {
   }
 }
 
-function ensureMonitorView(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (monitorView && !monitorView.webContents.isDestroyed()) return;
-  monitorView = new WebContentsView({
-    webPreferences: secureWebPreferences("monitor.js"),
-  });
-  mainWindow.contentView.addChildView(monitorView);
-  monitorView.setVisible(false);
-  monitorView.webContents.on("will-navigate", (event) => event.preventDefault());
-  monitorView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  monitorView.webContents.once("did-finish-load", () => {
-    pushMonitorSnapshot();
-    monitorView?.webContents.send("chrome:state-changed", badgeSummary());
-    if (pendingMonitorSelectAddress) {
-      const target = pendingMonitorSelectAddress;
-      pendingMonitorSelectAddress = null;
-      monitorView?.webContents.send("monitor:select-task", target);
-    }
-  });
-  void writeMonitorPageFile(app.getPath("userData"))
-    .then((pagePath) => monitorView?.webContents.loadFile(pagePath))
-    .catch(() => undefined);
-}
-
 function ensureActivityBarView(win: BrowserWindow): void {
   if (activityBarView && !activityBarView.webContents.isDestroyed()) return;
   activityBarView = new WebContentsView({
     webPreferences: secureWebPreferences("activity-bar.js"),
   });
+  activityBarView.setBackgroundColor(getShellThemePalette(effectiveChromeTheme()).windowBg);
   win.contentView.addChildView(activityBarView);
   activityBarView.setVisible(false);
   activityBarView.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -3006,6 +3028,7 @@ function ensureDrawerView(win: BrowserWindow): void {
   drawerView = new WebContentsView({
     webPreferences: secureWebPreferences("drawer.js"),
   });
+  drawerView.setBackgroundColor(getShellThemePalette(effectiveChromeTheme()).windowBg);
   win.contentView.addChildView(drawerView);
   drawerView.setVisible(false);
   drawerView.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -3052,16 +3075,6 @@ function openDrawerForTask(addressOrRunId?: string): void {
     return;
   }
 
-  if (activeView === "monitor") {
-    if (resolved) {
-      pendingMonitorSelectAddress = resolved;
-      if (monitorView && !monitorView.webContents.isDestroyed()) {
-        monitorView.webContents.send("monitor:select-task", resolved);
-      }
-    }
-    return;
-  }
-
   drawerOpen = true;
   if (resolved) drawerAddress = resolved;
   ensureDrawerView(win);
@@ -3085,26 +3098,34 @@ function toggleDrawer(address?: string): void {
   openDrawerForTask(resolved ?? undefined);
 }
 
-function openMonitorForTask(address?: string): void {
+function openStarLocalAgentsForTask(address?: string): void {
   const resolved = resolveTerminalAddress(address);
   drawerOpen = false;
-  if (isStarNativeUiActive() && starView && !starView.webContents.isDestroyed()) {
-    if (resolved) drawerAddress = resolved;
-    if (activeView !== "star") {
-      setActiveView("star");
-    } else {
-      layoutViews();
-    }
-    pushAllExecutionViews();
-    starView.webContents.send("star:local-agents-open-page", resolved ?? undefined);
+  if (!starEnabled()) {
+    layoutViews();
+    pushDrawerSnapshot();
     return;
   }
-  if (resolved) pendingMonitorSelectAddress = resolved;
-  setActiveView("monitor");
-  if (resolved && monitorView && !monitorView.webContents.isDestroyed()) {
-    monitorView.webContents.send("monitor:select-task", resolved);
-  }
+  if (resolved) drawerAddress = resolved;
+  setActiveView("star");
+  if (activeView !== "star") return;
+  pendingStarLocalAgentsPage = { address: resolved ?? undefined };
+  flushStarLocalAgentsPage();
   pushAllExecutionViews();
+}
+
+function flushStarLocalAgentsPage(): void {
+  if (
+    !pendingStarLocalAgentsPage ||
+    !starPageLoaded ||
+    starStatus.state !== "running" ||
+    !bayclawAuthUnlocked ||
+    !starView ||
+    starView.webContents.isDestroyed()
+  ) return;
+  const { address } = pendingStarLocalAgentsPage;
+  pendingStarLocalAgentsPage = null;
+  starView.webContents.send("star:local-agents-open-page", address);
 }
 
 function ensureStarStatusView(): void {
@@ -3114,11 +3135,13 @@ function ensureStarStatusView(): void {
   starStatusView = new WebContentsView({
     webPreferences: secureWebPreferences("star-status.js"),
   });
+  starStatusView.setBackgroundColor(getShellThemePalette(effectiveChromeTheme()).contentBg);
   win.contentView.addChildView(starStatusView);
   starStatusView.setVisible(false);
   starStatusView.webContents.on("will-navigate", (event) => event.preventDefault());
   starStatusView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   starStatusView.webContents.once("did-finish-load", () => {
+    if (starStatusView) syncLocalPageTheme(starStatusView.webContents);
     void broadcastStarStatus();
   });
   void writeStarStatusPageFile(app.getPath("userData"))
@@ -3131,6 +3154,7 @@ function ensureRailView(win: BrowserWindow): void {
   railView = new WebContentsView({
     webPreferences: secureWebPreferences("rail.js"),
   });
+  railView.setBackgroundColor(getShellThemePalette(effectiveChromeTheme()).railBg);
   win.contentView.addChildView(railView);
   railView.setVisible(false);
   void writeRailPageFile(app.getPath("userData"))
@@ -3183,7 +3207,6 @@ function updateBayClawAuthGate(unlocked: boolean): void {
     railVisible = shouldShowRail(config, true, true);
     if (railVisible) {
       ensureRailView(win);
-      ensureMonitorView();
     }
     if (config.star?.enabled === true) {
       createStarView(win, config);
@@ -3209,6 +3232,7 @@ function updateBayClawAuthGate(unlocked: boolean): void {
   railVisible = false;
   drawerOpen = false;
   drawerAddress = null;
+  pendingStarLocalAgentsPage = null;
   activeView = "bayclaw";
   layoutViews();
   notifyAllBayClawTabForegrounds();
@@ -3269,9 +3293,8 @@ function setActiveView(viewId: DesktopViewId): void {
   if (target === "star" && config.star?.enabled !== true) target = "bayclaw";
   if (target === "star") {
     ensureStarStatusView();
-    if (!starView) createStarView(mainWindow, config);
+    createStarView(mainWindow, config);
   }
-  if (target === "monitor") ensureMonitorView();
   if (target === "bayclaw" && bayclawTabs) {
     const activeTab = bayclawTabs.getActiveTab();
     if (activeTab) {
@@ -3282,7 +3305,6 @@ function setActiveView(viewId: DesktopViewId): void {
       }
     }
   }
-  if (target !== "bayclaw" && !viewForId(target)) target = "bayclaw";
 
   activeView = target;
   lastDesktopView = target;
@@ -3412,6 +3434,8 @@ async function startStar(config: ShellConfig): Promise<void> {
 
 function createStarView(win: BrowserWindow, config: ShellConfig): void {
   if (starView && !starView.webContents.isDestroyed()) return;
+  starPageLoaded = false;
+  delete reportedThemeByView.star;
   ensureStarStatusView();
   starView = new WebContentsView({
     webPreferences: secureWebPreferences("star.js", {
@@ -3436,6 +3460,9 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
   starView.webContents.on("will-attach-webview", (event) => event.preventDefault());
   starView.webContents.on("did-start-navigation", (details) => {
     if (details.isMainFrame && !details.isSameDocument) {
+      starPageLoaded = false;
+      delete reportedThemeByView.star;
+      applyChromeThemeToViews();
       void herdrPtyClient?.detachAllForOwner("star");
     }
   });
@@ -3444,6 +3471,11 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
   });
   starView.webContents.on("did-finish-load", () => {
     if (!starView || starView.webContents.isDestroyed()) return;
+    starPageLoaded = isTrustedStarOrigin(
+      starView.webContents.getURL(),
+      starSupervisor?.getNavigationOptions().starOrigins ?? [],
+    );
+    flushStarLocalAgentsPage();
     void starView.webContents
       .executeJavaScript(renderStarChatCardBootstrapScript())
       .then(() => {
@@ -3464,6 +3496,7 @@ async function restartStar(): Promise<void> {
   if (!config || config.star?.enabled !== true) return;
   starNotificationGate.reset();
   if (starSupervisor) await starSupervisor.stop({ timeoutMs: 2500 });
+  starPageLoaded = false;
   starStatus = { ...starStatus, state: "stopped", entryUrl: null };
   broadcastBadgeSummary();
   refreshTray();
@@ -3937,7 +3970,6 @@ async function startLocalAgents(config: ShellConfig): Promise<void> {
   } catch {
     // A read-only home directory must not break startup.
   }
-  pushMonitorSnapshot();
   if (!herdrBridge) {
     herdrBridge = new HerdrBridge({
       resourcesPath: process.resourcesPath,
@@ -3977,10 +4009,19 @@ async function stopStarAndHerdr(): Promise<void> {
 function createMainWindow(
   config: ShellConfig,
   initialAuthUnlocked = true,
-): BrowserWindow {  const saved = windowStateFile ? loadWindowState(windowStateFile) : {};
+): BrowserWindow {
+  const saved = windowStateFile ? loadWindowState(windowStateFile) : {};
   const displays = screen.getAllDisplays().map((display) => display.workArea);
   const primaryWorkArea = screen.getPrimaryDisplay().workArea;
   const resolved = resolveWindowOptions(saved, displays, primaryWorkArea);
+
+  bayclawAuthUnlocked = initialAuthUnlocked;
+  activeView = resolveInitialView(
+    config,
+    startupViewResolved ? lastDesktopView : null,
+    bayclawAuthUnlocked,
+  );
+  delete reportedThemeByView.star;
 
   const win = new BrowserWindow({
     width: resolved.width,
@@ -3992,19 +4033,19 @@ function createMainWindow(
     minHeight: MIN_WINDOW_HEIGHT,
     show: false,
     title: APP_NAME,
-    backgroundColor: "#122e32",
+    backgroundColor: getShellThemePalette(effectiveChromeTheme()).windowBg,
+    ...(process.platform === "darwin"
+      ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 12, y: 15 } }
+      : {}),
     // The empty window hosts WebContentsView children; it holds no content.
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
 
   mainWindow = win;
-  bayclawAuthUnlocked = initialAuthUnlocked;
   starServicesStarted = false;
   railVisible = shouldShowRail(config, true, bayclawAuthUnlocked);
-  activeView = startupViewResolved
-    ? resolveInitialView(config, lastDesktopView, bayclawAuthUnlocked)
-    : resolveInitialView(config, null, bayclawAuthUnlocked);
   startupViewResolved = true;
+  pendingStarLocalAgentsPage = null;
   managedTerminalStates.clear();
   activeManagedAddresses = new Set();
   recentCompletedMap.clear();
@@ -4044,8 +4085,13 @@ function createMainWindow(
   win.on("resize", () => layoutViews());
   win.on("maximize", () => layoutViews());
   win.on("unmaximize", () => layoutViews());
-  win.on("enter-full-screen", () => layoutViews());
-  win.on("leave-full-screen", () => layoutViews());
+  const syncFullscreenChrome = (): void => {
+    layoutViews();
+    broadcastBadgeSummary();
+    broadcastBayClawTabBarState();
+  };
+  win.on("enter-full-screen", syncFullscreenChrome);
+  win.on("leave-full-screen", syncFullscreenChrome);
   win.on("closed", () => {
     clearExecutionTimers();
     flushPersistBayClawTabsSync();
@@ -4055,7 +4101,6 @@ function createMainWindow(
     railView = null;
     starView = null;
     starStatusView = null;
-    monitorView = null;
     activityBarView = null;
     drawerView = null;
     if (mainWindow === win) mainWindow = null;
@@ -4131,7 +4176,6 @@ function createMainWindow(
   if (bayclawAuthUnlocked && config.star?.enabled === true) {
     createStarView(win, config);
   }
-  if (railVisible) ensureMonitorView();
 
   layoutViews();
   setActiveView(activeView);
@@ -4149,7 +4193,7 @@ function createChildWindow(url: string): BrowserWindow {
     width: 1100,
     height: 800,
     title: APP_NAME,
-    backgroundColor: "#0b0f14",
+    backgroundColor: getShellThemePalette(effectiveChromeTheme()).contentBg,
     webPreferences: secureWebPreferences("index.js"),
   });
   attachNavigationGuards(win);
@@ -4189,7 +4233,7 @@ async function showSetupWindow(): Promise<void> {
     maximizable: false,
     show: false,
     title: `${APP_NAME} — Settings`,
-    backgroundColor: "#0b0f14",
+    backgroundColor: getShellThemePalette(effectiveChromeTheme()).setupBg,
     webPreferences: secureWebPreferences("setup.js"),
   });
 
@@ -4204,7 +4248,10 @@ async function showSetupWindow(): Promise<void> {
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
   await win.loadFile(pagePath);
-  if (!win.isDestroyed()) win.show();
+  if (!win.isDestroyed()) {
+    syncLocalPageTheme(win.webContents);
+    win.show();
+  }
 }
 
 function reportProtocolFailure(
@@ -4355,7 +4402,6 @@ function destroyMainWindowPreservingState(): void {
     railView = null;
     starView = null;
     starStatusView = null;
-    monitorView = null;
     activityBarView = null;
     drawerView = null;
     return;
@@ -4372,7 +4418,6 @@ function destroyMainWindowPreservingState(): void {
   railView = null;
   starView = null;
   starStatusView = null;
-  monitorView = null;
   activityBarView = null;
   drawerView = null;
 }
@@ -4824,6 +4869,20 @@ async function applyConfig(config: ShellConfig): Promise<void> {
 function registerIpcHandlers(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
+
+  nativeTheme.on("updated", applyChromeThemeToViews);
+  ipcMain.on("shell:report-theme", (event, rawTheme: unknown) => {
+    const theme = parseReportedShellTheme(rawTheme);
+    if (!theme || event.senderFrame !== event.sender.mainFrame) return;
+    if (isTrustedStarSender(event)) {
+      reportedThemeByView.star = theme;
+    } else if ([...bayclawTabViews.values()].some((view) => senderMatchesView(event.sender, view))) {
+      bayclawTabThemes.set(event.sender, theme);
+    } else {
+      return;
+    }
+    applyChromeThemeToViews();
+  });
 
   ipcMain.handle(
     "shell:open-local-path",
@@ -5277,7 +5336,7 @@ function registerIpcHandlers(): void {
     "chrome:select-view",
     (event, rawView: unknown): void => {
       if (!senderMatchesView(event.sender, railView)) return;
-      if (rawView === "star" || rawView === "bayclaw" || rawView === "monitor") {
+      if (rawView === "star" || rawView === "bayclaw") {
         setActiveView(rawView);
       }
     },
@@ -6460,7 +6519,7 @@ function registerIpcHandlers(): void {
     "activity-bar:open-monitor",
     (event, rawAddress: unknown): void => {
       if (!senderMatchesView(event.sender, activityBarView)) return;
-      openMonitorForTask(typeof rawAddress === "string" ? rawAddress : undefined);
+      openStarLocalAgentsForTask(typeof rawAddress === "string" ? rawAddress : undefined);
     },
   );
 
@@ -6597,7 +6656,7 @@ function registerIpcHandlers(): void {
     "drawer:expand-to-monitor",
     (event, rawAddress: unknown): void => {
       if (!senderMatchesView(event.sender, drawerView)) return;
-      openMonitorForTask(typeof rawAddress === "string" ? rawAddress : undefined);
+      openStarLocalAgentsForTask(typeof rawAddress === "string" ? rawAddress : undefined);
     },
   );
 
@@ -6606,175 +6665,6 @@ function registerIpcHandlers(): void {
     drawerOpen = false;
     layoutViews();
     pushAllExecutionViews();
-  });
-
-  // Layer 3 Monitor bridge: reachable only from the monitor view.
-  ipcMain.handle("monitor:get-snapshot", (event) => {
-    if (!senderMatchesView(event.sender, monitorView)) {
-      return emptyMonitorSnapshot();
-    }
-    return buildMonitorSnapshot();
-  });
-
-  ipcMain.handle(
-    "monitor:read-output",
-    async (
-      event,
-      rawAddress: unknown,
-      rawLines: unknown,
-    ): Promise<{ ok: boolean; output: string; error?: string }> => {
-      if (!senderMatchesView(event.sender, monitorView)) {
-        return { ok: false, output: "", error: "The monitor is unavailable." };
-      }
-      return runReadOutput(rawAddress, rawLines);
-    },
-  );
-
-  ipcMain.handle(
-    "monitor:send-input",
-    async (event, rawAddress: unknown, rawText: unknown, rawForce: unknown) => {
-      if (!senderMatchesView(event.sender, monitorView)) {
-        return { ok: false, error: "The monitor is unavailable." };
-      }
-      return runSendInput(rawAddress, rawText, rawForce);
-    },
-  );
-
-  ipcMain.handle(
-    "monitor:send-keys",
-    async (event, rawAddress: unknown, rawKeys: unknown) => {
-      if (!senderMatchesView(event.sender, monitorView)) {
-        return { ok: false, error: "The monitor is unavailable." };
-      }
-      return runSendKeys(rawAddress, rawKeys);
-    },
-  );
-
-  ipcMain.handle(
-    "monitor:interrupt",
-    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
-      if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
-        return { ok: false, error: "The monitor is unavailable." };
-      }
-      if (typeof rawAddress !== "string" || !rawAddress) {
-        return { ok: false, error: "Invalid terminal address." };
-      }
-      try {
-        await herdrBridge.interruptTerminal(rawAddress);
-        return { ok: true };
-      } catch (error) {
-        return {
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    },
-  );
-
-  ipcMain.handle(
-    "monitor:kill",
-    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
-      if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
-        return { ok: false, error: "The monitor is unavailable." };
-      }
-      if (typeof rawAddress !== "string" || !rawAddress) {
-        return { ok: false, error: "Invalid terminal address." };
-      }
-      try {
-        await herdrBridge.killTerminal(rawAddress);
-        return { ok: true };
-      } catch (error) {
-        return {
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    },
-  );
-
-  ipcMain.handle(
-    "monitor:remove-terminal",
-    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
-      if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
-        return { ok: false, error: "The monitor is unavailable." };
-      }
-      if (typeof rawAddress !== "string" || !rawAddress) {
-        return { ok: false, error: "Invalid terminal address." };
-      }
-      try {
-        await herdrBridge.removeTerminal(rawAddress);
-        return { ok: true };
-      } catch (error) {
-        return {
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    },
-  );
-
-  ipcMain.handle(
-    "monitor:read-spec",
-    async (event, rawRunId: unknown): Promise<LocalRunSpecResult> => {
-      if (!senderMatchesView(event.sender, monitorView)) {
-        return invalidSpecResult("The monitor is unavailable.");
-      }
-      if (typeof rawRunId !== "string" || !isValidRunId(rawRunId)) {
-        return invalidSpecResult("Invalid runId.");
-      }
-      return readLocalRunSpec(rawRunId);
-    },
-  );
-
-  ipcMain.handle(
-    "monitor:reveal-path",
-    async (event, rawPath: unknown): Promise<{ ok: boolean; error?: string }> => {
-      if (!senderMatchesView(event.sender, monitorView)) {
-        return { ok: false, error: "The monitor is unavailable." };
-      }
-      return revealAllowedExecutionPath(rawPath);
-    },
-  );
-
-  ipcMain.handle(
-    "monitor:open-in-herdr",
-    async (event, rawAddress: unknown): Promise<{ ok: boolean; error?: string }> => {
-      if (!senderMatchesView(event.sender, monitorView) || !herdrBridge) {
-        return { ok: false, error: "The monitor is unavailable." };
-      }
-      if (typeof rawAddress !== "string" || !rawAddress) {
-        return { ok: false, error: "Invalid terminal address." };
-      }
-      return herdrBridge.openInHerdrApp(rawAddress);
-    },
-  );
-
-  ipcMain.handle(
-    "monitor:dispatch-task",
-    async (
-      event,
-      rawRequest: unknown,
-    ): Promise<{ ok: boolean; address?: string; error?: string }> => {
-      if (!senderMatchesView(event.sender, monitorView)) {
-        return { ok: false, error: "The monitor is unavailable." };
-      }
-      return dispatchManualExecutionTask(rawRequest);
-    },
-  );
-
-  ipcMain.handle("monitor:refresh-agents", async (event) => {
-    if (!senderMatchesView(event.sender, monitorView)) return null;
-    try {
-      localAgents = discoverLocalAgents({
-        resourcesPath: process.resourcesPath,
-        env: process.env,
-      });
-      await writeLocalAgentRegistry(resolveLocalAgentRegistryPath(), localAgents);
-    } catch {
-      // Keep the previous registry when discovery cannot be persisted.
-    }
-    handleTerminalChanges();
-    return localAgents;
   });
 }
 
@@ -6788,7 +6678,6 @@ function activeContents(): WebContents | null {
     return focused.webContents;
   }
   if (activeView === "star") return starView?.webContents ?? bayclawContents();
-  if (activeView === "monitor") return monitorView?.webContents ?? bayclawContents();
   return bayclawContents();
 }
 

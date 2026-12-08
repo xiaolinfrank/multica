@@ -7,6 +7,7 @@ import {
   renderStarStatusPageHtml,
   writeStarStatusPageFile,
 } from "./star-status-page";
+import { XINGDUO_MARK_DARK, XINGDUO_MARK_LIGHT } from "./xingduo-logo-data";
 
 const tempDirs: string[] = [];
 
@@ -26,10 +27,22 @@ describe("renderStarStatusPageHtml", () => {
   it("locks the page down to local inline assets", () => {
     const html = renderStarStatusPageHtml();
     expect(html).toContain("default-src 'none'");
+    expect(html).toContain("img-src data:");
     expect(html).toContain("style-src 'unsafe-inline'");
     expect(html).toContain("script-src 'unsafe-inline'");
+    expect(html).toContain(`src="${XINGDUO_MARK_LIGHT}"`);
+    expect(html).toContain(`src="${XINGDUO_MARK_DARK}"`);
     expect(html).not.toMatch(/https?:\/\//);
     expect(html).not.toContain("innerHTML");
+  });
+
+  it("uses the gallery palette and follows system dark only without an explicit theme", () => {
+    const html = renderStarStatusPageHtml();
+    expect(html).toMatch(/:root\[data-theme="light"\]\s*\{[^}]*--bg: #f8f9fb;[^}]*--panel: #ffffff;[^}]*--accent: #5b3df5;/);
+    expect(html).toMatch(/:root\[data-theme="dark"\]\s*\{[^}]*--bg: #0e1015;[^}]*--panel: #161922;/);
+    expect(html).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*:root:not\(\[data-theme\]\)\s*\{/);
+    expect(html).toMatch(/body\s*\{[^}]*background: var\(--bg\);/);
+    expect(html).toMatch(/main\s*\{[^}]*box-shadow: var\(--shadow\);/);
   });
 
   it("renders every documented action and bilingual states", () => {

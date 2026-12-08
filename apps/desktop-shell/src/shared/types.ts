@@ -1,5 +1,8 @@
 /** The three destinations the unified shell can activate. */
-export type DesktopViewId = "star" | "bayclaw" | "monitor";
+export type DesktopViewId = "star" | "bayclaw";
+
+/** Effective visual appearance mirrored across shell chrome surfaces. */
+export type ShellChromeTheme = "light" | "dark";
 
 /**
  * How the Star (HelixHelm) runtime is hosted: managed by this shell, attached
@@ -384,11 +387,10 @@ export interface MonitorTerminalView {
 }
 
 /**
- * The exact payload `monitor:get-snapshot` and `monitor:snapshot-changed` send
- * to the monitor view. Every field is present so the renderer never has to
- * guard the shape.
+ * Local execution snapshot shared by the Star page and shell drawer.
  */
 export interface MonitorSnapshot {
+  theme?: ShellChromeTheme;
   herdrAvailable: boolean;
   herdrAppAvailable: boolean;
   hcBinary?: string | null;
@@ -404,6 +406,7 @@ export interface MonitorSnapshot {
 
 /** Payload sent to the Layer 1 global bottom activity bar. */
 export interface ActivityBarSnapshot {
+  theme?: ShellChromeTheme;
   visible: boolean;
   drawerOpen: boolean;
   drawerAddress: string | null;
@@ -574,6 +577,9 @@ export interface RenameTabRequest {
 export type NotificationSource = "bayclaw" | "star" | "herdr";
 
 export interface ShellViewBadgeSummary {
+  theme?: ShellChromeTheme;
+  platform?: NodeJS.Platform;
+  isFullScreen?: boolean;
   activeView: DesktopViewId;
   starEnabled: boolean;
   starState: StarLifecycleState;
@@ -675,6 +681,9 @@ export interface BayClawTabSummary {
 }
 
 export interface BayClawTabBarState {
+  theme?: ShellChromeTheme;
+  /** Clears the macOS traffic lights while the rail is hidden outside fullscreen. */
+  trafficLightInset?: boolean;
   tabs: BayClawTabSummary[];
   activeTabId: string | null;
   canGoBack: boolean;

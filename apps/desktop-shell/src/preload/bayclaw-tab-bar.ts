@@ -11,7 +11,9 @@ function isTabBarState(value: unknown): value is BayClawTabBarState {
     (candidate.activeTabId === null || typeof candidate.activeTabId === "string") &&
     typeof candidate.canGoBack === "boolean" &&
     typeof candidate.canGoForward === "boolean" &&
-    typeof candidate.canReopenClosed === "boolean"
+    typeof candidate.canReopenClosed === "boolean" &&
+    (candidate.theme === undefined || candidate.theme === "light" || candidate.theme === "dark") &&
+    (candidate.trafficLightInset === undefined || typeof candidate.trafficLightInset === "boolean")
   );
 }
 

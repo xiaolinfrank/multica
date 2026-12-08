@@ -2,6 +2,21 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const FILE_NAME = "bayclaw-shell-setup.html";
+const SETUP_DARK_TOKENS = `
+        --scheme: dark;
+        --bg: #0e1015;
+        --panel: #161922;
+        --panel-2: #1d202b;
+        --border: #323746;
+        --text: #f4f6fb;
+        --muted: #a3aabd;
+        --accent: #60a5fa;
+        --on-accent: #0b1626;
+        --danger: #fda4af;
+        --warn: #f5b971;
+        --ok: #6ee7b7;
+        --shadow: 0 18px 50px rgba(0, 0, 0, 0.32);
+      `;
 
 /**
  * A self-contained settings screen. It never loads remote assets: the CSP
@@ -20,17 +35,30 @@ export function renderSetupPageHtml(): string {
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>BayClaw — Server Settings</title>
     <style>
-      :root {
-        color-scheme: dark;
-        --bg: #0b0f14;
-        --panel: #131a23;
-        --border: #253141;
-        --text: #e6edf5;
-        --muted: #93a3b8;
-        --accent: #4c9aff;
-        --danger: #ff7a7a;
-        --ok: #57d6a4;
+      :root, :root[data-theme="light"] {
+        --scheme: light;
+        --bg: #f5f6f8;
+        --panel: #ffffff;
+        --panel-2: #f5f6f8;
+        --border: #dfe2ea;
+        --text: #0b0c10;
+        --muted: #5a6070;
+        --accent: #1d6bf3;
+        --on-accent: #ffffff;
+        --danger: #be123c;
+        --warn: #92400e;
+        --ok: #047857;
+        --shadow: 0 12px 40px rgba(15, 23, 42, 0.08);
       }
+      :root[data-theme="dark"] {
+        ${SETUP_DARK_TOKENS}
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme]) {
+          ${SETUP_DARK_TOKENS}
+        }
+      }
+      :root { color-scheme: var(--scheme); }
       * { box-sizing: border-box; }
       body {
         margin: 0;
@@ -52,6 +80,7 @@ export function renderSetupPageHtml(): string {
         border: 1px solid var(--border);
         border-radius: 14px;
         background: var(--panel);
+        box-shadow: var(--shadow);
       }
       h1 { margin: 0 0 4px; font-size: 20px; font-weight: 600; }
       h2 { margin: 0 0 12px; font-size: 14px; font-weight: 600; }
@@ -64,14 +93,14 @@ export function renderSetupPageHtml(): string {
         padding: 9px 11px;
         border: 1px solid var(--border);
         border-radius: 8px;
-        background: #0d131a;
+        background: var(--panel-2);
         color: var(--text);
         font: inherit;
       }
       select { appearance: none; }
       input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
       .checkbox { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 18px; }
-      .checkbox input { margin-top: 3px; }
+      .checkbox input { margin-top: 3px; accent-color: var(--accent); }
       .checkbox span { color: var(--muted); }
       .divider {
         height: 1px;
@@ -85,18 +114,21 @@ export function renderSetupPageHtml(): string {
         padding: 9px 11px;
         border: 1px solid var(--border);
         border-radius: 8px;
-        background: #0d131a;
+        background: var(--panel-2);
         color: var(--muted);
         font-size: 12px;
       }
-      .detected[data-found="true"] { color: var(--ok); border-color: #23503d; }
+      .detected[data-found="true"] {
+        color: var(--ok);
+        border-color: color-mix(in srgb, var(--ok) 35%, var(--panel));
+      }
       button {
         width: 100%;
         padding: 10px 14px;
         border: 0;
         border-radius: 8px;
         background: var(--accent);
-        color: #06101c;
+        color: var(--on-accent);
         font: inherit;
         font-weight: 600;
         cursor: pointer;
@@ -104,7 +136,7 @@ export function renderSetupPageHtml(): string {
       button:disabled { opacity: 0.6; cursor: default; }
       button.secondary {
         border: 1px solid var(--border);
-        background: #0d131a;
+        background: var(--panel-2);
         color: var(--text);
       }
       .runtime {
@@ -112,7 +144,7 @@ export function renderSetupPageHtml(): string {
         padding: 12px;
         border: 1px solid var(--border);
         border-radius: 10px;
-        background: #0d131a;
+        background: var(--panel-2);
       }
       .runtime-head {
         display: flex;
@@ -133,7 +165,7 @@ export function renderSetupPageHtml(): string {
         height: 5px;
         margin-top: 10px;
         border-radius: 999px;
-        background: #1a2430;
+        background: var(--border);
       }
       .progress > span {
         display: block;
@@ -146,9 +178,9 @@ export function renderSetupPageHtml(): string {
       .error {
         margin: 0 0 16px;
         padding: 10px 12px;
-        border: 1px solid #5c2a2a;
+        border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--panel));
         border-radius: 8px;
-        background: #2a1414;
+        background: color-mix(in srgb, var(--danger) 8%, var(--panel));
         color: var(--danger);
       }
       .account {
@@ -156,7 +188,7 @@ export function renderSetupPageHtml(): string {
         padding: 14px;
         border: 1px solid var(--border);
         border-radius: 10px;
-        background: #0d131a;
+        background: var(--panel-2);
       }
       .account-title {
         margin: 0 0 2px;
@@ -191,7 +223,7 @@ export function renderSetupPageHtml(): string {
         padding: 14px;
         border: 1px solid var(--border);
         border-radius: 10px;
-        background: #0d131a;
+        background: var(--panel-2);
       }
       .managed-head {
         display: flex;
@@ -206,7 +238,7 @@ export function renderSetupPageHtml(): string {
         color: var(--muted);
       }
       .managed-badge[data-tone="ok"] { color: var(--ok); }
-      .managed-badge[data-tone="warn"] { color: #f6c85f; }
+      .managed-badge[data-tone="warn"] { color: var(--warn); }
       .managed-badge[data-tone="danger"] { color: var(--danger); }
       .quota-list { margin: 0 0 12px; }
       .quota-item { margin-bottom: 8px; }
@@ -222,7 +254,7 @@ export function renderSetupPageHtml(): string {
         overflow: hidden;
         height: 5px;
         border-radius: 999px;
-        background: #1a2430;
+        background: var(--border);
       }
       .quota-bar > span {
         display: block;
@@ -231,6 +263,9 @@ export function renderSetupPageHtml(): string {
         border-radius: inherit;
         background: var(--accent);
         transition: width 160ms ease-out;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .progress > span, .quota-bar > span { transition: none; }
       }
       .managed-grid {
         display: grid;
@@ -242,10 +277,10 @@ export function renderSetupPageHtml(): string {
       .managed-warn {
         margin: 0 0 12px;
         padding: 9px 11px;
-        border: 1px solid #6b541c;
+        border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--panel));
         border-radius: 8px;
-        background: #2b2310;
-        color: #f6c85f;
+        background: color-mix(in srgb, var(--warn) 8%, var(--panel));
+        color: var(--warn);
         font-size: 12px;
       }
       .managed-actions {

@@ -14,7 +14,7 @@ describe("renderDrawerPageHtml", () => {
   it("is a complete strict-CSP local HTML page without remote assets", () => {
     expect(html.startsWith("<!doctype html>")).toBe(true);
     expect(html).toContain(STRICT_CSP);
-    expect(html).toContain('<html lang="zh-Hans">');
+    expect(html).toContain('<html lang="zh-Hans" data-theme="light">');
     expect(html).not.toContain("http://");
     expect(html).not.toContain("https://");
     expect(html).not.toContain("<script src");
@@ -49,7 +49,7 @@ describe("renderDrawerPageHtml", () => {
 
   it("contains quick actions, tabs, follow pill, and interactive input placeholder", () => {
     expect(html).toContain("本机实时执行");
-    expect(html).toContain("全屏展开");
+    expect(html).toContain('id="expand-btn" type="button">在星舵展开</button>');
     expect(html).toContain("实时终端");
     expect(html).toContain("任务规格 spec.md");
     expect(html).toContain("↓ 回到底部");
@@ -60,12 +60,14 @@ describe("renderDrawerPageHtml", () => {
     expect(html).toContain("输入回复或指令，按 Enter 发送到终端…");
   });
 
-  it("uses botanical teal tokens and renders prominent Agent and Trigger Source badges", () => {
-    expect(html).toContain("--bg: #10282b");
-    expect(html).toContain("--panel: #163438");
-    expect(html).toContain("--border: #28494d");
-    expect(html).toContain("--accent: #f4ad82");
-    expect(html).toContain("--working: #87d8cd");
+  it("follows the snapshot theme and keeps the console suitable for ANSI output", () => {
+    expect(html).toMatch(/:root\[data-theme="light"\]\s*\{[^}]*--bg: #f4f4f6;/);
+    expect(html).toMatch(/:root\[data-theme="dark"\]\s*\{[^}]*--bg: #111216;/);
+    expect(html).toContain('setAttribute("data-theme", next && next.theme === "dark" ? "dark" : "light")');
+    expect(html).toMatch(/\.terminal-output\s*\{[^}]*color-scheme: dark;[^}]*background: #16161a;/);
+  });
+
+  it("renders prominent Agent and Trigger Source badges", () => {
     expect(html).toContain('id="meta-agent"');
     expect(html).toContain('id="meta-source"');
     expect(html).toContain("星舵触发");

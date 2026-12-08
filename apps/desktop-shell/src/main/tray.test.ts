@@ -198,12 +198,12 @@ describe("buildTrayMenuTemplate", () => {
     ]);
   });
 
-  it("adds Star, monitor, and restart entries when Star is enabled", () => {
+  it("adds the available Star actions when Star is enabled", () => {
     const actions = {
       ...createActions(),
       openStar: vi.fn(),
-      openMonitor: vi.fn(),
       restartStar: vi.fn(),
+      linkStarWorkspace: vi.fn(),
     };
     const template = buildTrayMenuTemplate({
       appName: "BayClaw",
@@ -211,7 +211,6 @@ describe("buildTrayMenuTemplate", () => {
       configured: true,
       starEnabled: true,
       starState: "running",
-      activeAgentCount: 3,
       actions,
     });
 
@@ -221,8 +220,8 @@ describe("buildTrayMenuTemplate", () => {
       "Open BayClaw",
       "Open Inbox",
       "Open Star Assistant",
-      "Local Agents (3 running)",
       "Restart Star",
+      "Link Star to Team Workspace…",
       "---",
       "Check for Updates…",
       "Server Settings…",
@@ -231,11 +230,11 @@ describe("buildTrayMenuTemplate", () => {
     ]);
 
     invoke(labelled(template, "Open Star Assistant"));
-    invoke(labelled(template, "Local Agents (3 running)"));
     invoke(labelled(template, "Restart Star"));
+    invoke(labelled(template, "Link Star to Team Workspace…"));
     expect(actions.openStar).toHaveBeenCalledTimes(1);
-    expect(actions.openMonitor).toHaveBeenCalledTimes(1);
     expect(actions.restartStar).toHaveBeenCalledTimes(1);
+    expect(actions.linkStarWorkspace).toHaveBeenCalledTimes(1);
   });
 
   it("disables Restart Star while the runtime is starting", () => {
