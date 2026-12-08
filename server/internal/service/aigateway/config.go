@@ -74,6 +74,7 @@ type Config struct {
 	DefaultDailyTokens   int64
 	DefaultDailySearches int
 	AdminEmails          []string
+	ASR                  ASRConfig
 }
 
 // LoadConfigFromEnv loads AI gateway config from process environment variables.
@@ -83,7 +84,12 @@ func LoadConfigFromEnv() (Config, error) {
 
 // LoadConfig loads AI gateway config using the provided lookup function.
 func LoadConfig(getenv func(string) string) (Config, error) {
+	asr, err := loadASRConfig(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
+		ASR:                  asr,
 		Enabled:              parseBoolEnv(getenv("AI_GATEWAY_ENABLED")),
 		LLMBaseURL:           strings.TrimRight(strings.TrimSpace(getenv("AI_GATEWAY_LLM_BASE_URL")), "/"),
 		LLMAPIKey:            strings.TrimSpace(getenv("AI_GATEWAY_LLM_API_KEY")),
@@ -246,6 +252,7 @@ func NewService(cfg Config) *Service {
 	cfg.SearchContentType = normalizeSearchContentType(cfg.SearchContentType)
 	cfg.SearchWay = normalizeSearchWay(cfg.SearchWay)
 	cfg.LLMModels = normalizeModelDescriptors(cfg.LLMModels)
+	cfg.ASR = cfg.ASR.withDefaults()
 
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,

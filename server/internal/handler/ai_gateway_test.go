@@ -35,6 +35,7 @@ func buildAIGatewayTestRouter(h *Handler) chi.Router {
 			r.Post("/search", h.AIGatewaySearch)
 			r.Route("/v1", func(r chi.Router) {
 				r.Get("/models", h.AIGatewayListModels)
+				r.Get("/asr/stream", h.AIGatewayASRStream)
 				r.Post("/chat/completions", h.AIGatewayChatCompletions)
 				r.Post("/responses", h.AIGatewayResponses)
 				r.Post("/messages", h.AIGatewayMessages)
@@ -131,7 +132,7 @@ func TestAIGateway_DisabledModeDegradesGracefully(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &cfgResp); err != nil {
 		t.Fatalf("decode managed-config: %v", err)
 	}
-	if cfgResp.Enabled || cfgResp.UserEnabled || cfgResp.LLM.Enabled || cfgResp.Embedding.Enabled || cfgResp.WebSearch.Enabled {
+	if cfgResp.Enabled || cfgResp.UserEnabled || cfgResp.LLM.Enabled || cfgResp.Embedding.Enabled || cfgResp.WebSearch.Enabled || cfgResp.ASR.Enabled {
 		t.Fatalf("expected all flags false when disabled: %+v", cfgResp)
 	}
 	if cfgResp.SchemaVersion != 1 || len(cfgResp.PolicyRevision) != 16 {

@@ -163,7 +163,8 @@ func firstForwardedHost(h string) string {
 	return strings.TrimSpace(h)
 }
 
-func checkOrigin(r *http.Request) bool {
+// CheckOrigin applies the shared WebSocket origin policy.
+func CheckOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return true
@@ -214,7 +215,7 @@ const (
 )
 
 var upgrader = websocket.Upgrader{
-	CheckOrigin: checkOrigin,
+	CheckOrigin: CheckOrigin,
 }
 
 // scopeKey is the composite key used to look up a "room" of subscribers.

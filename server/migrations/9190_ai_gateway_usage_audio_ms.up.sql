@@ -1,0 +1,2 @@
+ALTER TABLE ai_gateway_usage_log
+    ADD COLUMN IF NOT EXISTS audio_ms BIGINT NOT NULL DEFAULT 0;

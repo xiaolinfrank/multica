@@ -180,6 +180,13 @@ type desktopManagedWebSearchConfig struct {
 	Provider string `json:"provider"`
 }
 
+type desktopManagedASRConfig struct {
+	Enabled           bool  `json:"enabled"`
+	MaxSessionSeconds int   `json:"maxSessionSeconds"`
+	DailySeconds      int   `json:"dailySeconds"`
+	UsedSecondsToday  int64 `json:"usedSecondsToday"`
+}
+
 type desktopManagedQuotaSummary struct {
 	DailyTokenLimit   int64 `json:"dailyTokenLimit"`
 	UsedTokensToday   int64 `json:"usedTokensToday"`
@@ -196,6 +203,7 @@ type desktopManagedConfigResponse struct {
 	LLM            desktopManagedLLMConfig       `json:"llm"`
 	Embedding      desktopManagedEmbeddingConfig `json:"embedding"`
 	WebSearch      desktopManagedWebSearchConfig `json:"webSearch"`
+	ASR            desktopManagedASRConfig       `json:"asr"`
 	Quota          desktopManagedQuotaSummary    `json:"quota"`
 }
 
@@ -207,6 +215,7 @@ type desktopManagedPolicyRevisionInput struct {
 	LLM              desktopManagedLLMConfig       `json:"llm"`
 	Embedding        desktopManagedEmbeddingConfig `json:"embedding"`
 	WebSearch        desktopManagedWebSearchConfig `json:"webSearch"`
+	ASR              desktopManagedASRConfig       `json:"asr"`
 	DailyTokenLimit  int64                         `json:"dailyTokenLimit"`
 	DailySearchLimit int                           `json:"dailySearchLimit"`
 }
@@ -230,6 +239,10 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 	}
 
 	svc := h.aiGatewayService()
+	asr := desktopManagedASRConfig{
+		MaxSessionSeconds: svc.Config.ASR.MaxSessionSeconds,
+		DailySeconds:      svc.Config.ASR.DailySeconds,
+	}
 	if !svc.Config.Enabled {
 		resp := desktopManagedConfigResponse{
 			SchemaVersion: 1,
@@ -250,6 +263,7 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 				Enabled:  false,
 				Provider: "managed",
 			},
+			ASR:   asr,
 			Quota: desktopManagedQuotaSummary{},
 		}
 		resp.PolicyRevision = aigateway.ComputePolicyRevision(desktopManagedPolicyRevisionInput{
@@ -260,6 +274,7 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 			LLM:           resp.LLM,
 			Embedding:     resp.Embedding,
 			WebSearch:     resp.WebSearch,
+			ASR:           resp.ASR,
 		})
 		writeJSON(w, http.StatusOK, resp)
 		return
@@ -295,6 +310,15 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 	}
 
 	webSearchEnabled := svc.Config.WebSearchEnabled() && eff.UserEnabled
+	if svc.Config.ASREnabled() {
+		asr.Enabled = eff.UserEnabled
+		usedMS, err := h.loadASRUsage(r.Context(), userID, aigateway.DayStart(svc.CurrentTime()))
+		if err != nil {
+			writeAIGatewayError(w, http.StatusInternalServerError, "usage_lookup_failed", "failed to load speech recognition usage")
+			return
+		}
+		asr.UsedSecondsToday = usedMS / 1000
+	}
 
 	resp := desktopManagedConfigResponse{
 		SchemaVersion: 1,
@@ -315,6 +339,7 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 			Enabled:  webSearchEnabled,
 			Provider: "managed",
 		},
+		ASR: asr,
 		Quota: desktopManagedQuotaSummary{
 			DailyTokenLimit:   eff.DailyTokenLimit,
 			UsedTokensToday:   today.TotalTokens,
@@ -330,6 +355,7 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 		LLM:              resp.LLM,
 		Embedding:        resp.Embedding,
 		WebSearch:        resp.WebSearch,
+		ASR:              resp.ASR,
 		DailyTokenLimit:  eff.DailyTokenLimit,
 		DailySearchLimit: eff.DailySearchLimit,
 	})

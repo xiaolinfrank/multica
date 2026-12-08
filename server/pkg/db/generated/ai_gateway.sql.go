@@ -102,10 +102,11 @@ INSERT INTO ai_gateway_usage_log (
     total_tokens,
     search_count,
     status_code,
-    latency_ms
+    latency_ms,
+    audio_ms
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-RETURNING id, user_id, service_type, model, prompt_tokens, completion_tokens, total_tokens, search_count, status_code, latency_ms, created_at
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+RETURNING id, user_id, service_type, model, prompt_tokens, completion_tokens, total_tokens, search_count, status_code, latency_ms, created_at, audio_ms
 `
 
 type InsertAIGatewayUsageLogParams struct {
@@ -118,6 +119,7 @@ type InsertAIGatewayUsageLogParams struct {
 	SearchCount      int32       `json:"search_count"`
 	StatusCode       int32       `json:"status_code"`
 	LatencyMs        int32       `json:"latency_ms"`
+	AudioMs          int64       `json:"audio_ms"`
 }
 
 func (q *Queries) InsertAIGatewayUsageLog(ctx context.Context, arg InsertAIGatewayUsageLogParams) (AiGatewayUsageLog, error) {
@@ -131,6 +133,7 @@ func (q *Queries) InsertAIGatewayUsageLog(ctx context.Context, arg InsertAIGatew
 		arg.SearchCount,
 		arg.StatusCode,
 		arg.LatencyMs,
+		arg.AudioMs,
 	)
 	var i AiGatewayUsageLog
 	err := row.Scan(
@@ -145,6 +148,7 @@ func (q *Queries) InsertAIGatewayUsageLog(ctx context.Context, arg InsertAIGatew
 		&i.StatusCode,
 		&i.LatencyMs,
 		&i.CreatedAt,
+		&i.AudioMs,
 	)
 	return i, err
 }
@@ -271,6 +275,26 @@ func (q *Queries) ListAIGatewayUserPolicies(ctx context.Context) ([]ListAIGatewa
 		return nil, err
 	}
 	return items, nil
+}
+
+const sumAIGatewayUserASRAudioMsSince = `-- name: SumAIGatewayUserASRAudioMsSince :one
+SELECT COALESCE(SUM(audio_ms), 0)::bigint AS audio_ms
+FROM ai_gateway_usage_log
+WHERE user_id = $1
+  AND created_at >= $2
+  AND service_type = 'asr'
+`
+
+type SumAIGatewayUserASRAudioMsSinceParams struct {
+	UserID    pgtype.UUID        `json:"user_id"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) SumAIGatewayUserASRAudioMsSince(ctx context.Context, arg SumAIGatewayUserASRAudioMsSinceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, sumAIGatewayUserASRAudioMsSince, arg.UserID, arg.CreatedAt)
+	var audio_ms int64
+	err := row.Scan(&audio_ms)
+	return audio_ms, err
 }
 
 const sumAIGatewayUserUsageSince = `-- name: SumAIGatewayUserUsageSince :one
