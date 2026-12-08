@@ -56,6 +56,7 @@ import type {
   StarLocalAgentCardSummary,
   StarMemoryAgentId,
   StarMemorySnapshot,
+  StarOpenTodoPayload,
   StarOwnerIdentity,
   StarRuntimeStatus,
   StarStatusSnapshot,
@@ -962,6 +963,42 @@ function resolveStarUiEntryUrl(): string | null {
     return `http://127.0.0.1:${starStatus.gatewayPort}`;
   }
   return starStatus.entryUrl;
+}
+
+async function openStarTodo(
+  payload: StarOpenTodoPayload,
+  notificationGeneration: number,
+): Promise<void> {
+  const contents = starView?.webContents;
+  const origins = starSupervisor?.getNavigationOptions().starOrigins ?? [];
+  if (activeView !== "star" || !contents || contents.isDestroyed()) return;
+  const currentUrl = contents.getURL();
+  if (!isTrustedStarOrigin(currentUrl, origins)) return;
+
+  // The native console can share the Star SPA's origin but does not handle todo events.
+  const starUiUrl = lastStarUiUrl;
+  if (starUiUrl && isTrustedStarOrigin(starUiUrl, origins)) {
+    const current = new URL(currentUrl);
+    const entry = new URL(starUiUrl);
+    const basePath = entry.pathname.replace(/\/+$/, "");
+    const inStarUi = current.origin === entry.origin &&
+      (current.pathname === basePath || current.pathname.startsWith(`${basePath}/`));
+    if (!inStarUi || contents.isLoadingMainFrame()) {
+      try {
+        await contents.loadURL(starUiUrl);
+      } catch {
+        return;
+      }
+    }
+  }
+
+  if (
+    notificationGeneration !== notificationSessionGeneration ||
+    contents !== starView?.webContents ||
+    contents.isDestroyed() ||
+    !isTrustedStarOrigin(contents.getURL(), starSupervisor?.getNavigationOptions().starOrigins ?? [])
+  ) return;
+  contents.send("star:open-todo", payload);
 }
 
 /** True only when the IPC came from starView's trusted loopback/remote origin. */
@@ -5826,6 +5863,14 @@ function registerIpcHandlers(): void {
       starUnreadCount = 0;
       applyUnreadBadge();
       broadcastBadgeSummary();
+
+      if (payload.todoId) {
+        void openStarTodo(
+          { todoId: payload.todoId, todoSource: payload.todoSource },
+          notificationGeneration,
+        );
+        return;
+      }
 
       if (!payload.sessionKey) return;
       const liveEntryUrl = resolveStarUiEntryUrl() ?? entryUrl;

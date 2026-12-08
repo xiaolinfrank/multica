@@ -711,8 +711,8 @@ export interface InboxOpenPayload {
 }
 
 /**
- * A native OS banner requested by the Star (HelixHelm / OpenClaw) view when an
- * agent finishes a reply or encounters a run error.
+ * A native OS banner requested by the Star (HelixHelm / OpenClaw) view for
+ * an agent reply, run error, or todo reminder.
  */
 export interface StarNotificationPayload {
   id: string;
@@ -721,7 +721,14 @@ export interface StarNotificationPayload {
   sessionKey?: string;
   agentId?: string;
   runId?: string;
-  tone?: "reply" | "error";
+  todoId?: string;
+  todoSource?: "local" | "bayclaw";
+  tone?: "reply" | "error" | "reminder";
+}
+
+export interface StarOpenTodoPayload {
+  todoId: string;
+  todoSource?: "local" | "bayclaw";
 }
 
 export type BayClawTabRouteKind =

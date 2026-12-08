@@ -19,6 +19,7 @@ import type {
   StarCliLinkStatus,
   StarLocalAgentCardSummary,
   StarNotificationPayload,
+  StarOpenTodoPayload,
   StarRuntimeStatus,
   StartInteractiveSessionRequest,
   StartInteractiveSessionResult,
@@ -43,6 +44,27 @@ const LOCAL_AGENTS_PTY_CLOSED_CHANNEL = "star:local-agents-pty-closed";
 const LOCAL_AGENTS_WORKSPACE_CHANGED_CHANNEL = "star:local-agents-workspace-changed";
 const NAVIGATE_SESSION_PATH_CHANNEL = "star:navigate-session-path";
 const CONTROL_CHARACTERS = /\p{Cc}/u;
+const OPEN_TODO_CHANNEL = "star:open-todo";
+
+// A click can arrive before the Star SPA subscribes.
+const openTodoListeners = new Set<(payload: StarOpenTodoPayload) => void>();
+let pendingOpenTodo: StarOpenTodoPayload | null = null;
+ipcRenderer.on(OPEN_TODO_CHANNEL, (_event, value: unknown) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const { todoId, todoSource } = value as Record<string, unknown>;
+  if (
+    typeof todoId !== "string" ||
+    todoId.length > 128 ||
+    !todoId.trim() ||
+    CONTROL_CHARACTERS.test(todoId)
+  ) return;
+  if (todoSource !== undefined && todoSource !== "local" && todoSource !== "bayclaw") return;
+
+  const payload: StarOpenTodoPayload = { todoId };
+  if (todoSource !== undefined) payload.todoSource = todoSource;
+  if (!openTodoListeners.size) pendingOpenTodo = payload;
+  for (const listener of openTodoListeners) listener(payload);
+});
 
 /**
  * The bridge attached only to the Star (HelixHelm) view. Star may open a
@@ -218,6 +240,18 @@ const starDesktopAPI = {
   },
   showNotification: (payload: StarNotificationPayload): void => {
     ipcRenderer.send("star:show-notification", payload);
+  },
+  onOpenTodo: (callback: (payload: StarOpenTodoPayload) => void): (() => void) => {
+    const listener = (payload: StarOpenTodoPayload): void => callback(payload);
+    openTodoListeners.add(listener);
+    if (pendingOpenTodo) {
+      const payload = pendingOpenTodo;
+      pendingOpenTodo = null;
+      listener(payload);
+    }
+    return () => {
+      openTodoListeners.delete(listener);
+    };
   },
   setUnreadBadge: (count: number): void => {
     ipcRenderer.send("star:set-unread-badge", count);

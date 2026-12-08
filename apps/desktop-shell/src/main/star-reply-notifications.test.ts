@@ -67,6 +67,61 @@ describe("parseStarNotificationPayload", () => {
     ).toMatchObject({ tone: "reply" });
   });
 
+  it.each(["local", "bayclaw"])("accepts a reminder for a %s todo", (todoSource) => {
+    expect(parseStarNotificationPayload({
+      id: "reminder-1",
+      title: "Todo reminder",
+      body: "Review the report",
+      tone: "reminder",
+      todoId: "  todo_1.2-3  ",
+      todoSource,
+    })).toEqual({
+      id: "reminder-1",
+      title: "Todo reminder",
+      body: "Review the report",
+      tone: "reminder",
+      todoId: "todo_1.2-3",
+      todoSource,
+    });
+  });
+
+  it.each([undefined, 42, " ", "todo\u0000id", "todo\n", "todo id", "../todo", "..", "a".repeat(129)])(
+    "drops malformed todo ID %j and its source",
+    (todoId) => {
+      expect(parseStarNotificationPayload({
+        id: "reminder-1",
+        title: "Todo reminder",
+        body: "Review the report",
+        tone: "reminder",
+        todoId,
+        todoSource: "bayclaw",
+      })).toEqual({
+        id: "reminder-1",
+        title: "Todo reminder",
+        body: "Review the report",
+        tone: "reminder",
+      });
+    },
+  );
+
+  it("keeps a 128-character todo ID and drops an invalid source", () => {
+    const todoId = "a".repeat(128);
+    expect(parseStarNotificationPayload({
+      id: "reminder-1",
+      title: "Todo reminder",
+      body: "Review the report",
+      tone: "reminder",
+      todoId,
+      todoSource: "other",
+    })).toEqual({
+      id: "reminder-1",
+      title: "Todo reminder",
+      body: "Review the report",
+      tone: "reminder",
+      todoId,
+    });
+  });
+
   it("rejects missing or invalid id even when runId is present", () => {
     expect(parseStarNotificationPayload(null)).toBeNull();
     expect(parseStarNotificationPayload("text")).toBeNull();
@@ -419,6 +474,24 @@ describe("extractStarSessionFromUrl & isViewingStarNotificationDestination", () 
       ),
     ).toBe(false);
   });
+
+  it.each([SUBPATH_ENTRY, `${SUBPATH_ENTRY}/chat/main`])(
+    "keeps reminder and todo notifications visible on %s",
+    (url) => {
+      const destination = { sessionKey: "agent:main:main" };
+      expect(isViewingStarNotificationDestination(url, destination, SUBPATH_ENTRY)).toBe(true);
+      expect(isViewingStarNotificationDestination(
+        url,
+        { ...destination, tone: "reminder" },
+        SUBPATH_ENTRY,
+      )).toBe(false);
+      expect(isViewingStarNotificationDestination(
+        url,
+        { ...destination, tone: "reply", todoId: "todo-1" },
+        SUBPATH_ENTRY,
+      )).toBe(false);
+    },
+  );
 
   it("handles missing sessionKey by checking whether currentUrl is a Star chat/root page", () => {
     expect(

@@ -14,10 +14,12 @@ const MAX_BODY_LENGTH = 2_000;
 const MAX_SESSION_KEY_LENGTH = 512;
 const MAX_AGENT_ID_LENGTH = 128;
 const MAX_RUN_ID_LENGTH = 256;
+const MAX_TODO_ID_LENGTH = 128;
 const DEFAULT_PREVIEW_MAX_LENGTH = 140;
 
 const CONTROL_CHARACTERS = /\p{Cc}/u;
 const AGENT_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
+const TODO_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
 const SHORT_HEX_SUFFIX_PATTERN = /(?:^|-)([0-9a-f]{6,32})$/i;
 const HEX_OR_UUID_PATTERN = /^[0-9a-f-]+$/i;
 
@@ -188,7 +190,7 @@ export function parseStarNotificationPayload(
     id,
     title,
     body,
-    tone: value.tone === "error" ? "error" : "reply",
+    tone: value.tone === "error" || value.tone === "reminder" ? value.tone : "reply",
   };
 
   if (value.sessionKey !== undefined) {
@@ -213,6 +215,14 @@ export function parseStarNotificationPayload(
   const runId = boundedNonEmpty(value.runId, MAX_RUN_ID_LENGTH, true);
   if (runId) {
     payload.runId = runId;
+  }
+
+  const todoId = boundedNonEmpty(value.todoId, MAX_TODO_ID_LENGTH, true);
+  if (todoId && TODO_ID_PATTERN.test(todoId) && todoId !== "." && todoId !== "..") {
+    payload.todoId = todoId;
+    if (value.todoSource === "local" || value.todoSource === "bayclaw") {
+      payload.todoSource = value.todoSource;
+    }
   }
 
   return payload;
@@ -375,12 +385,14 @@ export function extractStarSessionFromUrl(
 /**
  * True only when `starView` is already showing the notification's exact Star
  * session (or any Star chat/dashboard/root page when `sessionKey` is omitted).
+ * Todo notifications and reminders use the notification gate for deduplication only.
  */
 export function isViewingStarNotificationDestination(
   currentUrl: string,
-  payload: Pick<StarNotificationPayload, "sessionKey" | "agentId">,
+  payload: Pick<StarNotificationPayload, "sessionKey" | "agentId" | "todoId" | "tone">,
   entryUrl?: string | null,
 ): boolean {
+  if (payload.tone === "reminder" || payload.todoId) return false;
   const current = extractStarSessionFromUrl(currentUrl, entryUrl);
   if (!current) return false;
 

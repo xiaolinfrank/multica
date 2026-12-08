@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { StarOpenTodoPayload } from "../shared/types";
 
 const { exposeInMainWorld } = vi.hoisted(() => ({ exposeInMainWorld: vi.fn() }));
 
@@ -20,6 +21,7 @@ type LocalAgentsAPI = {
 
 let ipc: EventEmitter;
 let localAgents: LocalAgentsAPI;
+let onOpenTodo: (callback: (payload: StarOpenTodoPayload) => void) => () => void;
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -28,7 +30,9 @@ beforeEach(async () => {
   vi.stubGlobal("document", { documentElement: null, addEventListener: vi.fn() });
   ipc = (await import("electron")).ipcRenderer;
   await import("./star.js");
-  localAgents = exposeInMainWorld.mock.calls[0][1].localAgents;
+  const starDesktopAPI = exposeInMainWorld.mock.calls[0][1];
+  localAgents = starDesktopAPI.localAgents;
+  onOpenTodo = starDesktopAPI.onOpenTodo;
 });
 
 afterEach(() => {
@@ -57,5 +61,45 @@ describe("Star local execution page handoff", () => {
     const openPage = vi.fn();
     localAgents.onOpenPage(openPage);
     expect(openPage).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+});
+
+describe("Star todo notification handoff", () => {
+  const channel = "star:open-todo";
+
+  it("replays a pre-hydration click once, delivers live clicks, and unsubscribes", () => {
+    const buffered = { todoId: "todo-1", todoSource: "bayclaw" };
+    ipc.emit(channel, {}, buffered);
+
+    const first = vi.fn();
+    const unsubscribe = onOpenTodo(first);
+    expect(first).toHaveBeenCalledExactlyOnceWith(buffered);
+    unsubscribe();
+
+    const next = vi.fn();
+    onOpenTodo(next);
+    expect(next).not.toHaveBeenCalled();
+    const live = { todoId: "todo-2" };
+    ipc.emit(channel, {}, live);
+    expect(next).toHaveBeenCalledExactlyOnceWith(live);
+    expect(first).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores malformed messages without overwriting a valid buffered click", () => {
+    const valid = { todoId: "todo-3", todoSource: "local" };
+    ipc.emit(channel, {}, valid);
+    for (const invalid of [
+      null,
+      {},
+      { todoId: " " },
+      { todoId: "bad\u0000id" },
+      { todoId: "a".repeat(129) },
+      { todoId: "todo-4", todoSource: "other" },
+    ]) {
+      ipc.emit(channel, {}, invalid);
+    }
+    const listener = vi.fn();
+    onOpenTodo(listener);
+    expect(listener).toHaveBeenCalledExactlyOnceWith(valid);
   });
 });
