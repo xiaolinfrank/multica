@@ -475,6 +475,181 @@ export async function writeHostAuthToken(
   return target;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function writeTextAtomically(
+  io: StarSupervisorFs,
+  target: string,
+  content: string,
+  mode: number,
+  label: string,
+): Promise<void> {
+  try {
+    const stats = await io.lstat(target);
+    if (stats.isSymbolicLink()) {
+      throw new Error(`Refusing to write ${label} through a symlink`);
+    }
+    if (stats.isDirectory()) {
+      throw new Error(`The ${label} path is a directory`);
+    }
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+  }
+
+  const tempPath = `${target}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await io.writeFile(tempPath, content, { mode });
+    try {
+      await io.rename(tempPath, target);
+    } catch (error) {
+      // Windows refuses to rename over an existing file.
+      try {
+        await io.unlink(target);
+        await io.rename(tempPath, target);
+      } catch {
+        await io.unlink(tempPath).catch(() => undefined);
+        throw error;
+      }
+    }
+  } catch (error) {
+    await io.unlink(tempPath).catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Repairs an existing `openclaw.json` that was created before OpenClaw's first
+ * boot (for example by managed capabilities or Star Memory seeding) and is
+ * therefore missing mandatory local-gateway bootstrap fields (`gateway.mode`).
+ *
+ * - No-op when `openclaw.json` does not exist yet so fresh first-boot
+ *   initialization continues to be owned by `seed-star-skills.mjs`.
+ * - No-op when `gateway.mode` is already set, leaving existing user configs
+ *   (including custom gateway settings or `sill-ensoul`) untouched.
+ * - Refuses symlinks on both `openclaw.json` and `gateway-token`.
+ */
+export async function ensureManagedOpenClawBootstrapConfig(options: {
+  dataDir: string;
+  gatewayPort: number;
+  io?: Partial<StarSupervisorFs>;
+  randomBytes?: (size: number) => Buffer;
+}): Promise<{ repaired: boolean }> {
+  const io = resolveFs(options.io);
+  const stateDir = join(options.dataDir, "openclaw");
+  const configPath = join(stateDir, "openclaw.json");
+
+  let configStats: StarStatLike;
+  try {
+    configStats = await io.lstat(configPath);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return { repaired: false };
+    return { repaired: false };
+  }
+  if (configStats.isSymbolicLink() || !configStats.isFile()) {
+    return { repaired: false };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await io.readFile(configPath, "utf8"));
+  } catch {
+    return { repaired: false };
+  }
+  if (!isPlainObject(parsed)) {
+    return { repaired: false };
+  }
+
+  const existingGateway = isPlainObject(parsed.gateway) ? parsed.gateway : null;
+  const hasGatewayMode =
+    existingGateway !== null &&
+    typeof existingGateway.mode === "string" &&
+    existingGateway.mode.trim().length > 0;
+  if (hasGatewayMode) {
+    return { repaired: false };
+  }
+
+  const nextConfig: Record<string, unknown> = { ...parsed };
+  const gateway: Record<string, unknown> = existingGateway ? { ...existingGateway } : {};
+  gateway.mode = "local";
+  if (typeof gateway.bind !== "string" || !gateway.bind.trim()) {
+    gateway.bind = "loopback";
+  }
+  const effectivePort =
+    typeof gateway.port === "number" &&
+    Number.isInteger(gateway.port) &&
+    gateway.port > 0 &&
+    gateway.port < 65536
+      ? gateway.port
+      : options.gatewayPort;
+  gateway.port = effectivePort;
+
+  const existingAuth = isPlainObject(gateway.auth) ? { ...gateway.auth } : {};
+  if (typeof existingAuth.mode !== "string" || !existingAuth.mode.trim()) {
+    existingAuth.mode = "token";
+  }
+  if (
+    existingAuth.mode === "token" &&
+    (typeof existingAuth.token !== "string" || !existingAuth.token.trim())
+  ) {
+    const tokenPath = join(stateDir, "gateway-token");
+    let token = "";
+    try {
+      const tokenStats = await io.lstat(tokenPath);
+      if (tokenStats.isSymbolicLink()) {
+        return { repaired: false };
+      }
+      if (tokenStats.isFile()) {
+        token = (await io.readFile(tokenPath, "utf8")).trim();
+      }
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") return { repaired: false };
+    }
+    if (!token) {
+      await io.mkdir(stateDir, { recursive: true, mode: 0o700 });
+      token = (options.randomBytes ?? nodeRandomBytes)(32).toString("hex");
+      await writeTextAtomically(io, tokenPath, `${token}\n`, 0o600, "Star gateway token");
+    }
+    existingAuth.token = token;
+  }
+  gateway.auth = existingAuth;
+
+  const controlUi = isPlainObject(gateway.controlUi) ? { ...gateway.controlUi } : {};
+  if (!Array.isArray(controlUi.allowedOrigins)) {
+    controlUi.allowedOrigins = [
+      `http://127.0.0.1:${effectivePort}`,
+      `http://localhost:${effectivePort}`,
+    ];
+  }
+  const experimental = isPlainObject(controlUi.experimental)
+    ? { ...controlUi.experimental }
+    : {};
+  if (experimental.customPlugins === undefined) {
+    experimental.customPlugins = true;
+  }
+  controlUi.experimental = experimental;
+  gateway.controlUi = controlUi;
+  nextConfig.gateway = gateway;
+
+  const agents = isPlainObject(nextConfig.agents) ? { ...nextConfig.agents } : {};
+  const defaults = isPlainObject(agents.defaults) ? { ...agents.defaults } : {};
+  if (typeof defaults.workspace !== "string" || !defaults.workspace.trim()) {
+    defaults.workspace = join(stateDir, "workspace");
+  }
+  agents.defaults = defaults;
+  nextConfig.agents = agents;
+
+  await writeTextAtomically(
+    io,
+    configPath,
+    `${JSON.stringify(nextConfig, null, 2)}\n`,
+    0o600,
+    "OpenClaw config",
+  );
+  return { repaired: true };
+}
+
 export type HostHandshakeResult =
   | { ok: true; browserUrl: string; starUiUrl?: string; setCookies: string[] }
   | { ok: false; fallbackToLogin: true };
@@ -1439,6 +1614,13 @@ export class StarSupervisor {
     if (this.beforeStartManagedRuntime) {
       await this.beforeStartManagedRuntime();
     }
+
+    await ensureManagedOpenClawBootstrapConfig({
+      dataDir,
+      gatewayPort: ports.gatewayPort,
+      io: this.io,
+      randomBytes: this.randomBytes,
+    });
 
     spawnChild(plans.gateway, "gateway");
     const gatewayHealthy = await waitForStarHealth({

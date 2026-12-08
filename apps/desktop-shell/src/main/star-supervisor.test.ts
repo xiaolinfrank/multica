@@ -10,6 +10,7 @@ import {
   buildStarSpawnPlans,
   decideStarNavigation,
   detectExistingHelixHelm,
+  ensureManagedOpenClawBootstrapConfig,
   forceKillProcessTree,
   generateHostAuthToken,
   isTrustedStarOrigin,
@@ -1094,5 +1095,168 @@ describe(".mjs launchers", () => {
     );
     expect(env.HELIXHELM_INSTANCE_HOME).toBe("/tmp/star");
     expect(env.OPENCLAW_STATE_DIR).toBe("/tmp/star-data/openclaw");
+  });
+});
+
+describe("ensureManagedOpenClawBootstrapConfig", () => {
+  function statefulFs(initialFiles: Record<string, string>, symlinks: string[] = []) {
+    const files: Record<string, string> = { ...initialFiles };
+    const symlinkSet = new Set(symlinks);
+    const writes: Array<{ path: string; data: string; mode?: number }> = [];
+    const io: StarSupervisorFs = {
+      async readFile(target) {
+        if (target in files) return files[target] as string;
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      },
+      async writeFile(target, data, opts) {
+        files[target] = data;
+        writes.push({ path: target, data, ...(opts.mode ? { mode: opts.mode } : {}) });
+      },
+      async mkdir() {
+        return undefined;
+      },
+      async rename(oldPath, newPath) {
+        files[newPath] = files[oldPath] as string;
+        delete files[oldPath];
+      },
+      async unlink(target) {
+        delete files[target];
+      },
+      async lstat(target) {
+        if (symlinkSet.has(target)) return stat("symlink");
+        if (target in files) return stat("file");
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      },
+    };
+    return { io, files, writes };
+  }
+
+  it("repairs a pre-created openclaw.json missing gateway.mode while preserving managed models and star-memory", async () => {
+    const configPath = "/tmp/star-data/openclaw/openclaw.json";
+    const tokenPath = "/tmp/star-data/openclaw/gateway-token";
+    const { io, files } = statefulFs({
+      [configPath]: JSON.stringify({
+        models: { providers: { "bayclaw-managed": { api: "openai-completions" } } },
+        agents: { defaults: { model: "bayclaw-managed/group/personal-agent", thinkingDefault: "ultra" } },
+        mcp: { servers: { "star-memory": { enabled: true, transport: "stdio", command: "/usr/local/bin/multica", args: ["memory", "mcp"] } } },
+      }),
+    });
+
+    const result = await ensureManagedOpenClawBootstrapConfig({
+      dataDir: "/tmp/star-data",
+      gatewayPort: 19889,
+      io,
+      randomBytes: () => Buffer.alloc(32, 0xab),
+    });
+
+    expect(result).toEqual({ repaired: true });
+    const expectedToken = "ab".repeat(32);
+    expect(files[tokenPath]).toBe(`${expectedToken}\n`);
+    const repaired = JSON.parse(files[configPath] as string) as Record<string, unknown>;
+    expect(repaired.gateway).toEqual({
+      mode: "local",
+      bind: "loopback",
+      port: 19889,
+      auth: { mode: "token", token: expectedToken },
+      controlUi: {
+        allowedOrigins: ["http://127.0.0.1:19889", "http://localhost:19889"],
+        experimental: { customPlugins: true },
+      },
+    });
+    expect(repaired.agents).toEqual({
+      defaults: {
+        model: "bayclaw-managed/group/personal-agent",
+        thinkingDefault: "ultra",
+        workspace: "/tmp/star-data/openclaw/workspace",
+      },
+    });
+    expect(repaired.models).toEqual({ providers: { "bayclaw-managed": { api: "openai-completions" } } });
+    expect(repaired.mcp).toEqual({
+      servers: {
+        "star-memory": {
+          enabled: true,
+          transport: "stdio",
+          command: "/usr/local/bin/multica",
+          args: ["memory", "mcp"],
+        },
+      },
+    });
+  });
+
+  it("reuses an existing gateway-token file when repairing openclaw.json", async () => {
+    const configPath = "/tmp/star-data/openclaw/openclaw.json";
+    const tokenPath = "/tmp/star-data/openclaw/gateway-token";
+    const { io, files } = statefulFs({
+      [configPath]: JSON.stringify({ mcp: { servers: { "star-memory": { enabled: true } } } }),
+      [tokenPath]: "existing-token-value\n",
+    });
+
+    const result = await ensureManagedOpenClawBootstrapConfig({
+      dataDir: "/tmp/star-data",
+      gatewayPort: 20444,
+      io,
+    });
+
+    expect(result).toEqual({ repaired: true });
+    expect(files[tokenPath]).toBe("existing-token-value\n");
+    const repaired = JSON.parse(files[configPath] as string) as {
+      gateway: { port: number; auth: { token: string } };
+    };
+    expect(repaired.gateway.port).toBe(20444);
+    expect(repaired.gateway.auth.token).toBe("existing-token-value");
+  });
+
+  it("is a no-op when openclaw.json does not exist yet", async () => {
+    const { io, writes } = statefulFs({});
+    const result = await ensureManagedOpenClawBootstrapConfig({
+      dataDir: "/tmp/star-data",
+      gatewayPort: 19889,
+      io,
+    });
+    expect(result).toEqual({ repaired: false });
+    expect(writes).toHaveLength(0);
+  });
+
+  it("is a no-op when gateway.mode is already configured", async () => {
+    const configPath = "/tmp/star-data/openclaw/openclaw.json";
+    const original = JSON.stringify({
+      gateway: { mode: "local", port: 19889 },
+      mcp: { servers: { "sill-ensoul": { command: "/Users/admin/.local/bin/sill-ensoul-mcp", args: [] } } },
+    });
+    const { io, files, writes } = statefulFs({ [configPath]: original });
+
+    const result = await ensureManagedOpenClawBootstrapConfig({
+      dataDir: "/tmp/star-data",
+      gatewayPort: 19889,
+      io,
+    });
+    expect(result).toEqual({ repaired: false });
+    expect(writes).toHaveLength(0);
+    expect(files[configPath]).toBe(original);
+  });
+
+  it("refuses to write through a symlinked openclaw.json or gateway-token", async () => {
+    const configPath = "/tmp/star-data/openclaw/openclaw.json";
+    const tokenPath = "/tmp/star-data/openclaw/gateway-token";
+
+    const symCfg = statefulFs({ [configPath]: "{}" }, [configPath]);
+    expect(
+      await ensureManagedOpenClawBootstrapConfig({
+        dataDir: "/tmp/star-data",
+        gatewayPort: 19889,
+        io: symCfg.io,
+      }),
+    ).toEqual({ repaired: false });
+    expect(symCfg.writes).toHaveLength(0);
+
+    const symTok = statefulFs({ [configPath]: "{}" }, [tokenPath]);
+    expect(
+      await ensureManagedOpenClawBootstrapConfig({
+        dataDir: "/tmp/star-data",
+        gatewayPort: 19889,
+        io: symTok.io,
+      }),
+    ).toEqual({ repaired: false });
+    expect(symTok.writes).toHaveLength(0);
   });
 });
