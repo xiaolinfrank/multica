@@ -36,6 +36,7 @@ func buildAIGatewayTestRouter(h *Handler) chi.Router {
 			r.Route("/v1", func(r chi.Router) {
 				r.Get("/models", h.AIGatewayListModels)
 				r.Get("/asr/stream", h.AIGatewayASRStream)
+				r.Post("/audio/speech", h.AIGatewaySpeech)
 				r.Post("/chat/completions", h.AIGatewayChatCompletions)
 				r.Post("/responses", h.AIGatewayResponses)
 				r.Post("/messages", h.AIGatewayMessages)
@@ -132,7 +133,7 @@ func TestAIGateway_DisabledModeDegradesGracefully(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &cfgResp); err != nil {
 		t.Fatalf("decode managed-config: %v", err)
 	}
-	if cfgResp.Enabled || cfgResp.UserEnabled || cfgResp.LLM.Enabled || cfgResp.Embedding.Enabled || cfgResp.WebSearch.Enabled || cfgResp.ASR.Enabled {
+	if cfgResp.Enabled || cfgResp.UserEnabled || cfgResp.LLM.Enabled || cfgResp.Embedding.Enabled || cfgResp.WebSearch.Enabled || cfgResp.ASR.Enabled || cfgResp.TTS.Enabled {
 		t.Fatalf("expected all flags false when disabled: %+v", cfgResp)
 	}
 	if cfgResp.SchemaVersion != 1 || len(cfgResp.PolicyRevision) != 16 {
@@ -174,10 +175,10 @@ func TestAIGateway_PAT_StreamingSSE_Embedding_Search_AndUsageLedger(t *testing.T
 	}
 
 	const (
-		upstreamLLMKey   = "upstream-llm-secret-token"
+		upstreamLLMKey    = "upstream-llm-secret-token"
 		upstreamSearchKey = "upstream-search-secret-token"
-		secretPromptText = "PRIVATE_PROMPT_MUST_NEVER_BE_LOGGED_98765"
-		secretQueryText  = "PRIVATE_QUERY_MUST_NEVER_BE_LOGGED_54321"
+		secretPromptText  = "PRIVATE_PROMPT_MUST_NEVER_BE_LOGGED_98765"
+		secretQueryText   = "PRIVATE_QUERY_MUST_NEVER_BE_LOGGED_54321"
 	)
 
 	var seenChatAuth, seenChatCookie, seenChatUserID, seenChatModel string
@@ -260,9 +261,9 @@ func TestAIGateway_PAT_StreamingSSE_Embedding_Search_AndUsageLedger(t *testing.T
 
 	userID, _, _, rawPAT := newAIGatewayTestUserAndPAT(t, "ai-happy")
 	_, router := withAIGatewayService(t, aigateway.Config{
-		Enabled:             true,
-		LLMBaseURL:          upstreamLLM.URL + "/v1",
-		LLMAPIKey:           upstreamLLMKey,
+		Enabled:    true,
+		LLMBaseURL: upstreamLLM.URL + "/v1",
+		LLMAPIKey:  upstreamLLMKey,
 		LLMModels: []aigateway.ModelDescriptor{
 			{
 				ID:            "group/star-chat",

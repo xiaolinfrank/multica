@@ -2411,6 +2411,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Route("/v1", func(r chi.Router) {
 				r.Get("/models", h.AIGatewayListModels)
 				r.Get("/asr/stream", h.AIGatewayASRStream)
+				r.Post("/audio/speech", h.AIGatewaySpeech)
 				r.Post("/chat/completions", h.AIGatewayChatCompletions)
 				r.Post("/responses", h.AIGatewayResponses)
 				r.Post("/messages", h.AIGatewayMessages)

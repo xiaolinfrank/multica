@@ -75,6 +75,7 @@ type Config struct {
 	DefaultDailySearches int
 	AdminEmails          []string
 	ASR                  ASRConfig
+	TTS                  TTSConfig
 }
 
 // LoadConfigFromEnv loads AI gateway config from process environment variables.
@@ -88,8 +89,13 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	tts, err := loadTTSConfig(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
 		ASR:                  asr,
+		TTS:                  tts,
 		Enabled:              parseBoolEnv(getenv("AI_GATEWAY_ENABLED")),
 		LLMBaseURL:           strings.TrimRight(strings.TrimSpace(getenv("AI_GATEWAY_LLM_BASE_URL")), "/"),
 		LLMAPIKey:            strings.TrimSpace(getenv("AI_GATEWAY_LLM_API_KEY")),
@@ -229,6 +235,8 @@ type Service struct {
 	Config        Config
 	LLMHTTPClient *http.Client
 	SearchClient  *SearchClient
+	ttsHTTPClient *http.Client
+	ttsCache      *ttsAudioCache
 	Now           func() time.Time
 }
 
@@ -253,6 +261,7 @@ func NewService(cfg Config) *Service {
 	cfg.SearchWay = normalizeSearchWay(cfg.SearchWay)
 	cfg.LLMModels = normalizeModelDescriptors(cfg.LLMModels)
 	cfg.ASR = cfg.ASR.withDefaults()
+	cfg.TTS = cfg.TTS.withDefaults()
 
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -283,7 +292,15 @@ func NewService(cfg Config) *Service {
 		Config:        cfg,
 		LLMHTTPClient: llmClient,
 		SearchClient:  NewSearchClient(cfg, searchHTTPClient),
-		Now:           time.Now,
+		ttsHTTPClient: &http.Client{
+			Transport: transport,
+			Timeout:   time.Duration(cfg.TTS.TimeoutSeconds) * time.Second,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		ttsCache: newTTSAudioCache(ttsCacheMaxEntries, ttsCacheMaxBytes),
+		Now:      time.Now,
 	}
 }
 

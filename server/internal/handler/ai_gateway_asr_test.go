@@ -379,8 +379,8 @@ func TestDesktopManagedConfigASR(t *testing.T) {
 		dbfx.Insert(t, "ai_gateway_usage_log", row)
 	}
 	used := readConfig()
-	if used.ASR.UsedSecondsToday != 2 || used.PolicyRevision == initial.PolicyRevision {
-		t.Fatalf("expected two seconds of usage and changed policy revision: %+v", used)
+	if used.ASR.UsedSecondsToday != 2 || used.PolicyRevision != initial.PolicyRevision {
+		t.Fatalf("expected two seconds of usage and an unchanged policy revision: %+v", used)
 	}
 	dbfx.InsertNoID(t, "ai_gateway_user_policy", testutil.Cols{"user_id": parseUUID(userID), "enabled": false}, "user_id = $1", parseUUID(userID))
 	blocked := readConfig()

@@ -234,6 +234,7 @@ type AiGatewayUsageLog struct {
 	LatencyMs        int32              `json:"latency_ms"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	AudioMs          int64              `json:"audio_ms"`
+	TextChars        int64              `json:"text_chars"`
 }
 
 type AiGatewayUserPolicy struct {

@@ -103,10 +103,11 @@ INSERT INTO ai_gateway_usage_log (
     search_count,
     status_code,
     latency_ms,
-    audio_ms
+    audio_ms,
+    text_chars
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, user_id, service_type, model, prompt_tokens, completion_tokens, total_tokens, search_count, status_code, latency_ms, created_at, audio_ms
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+RETURNING id, user_id, service_type, model, prompt_tokens, completion_tokens, total_tokens, search_count, status_code, latency_ms, created_at, audio_ms, text_chars
 `
 
 type InsertAIGatewayUsageLogParams struct {
@@ -120,6 +121,7 @@ type InsertAIGatewayUsageLogParams struct {
 	StatusCode       int32       `json:"status_code"`
 	LatencyMs        int32       `json:"latency_ms"`
 	AudioMs          int64       `json:"audio_ms"`
+	TextChars        int64       `json:"text_chars"`
 }
 
 func (q *Queries) InsertAIGatewayUsageLog(ctx context.Context, arg InsertAIGatewayUsageLogParams) (AiGatewayUsageLog, error) {
@@ -134,6 +136,7 @@ func (q *Queries) InsertAIGatewayUsageLog(ctx context.Context, arg InsertAIGatew
 		arg.StatusCode,
 		arg.LatencyMs,
 		arg.AudioMs,
+		arg.TextChars,
 	)
 	var i AiGatewayUsageLog
 	err := row.Scan(
@@ -149,6 +152,7 @@ func (q *Queries) InsertAIGatewayUsageLog(ctx context.Context, arg InsertAIGatew
 		&i.LatencyMs,
 		&i.CreatedAt,
 		&i.AudioMs,
+		&i.TextChars,
 	)
 	return i, err
 }
@@ -295,6 +299,26 @@ func (q *Queries) SumAIGatewayUserASRAudioMsSince(ctx context.Context, arg SumAI
 	var audio_ms int64
 	err := row.Scan(&audio_ms)
 	return audio_ms, err
+}
+
+const sumAIGatewayUserTTSCharsSince = `-- name: SumAIGatewayUserTTSCharsSince :one
+SELECT COALESCE(SUM(text_chars), 0)::bigint AS text_chars
+FROM ai_gateway_usage_log
+WHERE user_id = $1
+  AND created_at >= $2
+  AND service_type = 'tts'
+`
+
+type SumAIGatewayUserTTSCharsSinceParams struct {
+	UserID    pgtype.UUID        `json:"user_id"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) SumAIGatewayUserTTSCharsSince(ctx context.Context, arg SumAIGatewayUserTTSCharsSinceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, sumAIGatewayUserTTSCharsSince, arg.UserID, arg.CreatedAt)
+	var text_chars int64
+	err := row.Scan(&text_chars)
+	return text_chars, err
 }
 
 const sumAIGatewayUserUsageSince = `-- name: SumAIGatewayUserUsageSince :one

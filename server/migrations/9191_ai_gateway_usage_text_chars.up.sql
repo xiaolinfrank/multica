@@ -1,0 +1,1 @@
+ALTER TABLE ai_gateway_usage_log ADD COLUMN IF NOT EXISTS text_chars BIGINT NOT NULL DEFAULT 0;

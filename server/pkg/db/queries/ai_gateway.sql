@@ -51,9 +51,10 @@ INSERT INTO ai_gateway_usage_log (
     search_count,
     status_code,
     latency_ms,
-    audio_ms
+    audio_ms,
+    text_chars
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 RETURNING *;
 
 -- name: SumAIGatewayUserASRAudioMsSince :one
@@ -62,6 +63,13 @@ FROM ai_gateway_usage_log
 WHERE user_id = $1
   AND created_at >= $2
   AND service_type = 'asr';
+
+-- name: SumAIGatewayUserTTSCharsSince :one
+SELECT COALESCE(SUM(text_chars), 0)::bigint AS text_chars
+FROM ai_gateway_usage_log
+WHERE user_id = $1
+  AND created_at >= $2
+  AND service_type = 'tts';
 
 -- name: SumAIGatewayUserUsageSince :one
 SELECT

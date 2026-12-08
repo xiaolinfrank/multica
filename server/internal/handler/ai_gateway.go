@@ -187,6 +187,13 @@ type desktopManagedASRConfig struct {
 	UsedSecondsToday  int64 `json:"usedSecondsToday"`
 }
 
+type desktopManagedTTSConfig struct {
+	Enabled        bool   `json:"enabled"`
+	Voice          string `json:"voice"`
+	DailyChars     int64  `json:"dailyChars"`
+	UsedCharsToday int64  `json:"usedCharsToday"`
+}
+
 type desktopManagedQuotaSummary struct {
 	DailyTokenLimit   int64 `json:"dailyTokenLimit"`
 	UsedTokensToday   int64 `json:"usedTokensToday"`
@@ -204,7 +211,20 @@ type desktopManagedConfigResponse struct {
 	Embedding      desktopManagedEmbeddingConfig `json:"embedding"`
 	WebSearch      desktopManagedWebSearchConfig `json:"webSearch"`
 	ASR            desktopManagedASRConfig       `json:"asr"`
+	TTS            desktopManagedTTSConfig       `json:"tts"`
 	Quota          desktopManagedQuotaSummary    `json:"quota"`
+}
+
+// forRevision drops today's usage: the revision describes policy, and usage
+// changes on every request.
+func (c desktopManagedASRConfig) forRevision() desktopManagedASRConfig {
+	c.UsedSecondsToday = 0
+	return c
+}
+
+func (c desktopManagedTTSConfig) forRevision() desktopManagedTTSConfig {
+	c.UsedCharsToday = 0
+	return c
 }
 
 type desktopManagedPolicyRevisionInput struct {
@@ -216,6 +236,7 @@ type desktopManagedPolicyRevisionInput struct {
 	Embedding        desktopManagedEmbeddingConfig `json:"embedding"`
 	WebSearch        desktopManagedWebSearchConfig `json:"webSearch"`
 	ASR              desktopManagedASRConfig       `json:"asr"`
+	TTS              desktopManagedTTSConfig       `json:"tts"`
 	DailyTokenLimit  int64                         `json:"dailyTokenLimit"`
 	DailySearchLimit int                           `json:"dailySearchLimit"`
 }
@@ -243,6 +264,10 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 		MaxSessionSeconds: svc.Config.ASR.MaxSessionSeconds,
 		DailySeconds:      svc.Config.ASR.DailySeconds,
 	}
+	tts := desktopManagedTTSConfig{
+		Voice:      svc.Config.TTS.Voice,
+		DailyChars: svc.Config.TTS.DailyChars,
+	}
 	if !svc.Config.Enabled {
 		resp := desktopManagedConfigResponse{
 			SchemaVersion: 1,
@@ -264,6 +289,7 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 				Provider: "managed",
 			},
 			ASR:   asr,
+			TTS:   tts,
 			Quota: desktopManagedQuotaSummary{},
 		}
 		resp.PolicyRevision = aigateway.ComputePolicyRevision(desktopManagedPolicyRevisionInput{
@@ -274,7 +300,8 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 			LLM:           resp.LLM,
 			Embedding:     resp.Embedding,
 			WebSearch:     resp.WebSearch,
-			ASR:           resp.ASR,
+			ASR:           resp.ASR.forRevision(),
+			TTS:           resp.TTS.forRevision(),
 		})
 		writeJSON(w, http.StatusOK, resp)
 		return
@@ -319,6 +346,14 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 		}
 		asr.UsedSecondsToday = usedMS / 1000
 	}
+	if svc.Config.TTS.Configured() {
+		tts.Enabled = eff.UserEnabled
+		tts.UsedCharsToday, err = h.loadTTSUsage(r.Context(), userID, aigateway.DayStart(svc.CurrentTime()))
+		if err != nil {
+			writeAIGatewayError(w, http.StatusInternalServerError, "usage_lookup_failed", "failed to load speech synthesis usage")
+			return
+		}
+	}
 
 	resp := desktopManagedConfigResponse{
 		SchemaVersion: 1,
@@ -340,6 +375,7 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 			Provider: "managed",
 		},
 		ASR: asr,
+		TTS: tts,
 		Quota: desktopManagedQuotaSummary{
 			DailyTokenLimit:   eff.DailyTokenLimit,
 			UsedTokensToday:   today.TotalTokens,
@@ -355,7 +391,8 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 		LLM:              resp.LLM,
 		Embedding:        resp.Embedding,
 		WebSearch:        resp.WebSearch,
-		ASR:              resp.ASR,
+		ASR:              resp.ASR.forRevision(),
+		TTS:              resp.TTS.forRevision(),
 		DailyTokenLimit:  eff.DailyTokenLimit,
 		DailySearchLimit: eff.DailySearchLimit,
 	})
