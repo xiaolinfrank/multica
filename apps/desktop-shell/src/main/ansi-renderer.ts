@@ -4,7 +4,7 @@
  *   1. Pure Node/TS helpers tested directly in Vitest and used by the main
  *      process to extract clean live preview lines.
  *   2. Compact ES5-safe browser script snippet embedded into `drawer-page.ts`
- *      and `monitor-page.ts` that builds DOM spans strictly via
+ *      that builds DOM spans strictly via
  *      `document.createElement("span")` + `textContent` (never markup sinks).
  */
 

@@ -241,7 +241,7 @@ describe("unified login menu item", () => {
 });
 
 describe("view switching menu items", () => {
-  it("adds the three view destinations with accelerators", () => {
+  it("lists exactly the two view destinations with their accelerators", () => {
     const selectView = vi.fn();
     const template = buildApplicationMenuTemplate({
       platform: "darwin",
@@ -251,14 +251,26 @@ describe("view switching menu items", () => {
     });
     const view = findMenu(template, "View");
 
+    expect(submenuOf(view).map((item) => item.label ?? item.role ?? item.type)).toEqual([
+      "Star Assistant",
+      "Team Space",
+      "separator",
+      "reload",
+      "forceReload",
+      "toggleDevTools",
+      "separator",
+      "resetZoom",
+      "zoomIn",
+      "zoomOut",
+      "separator",
+      "togglefullscreen",
+    ]);
     expect(findItem(view, "Star Assistant").accelerator).toBe("CmdOrCtrl+1");
     expect(findItem(view, "Team Space").accelerator).toBe("CmdOrCtrl+2");
-    expect(findItem(view, "Local Agents Monitor").accelerator).toBe("CmdOrCtrl+3");
 
     invoke(findItem(view, "Star Assistant"));
     invoke(findItem(view, "Team Space"));
-    invoke(findItem(view, "Local Agents Monitor"));
-    expect(selectView.mock.calls).toEqual([["star"], ["bayclaw"], ["monitor"]]);
+    expect(selectView.mock.calls).toEqual([["star"], ["bayclaw"]]);
   });
 
   it("disables Star when Star is not enabled", () => {
@@ -305,7 +317,6 @@ describe("tab menu items", () => {
     const view = findMenu(template, "View");
     expect(findItem(view, "Star Assistant").accelerator).toBe("CmdOrCtrl+1");
     expect(findItem(view, "Team Space").accelerator).toBe("CmdOrCtrl+2");
-    expect(findItem(view, "Local Agents Monitor").accelerator).toBe("CmdOrCtrl+3");
 
     const tab = findMenu(template, "Tab");
     expect(findItem(tab, "New Tab").accelerator).toBe("CmdOrCtrl+T");

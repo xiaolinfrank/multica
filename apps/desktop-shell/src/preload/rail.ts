@@ -20,6 +20,9 @@ function isBadgeSummary(value: unknown): value is ShellViewBadgeSummary {
     return false;
   }
   return (
+    (candidate.theme === undefined || candidate.theme === "light" || candidate.theme === "dark") &&
+    (candidate.platform === undefined || typeof candidate.platform === "string") &&
+    (candidate.isFullScreen === undefined || typeof candidate.isFullScreen === "boolean") &&
     typeof candidate.activeView === "string" &&
     typeof candidate.starEnabled === "boolean" &&
     typeof candidate.starState === "string" &&

@@ -59,19 +59,19 @@ apps/desktop-shell/
   window gets the settings preload; a served page can never rewrite the server
   URL or turn on certificate trust.
 
-## Unified desktop shell (Star / Team Space / Local Agents)
+## Unified desktop shell (Star / BayClaw)
 
-The same window can host up to three destinations, selected from a 52 px rail:
+When Star is enabled and the user is signed in to BayClaw, a 76 px vertical
+segmented switcher provides access to both destinations in the same window.
 
 | View | Source | Preload |
 | --- | --- | --- |
 | Star (星舵 / HelixHelm) | Managed local runtime, attached local instance, or a remote HTTPS deployment | `star.js` |
-| Team Space | The configured BayClaw `serverUrl` | `index.js` |
-| Local Agents (本机执行监控) | A local `file://` page fed by Herdr (`hc`) | `monitor.js` |
+| BayClaw (贝壳 / Team Space) | The configured BayClaw `serverUrl` | `index.js` |
 
-- The rail, monitor, and Star status screens are local `file://` documents with
-  a strict CSP (`default-src 'none'`), no remote assets, and `textContent`-only
-  rendering.
+- Monitor local execution from Star’s built-in 本机执行 page, backed by Herdr (`hc`).
+- The rail and Star status screen are local `file://` documents with a strict
+  CSP (`default-src 'none'`), no remote assets, and `textContent`-only rendering.
 - `star` configuration: `enabled`, `mode` (`local` / `attached` / `remote`),
   `defaultLanding`, optional `instanceDir`, optional `remoteUrl`, and an
   optional `runtimeManifestPath`.

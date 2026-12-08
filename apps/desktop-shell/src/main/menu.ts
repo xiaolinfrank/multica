@@ -44,11 +44,6 @@ function viewMenu(
         accelerator: "CmdOrCtrl+2",
         click: () => select("bayclaw"),
       },
-      {
-        label: "Local Agents Monitor",
-        accelerator: "CmdOrCtrl+3",
-        click: () => select("monitor"),
-      },
       { type: "separator" },
     );
   }

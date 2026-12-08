@@ -719,9 +719,8 @@ export function computeReconnectDelay(
 }
 
 /**
- * Owns `hc server`, the `hc connect` child process, and the terminal cache the
- * monitor view renders. Missing `hc` is a quiet `available: false`, never a
- * startup failure.
+ * Owns `hc server`, the `hc connect` child process, and the terminal cache
+ * used by the local execution surfaces. Missing `hc` reports `available: false`.
  */
 export class HerdrBridge {
   private readonly options: HerdrBridgeOptions;

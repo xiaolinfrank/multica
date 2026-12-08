@@ -17,7 +17,7 @@ describe("renderActivityBarPageHtml", () => {
   it("produces a strict-CSP local HTML document without remote assets", () => {
     expect(html.startsWith("<!doctype html>")).toBe(true);
     expect(html).toContain(STRICT_CSP);
-    expect(html).toContain('<html lang="zh-Hans">');
+    expect(html).toContain('<html lang="zh-Hans" data-theme="light">');
     expect(html).not.toContain("http://");
     expect(html).not.toContain("https://");
     expect(html).not.toContain("<script src");
@@ -41,18 +41,19 @@ describe("renderActivityBarPageHtml", () => {
     expect(html).toContain("回复确认");
     expect(html).toContain("实时抽屉");
     expect(html).toContain("收起抽屉");
-    expect(html).toContain("执行中心");
+    expect(html).toContain('id="monitor-btn" type="button">星舵执行页</button>');
     expect(html).toContain("暂时收起，有新任务或需确认时自动出现");
     expect(html).toContain("个本机任务运行中");
     expect(html).toContain("个任务待确认");
   });
 
-  it("uses botanical teal theme tokens and renders Agent + Trigger Source badges", () => {
-    expect(html).toContain("--bg: #10282b");
-    expect(html).toContain("--panel: #163438");
-    expect(html).toContain("--border: #28494d");
-    expect(html).toContain("--accent: #f4ad82");
-    expect(html).toContain("--working: #87d8cd");
+  it("follows the snapshot theme with a neutral light and dark palette", () => {
+    expect(html).toMatch(/:root\[data-theme="light"\]\s*\{[^}]*--bg: #f4f4f6;/);
+    expect(html).toMatch(/:root\[data-theme="dark"\]\s*\{[^}]*--bg: #111216;/);
+    expect(html).toContain('setAttribute("data-theme", snapshot && snapshot.theme === "dark" ? "dark" : "light")');
+  });
+
+  it("renders Agent and Trigger Source badges", () => {
     expect(html).toContain('id="agent-badge"');
     expect(html).toContain('id="source-badge"');
     expect(html).toContain("星舵触发");

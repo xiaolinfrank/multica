@@ -4,13 +4,13 @@ import { join } from "node:path";
 const FILE_NAME = "bayclaw-shell-tab-bar.html";
 
 /**
- * Self-contained 36px native-chrome tab bar for the BayClaw view.
+ * Self-contained 40px native-chrome tab bar for the BayClaw view.
  * Loads no remote assets, talks solely to `window.bayclawTabBarAPI`, and writes
  * all dynamic titles strictly through `textContent`.
  */
 export function renderBayClawTabBarPageHtml(): string {
   return `<!doctype html>
-<html lang="zh-Hans">
+<html lang="zh-Hans" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta
@@ -20,21 +20,35 @@ export function renderBayClawTabBarPageHtml(): string {
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>BayClaw Tabs</title>
     <style>
-      :root {
+      :root, :root[data-theme="light"] {
+        color-scheme: light;
+        --bg: #f4f4f6;
+        --tab-active: #ffffff;
+        --tab-active-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.06);
+        --tab-hover: rgba(15, 23, 42, 0.055);
+        --border: rgba(15, 23, 42, 0.075);
+        --text: #0b0c10;
+        --muted: #646b7a;
+        --accent: #1d6bf3;
+        --close-hover: rgba(15, 23, 42, 0.09);
+      }
+      :root[data-theme="dark"] {
         color-scheme: dark;
-        --bg: #10282b;
-        --tab-active: #1b3d42;
-        --tab-hover: #163438;
-        --border: #254347;
-        --text: #edefe7;
-        --muted: #9cb5b2;
-        --accent: #7cc4fa;
+        --bg: #111216;
+        --tab-active: #222530;
+        --tab-active-shadow: 0 2px 6px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 0 0 1px rgba(255, 255, 255, 0.08);
+        --tab-hover: rgba(255, 255, 255, 0.065);
+        --border: rgba(255, 255, 255, 0.075);
+        --text: #f4f6fb;
+        --muted: #949cb0;
+        --accent: #60a5fa;
+        --close-hover: rgba(255, 255, 255, 0.12);
       }
       * { box-sizing: border-box; }
       html, body {
         margin: 0;
         padding: 0;
-        height: 36px;
+        height: 40px;
         overflow: hidden;
         background: var(--bg);
         color: var(--text);
@@ -45,14 +59,15 @@ export function renderBayClawTabBarPageHtml(): string {
       .bar {
         display: flex;
         align-items: center;
-        height: 36px;
+        height: 40px;
         width: 100%;
-        padding: 0 6px;
-        gap: 4px;
+        padding: 0 8px;
+        gap: 5px;
         background: var(--bg);
-        border-bottom: 1px solid var(--border);
+        border-bottom: 1px solid transparent;
         -webkit-app-region: drag;
       }
+      .bar[data-traffic-light-inset="true"] { padding-left: 78px; }
       .nav-group {
         display: flex;
         align-items: center;
@@ -103,7 +118,7 @@ export function renderBayClawTabBarPageHtml(): string {
         display: flex;
         align-items: center;
         gap: 3px;
-        height: 36px;
+        height: 40px;
         min-width: 0;
         flex: 0 1 auto;
         overflow-x: auto;
@@ -120,18 +135,18 @@ export function renderBayClawTabBarPageHtml(): string {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        height: 28px;
-        min-width: 96px;
-        max-width: 190px;
-        padding: 0 8px;
-        border: 1px solid transparent;
-        border-radius: 7px;
+        height: 30px;
+        min-width: 100px;
+        max-width: 196px;
+        padding: 0 9px;
+        border: 0;
+        border-radius: 8px;
         background: transparent;
         color: var(--muted);
         cursor: pointer;
         flex: 0 0 auto;
         -webkit-app-region: no-drag;
-        transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+        transition: background-color 120ms ease, color 120ms ease;
       }
       .tab:hover {
         background: var(--tab-hover);
@@ -139,18 +154,9 @@ export function renderBayClawTabBarPageHtml(): string {
       }
       .tab[data-active="true"] {
         background: var(--tab-active);
-        border-color: var(--border);
+        box-shadow: var(--tab-active-shadow);
         color: var(--text);
-      }
-      .tab[data-active="true"]::after {
-        content: "";
-        position: absolute;
-        left: 8px;
-        right: 8px;
-        bottom: -1px;
-        height: 2px;
-        border-radius: 2px;
-        background: var(--accent);
+        font-weight: 500;
       }
       .tab[data-hibernated="true"]:not([data-active="true"]) {
         opacity: 0.72;
@@ -206,7 +212,7 @@ export function renderBayClawTabBarPageHtml(): string {
         width: 12px;
         height: 12px;
         border-radius: 50%;
-        border: 1.7px solid rgba(124, 196, 250, 0.28);
+        border: 1.7px solid color-mix(in srgb, var(--accent) 28%, transparent);
         border-top-color: var(--accent);
         animation: tab-spin 720ms linear infinite;
       }
@@ -249,7 +255,7 @@ export function renderBayClawTabBarPageHtml(): string {
         opacity: 1;
       }
       .tab-close:hover {
-        background: rgba(237, 239, 231, 0.14);
+        background: var(--close-hover);
         color: var(--text);
       }
       .tab-close svg {
@@ -265,10 +271,14 @@ export function renderBayClawTabBarPageHtml(): string {
         height: 100%;
         -webkit-app-region: drag;
       }
+      @media (prefers-reduced-motion: reduce) {
+        .icon-btn, .tab, .tab-close { transition: none; }
+        .spinner { animation: none; }
+      }
     </style>
   </head>
   <body>
-    <div class="bar" role="toolbar" aria-label="BayClaw 标签栏">
+    <div id="bar" class="bar" role="toolbar" aria-label="BayClaw 标签栏">
       <div class="nav-group">
         <button
           id="nav-back"
@@ -395,6 +405,7 @@ export function renderBayClawTabBarPageHtml(): string {
     <script>
       (function () {
         var api = window.bayclawTabBarAPI;
+        var barEl = document.getElementById("bar");
         var backBtn = document.getElementById("nav-back");
         var forwardBtn = document.getElementById("nav-forward");
         var reloadBtn = document.getElementById("nav-reload");
@@ -445,6 +456,8 @@ export function renderBayClawTabBarPageHtml(): string {
         function render(state) {
           if (!state || typeof state !== "object" || !Array.isArray(state.tabs)) return;
           currentState = state;
+          document.documentElement.setAttribute("data-theme", state.theme === "dark" ? "dark" : "light");
+          barEl.setAttribute("data-traffic-light-inset", state.trafficLightInset === true ? "true" : "false");
 
           if (backBtn) backBtn.disabled = !state.canGoBack;
           if (forwardBtn) forwardBtn.disabled = !state.canGoForward;

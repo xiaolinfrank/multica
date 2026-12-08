@@ -5,13 +5,13 @@ import type {
 } from "../shared/types";
 
 /** Width of the left navigation rail in device-independent pixels. */
-export const RAIL_WIDTH = 52;
+export const RAIL_WIDTH = 76;
 
 /** Height of the Layer 1 global bottom activity bar in device-independent pixels. */
 export const ACTIVITY_BAR_HEIGHT = 38;
 
 /** Height of the BayClaw multi-tab bar in device-independent pixels. */
-export const BAYCLAW_TAB_BAR_HEIGHT = 36;
+export const BAYCLAW_TAB_BAR_HEIGHT = 40;
 
 /** Default width of the Layer 2 right-side live execution drawer. */
 export const DEFAULT_DRAWER_WIDTH = 460;
@@ -59,20 +59,12 @@ export interface ActivityBarVisibilityInput {
   starNativeUiActive?: boolean;
 }
 
-/**
- * True when the shell hosts additional views (Star / Herdr monitor) that must
- * stay behind the single BayClaw login screen until the user signs in.
- */
+/** Keeps the Star view behind the BayClaw login screen. */
 export function shouldGateDesktopOnBayClawLogin(config: ShellConfig): boolean {
-  return config.star?.enabled === true || config.herdr?.enabled === true;
+  return config.star?.enabled === true;
 }
 
-/**
- * The rail appears only when the user opted into Star or Herdr AND has an
- * active BayClaw session (so unauthenticated users see a single login door).
- * A team-only v0.3.5 config has neither key, so it keeps the exact full-bleed
- * layout.
- */
+/** Shows the Star and BayClaw switcher after sign-in when Star is enabled. */
 export function shouldShowRail(
   config: ShellConfig,
   herdrAvailable: boolean,
@@ -80,7 +72,7 @@ export function shouldShowRail(
 ): boolean {
   void herdrAvailable;
   if (!authUnlocked) return false;
-  return config.star?.enabled === true || config.herdr?.enabled === true;
+  return config.star?.enabled === true;
 }
 
 /**
@@ -90,14 +82,15 @@ export function shouldShowRail(
  */
 export function resolveInitialView(
   config: ShellConfig,
-  lastView?: DesktopViewId | null,
+  lastView?: DesktopViewId | string | null,
   authUnlocked = true,
 ): DesktopViewId {
-  if (!authUnlocked) return "bayclaw";
-  if (config.star?.enabled !== true) return "bayclaw";
+  if (!authUnlocked || config.star?.enabled !== true) return "bayclaw";
   const landing = config.star.defaultLanding;
   if (landing === "bayclaw") return "bayclaw";
-  if (landing === "last") return lastView ?? "star";
+  if (landing === "last" && (lastView === "star" || lastView === "bayclaw")) {
+    return lastView;
+  }
   return "star";
 }
 
@@ -233,7 +226,6 @@ export function computeActivityBarSignature(
  */
 export function shouldShowActivityBar(input: ActivityBarVisibilityInput): boolean {
   if (!input.bayclawAuthUnlocked || !input.railVisible) return false;
-  if (input.activeView === "monitor") return false;
   if (input.starNativeUiActive && input.activeView === "star") return false;
 
   const hasActiveManaged = input.terminals.some(

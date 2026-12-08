@@ -1,5 +1,8 @@
+/// <reference lib="dom" />
+
 import { contextBridge, ipcRenderer } from "electron";
 import type {
+  ShellChromeTheme,
   InboxOpenPayload,
   NativeNotificationPayload,
   OpenLocalPathOptions,
@@ -136,3 +139,34 @@ const desktopAPI = {
 };
 
 contextBridge.exposeInMainWorld("desktopAPI", desktopAPI);
+
+// Keep in sync with main/shell-theme.ts. Sandboxed preloads cannot import it.
+function observeContentTheme(report: (theme: ShellChromeTheme) => void): void {
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  let lastTheme: ShellChromeTheme | undefined;
+
+  const start = (): void => {
+    const root = document.documentElement;
+    const update = (): void => {
+      const theme = root.getAttribute("data-theme");
+      const explicitLight = theme === "light" || root.classList.contains("theme-light");
+      const explicitDark = theme === "dark" || root.classList.contains("dark") ||
+        root.classList.contains("theme-dark");
+      const next = !explicitLight && (explicitDark || media.matches) ? "dark" : "light";
+      if (next === lastTheme) return;
+      lastTheme = next;
+      report(next);
+    };
+
+    new MutationObserver(update).observe(root, {
+      attributeFilter: ["class", "data-theme"],
+    });
+    media.addEventListener("change", update);
+    update();
+  };
+
+  if (document.documentElement) start();
+  else document.addEventListener("DOMContentLoaded", start, { once: true });
+}
+
+observeContentTheme((theme) => ipcRenderer.send("shell:report-theme", theme));

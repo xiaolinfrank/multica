@@ -1,10 +1,27 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { StarStatusSnapshot } from "../shared/types";
+import { XINGDUO_MARK_DARK, XINGDUO_MARK_LIGHT } from "./xingduo-logo-data";
 
 export type { StarStatusSnapshot };
 
 const FILE_NAME = "bayclaw-shell-star-status.html";
+const STAR_STATUS_DARK_TOKENS = `
+        --scheme: dark;
+        --bg: #0e1015;
+        --panel: #161922;
+        --panel-2: #1d202b;
+        --border: #323746;
+        --text: #f4f6fb;
+        --muted: #a3aabd;
+        --accent: #a393ff;
+        --accent-strong: #b5a8ff;
+        --on-accent: #171126;
+        --ok: #6ee7b7;
+        --danger: #fda4af;
+        --warn: #f5b971;
+        --shadow: 0 18px 50px rgba(0, 0, 0, 0.32);
+      `;
 
 /**
  * A self-contained local status screen for the managed Star (HelixHelm)
@@ -19,24 +36,36 @@ export function renderStarStatusPageHtml(): string {
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>星舵 Star · 运行状态</title>
     <style>
-      :root {
-        color-scheme: dark;
-        --bg: #0b0f14;
-        --panel: #131a23;
-        --panel-2: #0d141c;
-        --border: #253141;
-        --text: #e6edf5;
-        --muted: #93a3b8;
-        --accent: #ff9f6e;
-        --accent-strong: #ffb98f;
-        --ok: #57d6a4;
-        --danger: #ff7a7a;
+      :root, :root[data-theme="light"] {
+        --scheme: light;
+        --bg: #f8f9fb;
+        --panel: #ffffff;
+        --panel-2: #f4f4f6;
+        --border: #dfe2ea;
+        --text: #0b0c10;
+        --muted: #5a6070;
+        --accent: #5b3df5;
+        --accent-strong: #4b2fd2;
+        --on-accent: #ffffff;
+        --ok: #047857;
+        --danger: #be123c;
+        --warn: #92400e;
+        --shadow: 0 12px 40px rgba(15, 23, 42, 0.08);
       }
+      :root[data-theme="dark"] {
+        ${STAR_STATUS_DARK_TOKENS}
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme]) {
+          ${STAR_STATUS_DARK_TOKENS}
+        }
+      }
+      :root { color-scheme: var(--scheme); }
       * { box-sizing: border-box; }
       body {
         margin: 0;
@@ -45,7 +74,7 @@ export function renderStarStatusPageHtml(): string {
         align-items: center;
         justify-content: center;
         padding: 32px;
-        background: radial-gradient(1200px 600px at 20% -10%, #1a2230 0%, var(--bg) 60%);
+        background: var(--bg);
         color: var(--text);
         font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       }
@@ -56,13 +85,22 @@ export function renderStarStatusPageHtml(): string {
         border: 1px solid var(--border);
         border-radius: 16px;
         background: var(--panel);
-        box-shadow: 0 18px 60px rgba(0, 0, 0, 0.35);
+        box-shadow: var(--shadow);
       }
       .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-      .star {
-        width: 26px;
-        height: 26px;
-        color: var(--accent);
+      .star-logo {
+        width: 30px;
+        height: 30px;
+        object-fit: contain;
+        flex: 0 0 auto;
+      }
+      .star-logo-light { display: block; }
+      .star-logo-dark { display: none; }
+      :root[data-theme="dark"] .star-logo-light { display: none; }
+      :root[data-theme="dark"] .star-logo-dark { display: block; }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme]) .star-logo-light { display: none; }
+        :root:not([data-theme]) .star-logo-dark { display: block; }
       }
       h1 { margin: 0; font-size: 19px; font-weight: 600; }
       .subtitle { margin: 0 0 22px; color: var(--muted); font-size: 12px; }
@@ -84,8 +122,14 @@ export function renderStarStatusPageHtml(): string {
         font-weight: 600;
         font-size: 12px;
       }
-      .pill[data-tone="ok"] { color: var(--ok); border-color: #23503d; }
-      .pill[data-tone="danger"] { color: var(--danger); border-color: #5c2a2a; }
+      .pill[data-tone="ok"] {
+        color: var(--ok);
+        border-color: color-mix(in srgb, var(--ok) 35%, var(--panel));
+      }
+      .pill[data-tone="danger"] {
+        color: var(--danger);
+        border-color: color-mix(in srgb, var(--danger) 35%, var(--panel));
+      }
       .pill .dot {
         width: 7px;
         height: 7px;
@@ -99,15 +143,15 @@ export function renderStarStatusPageHtml(): string {
         font-size: 12px;
       }
       .unified[data-tone="ok"] { color: var(--ok); }
-      .unified[data-tone="warn"] { color: var(--accent-strong); }
+      .unified[data-tone="warn"] { color: var(--warn); }
       .detail { margin: 0 0 18px; color: var(--muted); white-space: pre-wrap; }
       .banner {
         margin: 0 0 18px;
         padding: 10px 12px;
-        border: 1px solid #3d3320;
+        border: 1px solid color-mix(in srgb, var(--warn) 28%, var(--panel));
         border-radius: 10px;
-        background: #1d1810;
-        color: var(--accent-strong);
+        background: color-mix(in srgb, var(--warn) 8%, var(--panel));
+        color: var(--warn);
         font-size: 12px;
       }
       .progress {
@@ -115,7 +159,7 @@ export function renderStarStatusPageHtml(): string {
         overflow: hidden;
         height: 6px;
         border-radius: 999px;
-        background: #1a2430;
+        background: var(--border);
       }
       .progress > span {
         display: block;
@@ -133,6 +177,10 @@ export function renderStarStatusPageHtml(): string {
         0% { transform: translateX(-100%); }
         100% { transform: translateX(320%); }
       }
+      @media (prefers-reduced-motion: reduce) {
+        .progress > span { transition: none; }
+        .progress.indeterminate > span { animation: none; }
+      }
       .progress-label { margin: -10px 0 16px; color: var(--muted); font-size: 12px; }
       .actions { display: flex; flex-direction: column; gap: 8px; }
       button {
@@ -146,12 +194,15 @@ export function renderStarStatusPageHtml(): string {
         cursor: pointer;
         text-align: center;
       }
-      button:hover:not(:disabled) { border-color: #37485c; background: #16202b; }
+      button:hover:not(:disabled) {
+        border-color: color-mix(in srgb, var(--text) 18%, var(--panel));
+        background: var(--panel-2);
+      }
       button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       button.primary {
         border-color: transparent;
         background: var(--accent);
-        color: #1a1008;
+        color: var(--on-accent);
       }
       button.primary:hover:not(:disabled) { background: var(--accent-strong); }
       button.secondary { background: transparent; }
@@ -163,9 +214,8 @@ export function renderStarStatusPageHtml(): string {
   <body>
     <main>
       <div class="brand">
-        <svg class="star" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
-          <path d="M12 2.5l2.6 6.4 6.9.6-5.2 4.5 1.6 6.7L12 17.1 6.1 20.7l1.6-6.7-5.2-4.5 6.9-.6z" />
-        </svg>
+        <img class="star-logo star-logo-light" src="${XINGDUO_MARK_LIGHT}" width="30" height="30" alt="" aria-hidden="true" draggable="false" />
+        <img class="star-logo star-logo-dark" src="${XINGDUO_MARK_DARK}" width="30" height="30" alt="" aria-hidden="true" draggable="false" />
         <h1>星舵 Star</h1>
       </div>
       <p class="subtitle">本机个人助理运行时 · Local personal-assistant runtime</p>

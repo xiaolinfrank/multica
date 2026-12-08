@@ -151,6 +151,8 @@ describe("formatStarUpgradePrompt", () => {
     expect(prompt.message).toContain("v0.4.1");
     expect(prompt.detail).toContain("v0.1.9");
     expect(prompt.detail).toContain("自动附着连接");
+    expect(prompt.detail).toContain("星舵与贝壳");
+    expect(prompt.detail).not.toContain("本机执行监控");
     expect(prompt.buttons).toEqual(["开启星舵", "暂不开启"]);
     expect(prompt.defaultId).toBe(0);
     expect(prompt.cancelId).toBe(1);

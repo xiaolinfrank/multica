@@ -1,5 +1,8 @@
+/// <reference lib="dom" />
+
 import { contextBridge, ipcRenderer, webFrame } from "electron";
 import type {
+  ShellChromeTheme,
   ClosePaneRequest,
   CloseTabRequest,
   HerdrWorkspaceDoc,
@@ -26,6 +29,15 @@ const LOCAL_AGENT_CARDS_CHANGED_CHANNEL = "star:local-agent-cards-changed";
 const LOCAL_AGENTS_SNAPSHOT_CHANGED_CHANNEL = "star:local-agents-snapshot-changed";
 const LOCAL_AGENTS_OPEN_DRAWER_CHANNEL = "star:local-agents-open-drawer";
 const LOCAL_AGENTS_OPEN_PAGE_CHANNEL = "star:local-agents-open-page";
+
+// The shell can open this page before the Star SPA subscribes.
+const localAgentsPageListeners = new Set<(address?: string) => void>();
+let pendingLocalAgentsPage: { address?: string } | null = null;
+ipcRenderer.on(LOCAL_AGENTS_OPEN_PAGE_CHANNEL, (_event, rawAddress: unknown) => {
+  const address = typeof rawAddress === "string" && rawAddress ? rawAddress : undefined;
+  if (!localAgentsPageListeners.size) pendingLocalAgentsPage = { address };
+  for (const listener of localAgentsPageListeners) listener(address);
+});
 const LOCAL_AGENTS_PTY_DATA_CHANNEL = "star:local-agents-pty-data";
 const LOCAL_AGENTS_PTY_CLOSED_CHANNEL = "star:local-agents-pty-closed";
 const LOCAL_AGENTS_WORKSPACE_CHANGED_CHANNEL = "star:local-agents-workspace-changed";
@@ -93,13 +105,16 @@ const starDesktopAPI = {
         ipcRenderer.removeListener(LOCAL_AGENTS_OPEN_DRAWER_CHANNEL, handler);
       };
     },
-    onOpenPage: (cb: (address?: string) => void): (() => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, address: unknown): void => {
-        cb(typeof address === "string" && address ? address : undefined);
-      };
-      ipcRenderer.on(LOCAL_AGENTS_OPEN_PAGE_CHANNEL, handler);
+    onOpenPage: (callback: (address?: string) => void): (() => void) => {
+      const listener = (address?: string): void => callback(address);
+      localAgentsPageListeners.add(listener);
+      if (pendingLocalAgentsPage) {
+        const { address } = pendingLocalAgentsPage;
+        pendingLocalAgentsPage = null;
+        listener(address);
+      }
       return () => {
-        ipcRenderer.removeListener(LOCAL_AGENTS_OPEN_PAGE_CHANNEL, handler);
+        localAgentsPageListeners.delete(listener);
       };
     },
     readOutput: (
@@ -671,3 +686,34 @@ ipcRenderer.on(NAVIGATE_SESSION_PATH_CHANNEL, (_event, targetPath: unknown) => {
   const script = `(function(){try{history.pushState(null,"",${JSON.stringify(targetPath)});window.dispatchEvent(new PopStateEvent("popstate"));}catch(_e){}})();`;
   void webFrame.executeJavaScript(script).catch(() => undefined);
 });
+
+// Keep in sync with main/shell-theme.ts. Sandboxed preloads cannot import it.
+function observeContentTheme(report: (theme: ShellChromeTheme) => void): void {
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  let lastTheme: ShellChromeTheme | undefined;
+
+  const start = (): void => {
+    const root = document.documentElement;
+    const update = (): void => {
+      const theme = root.getAttribute("data-theme");
+      const explicitLight = theme === "light" || root.classList.contains("theme-light");
+      const explicitDark = theme === "dark" || root.classList.contains("dark") ||
+        root.classList.contains("theme-dark");
+      const next = !explicitLight && (explicitDark || media.matches) ? "dark" : "light";
+      if (next === lastTheme) return;
+      lastTheme = next;
+      report(next);
+    };
+
+    new MutationObserver(update).observe(root, {
+      attributeFilter: ["class", "data-theme"],
+    });
+    media.addEventListener("change", update);
+    update();
+  };
+
+  if (document.documentElement) start();
+  else document.addEventListener("DOMContentLoaded", start, { once: true });
+}
+
+observeContentTheme((theme) => ipcRenderer.send("shell:report-theme", theme));
