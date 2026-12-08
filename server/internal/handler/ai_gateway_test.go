@@ -267,7 +267,8 @@ func TestAIGateway_PAT_StreamingSSE_Embedding_Search_AndUsageLedger(t *testing.T
 				ID:            "group/star-chat",
 				Name:          "Star Chat",
 				API:           "openai-completions",
-				ContextWindow: 200000,
+				ContextWindow: 1000000,
+				ContextTokens: 500000,
 				Reasoning:     true,
 				Input:         []string{"text", "image"},
 				Default:       true,
@@ -301,6 +302,9 @@ func TestAIGateway_PAT_StreamingSSE_Embedding_Search_AndUsageLedger(t *testing.T
 	if cfgResp.LLM.DefaultModel != "group/star-chat" || cfgResp.Embedding.Model != "vendor/embedding-4b" || cfgResp.Embedding.Dimensions != 2560 {
 		t.Fatalf("unexpected model/embedding metadata: %+v", cfgResp)
 	}
+	if len(cfgResp.LLM.Models) != 1 || cfgResp.LLM.Models[0].ContextWindow != 1000000 || cfgResp.LLM.Models[0].ContextTokens != 500000 {
+		t.Fatalf("unexpected managed LLM model context metadata: %+v", cfgResp.LLM.Models)
+	}
 
 	// 2. GET /api/ai/v1/models
 	modelsRec := doBearerRequest(router, http.MethodGet, "/api/ai/v1/models", rawPAT, nil)
@@ -313,6 +317,9 @@ func TestAIGateway_PAT_StreamingSSE_Embedding_Search_AndUsageLedger(t *testing.T
 	}
 	if modelsResp.Object != "list" || len(modelsResp.Data) != 1 || modelsResp.Data[0].ID != "group/star-chat" {
 		t.Fatalf("unexpected models list: %+v", modelsResp)
+	}
+	if modelsResp.Data[0].ContextWindow != 1000000 || modelsResp.Data[0].ContextTokens != 500000 {
+		t.Fatalf("unexpected /v1/models context metadata: %+v", modelsResp.Data[0])
 	}
 
 	// 3. POST /api/ai/v1/chat/completions (streaming SSE + bayclaw-managed/ prefix stripping + header stripping)

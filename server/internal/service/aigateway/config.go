@@ -35,6 +35,7 @@ type ModelDescriptor struct {
 	Name          string   `json:"name"`
 	API           string   `json:"api,omitempty"`
 	ContextWindow int      `json:"contextWindow,omitempty"`
+	ContextTokens int      `json:"contextTokens,omitempty"`
 	Reasoning     bool     `json:"reasoning,omitempty"`
 	Input         []string `json:"input,omitempty"`
 	Default       bool     `json:"default,omitempty"`
@@ -46,6 +47,7 @@ type ManagedModel struct {
 	Name          string   `json:"name"`
 	API           string   `json:"api,omitempty"`
 	ContextWindow int      `json:"contextWindow,omitempty"`
+	ContextTokens int      `json:"contextTokens,omitempty"`
 	Reasoning     bool     `json:"reasoning,omitempty"`
 	Input         []string `json:"input,omitempty"`
 }
@@ -374,11 +376,23 @@ func normalizeModelDescriptors(in []ModelDescriptor) []ModelDescriptor {
 				}
 			}
 		}
+		contextWindow := item.ContextWindow
+		if contextWindow < 0 {
+			contextWindow = 0
+		}
+		contextTokens := item.ContextTokens
+		if contextTokens < 0 {
+			contextTokens = 0
+		}
+		if contextWindow > 0 && contextTokens > contextWindow {
+			contextTokens = contextWindow
+		}
 		out = append(out, ModelDescriptor{
 			ID:            id,
 			Name:          name,
 			API:           strings.TrimSpace(item.API),
-			ContextWindow: item.ContextWindow,
+			ContextWindow: contextWindow,
+			ContextTokens: contextTokens,
 			Reasoning:     item.Reasoning,
 			Input:         inputs,
 			Default:       item.Default,

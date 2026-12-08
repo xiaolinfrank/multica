@@ -24,6 +24,7 @@ export interface ManagedAiModelDescriptor {
   name: string;
   api?: string;
   contextWindow?: number;
+  contextTokens?: number;
   reasoning?: boolean;
   input?: string[];
 }

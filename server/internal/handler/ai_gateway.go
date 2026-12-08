@@ -345,6 +345,7 @@ type openAIModelListItem struct {
 	Name          string   `json:"name,omitempty"`
 	API           string   `json:"api,omitempty"`
 	ContextWindow int      `json:"context_window,omitempty"`
+	ContextTokens int      `json:"context_tokens,omitempty"`
 	Reasoning     bool     `json:"reasoning,omitempty"`
 	Input         []string `json:"input,omitempty"`
 }
@@ -386,6 +387,7 @@ func (h *Handler) AIGatewayListModels(w http.ResponseWriter, r *http.Request) {
 			Name:          m.Name,
 			API:           m.API,
 			ContextWindow: m.ContextWindow,
+			ContextTokens: m.ContextTokens,
 			Reasoning:     m.Reasoning,
 			Input:         m.Input,
 		})

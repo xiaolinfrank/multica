@@ -17,6 +17,9 @@ import type {
   StarCapabilitiesConfig,
 } from "../shared/types";
 import {
+  DEFAULT_STAR_COMPACTION_TOKENS,
+  DEFAULT_STAR_CONTEXT_WINDOW,
+  DEFAULT_STAR_THINKING_LEVEL,
   ManagedCapabilitiesController,
   applyManagedCapabilitiesToOpenClawConfig,
   fetchManagedCapabilitiesConfig,
@@ -60,7 +63,8 @@ function sampleServerConfig(
           id: "group/star-chat",
           name: "Star Chat",
           api: "openai-completions",
-          contextWindow: 200000,
+          contextWindow: 1_000_000,
+          contextTokens: 500_000,
           reasoning: true,
           input: ["text", "image"],
         },
@@ -259,9 +263,12 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
         compat: { sendSessionAffinityHeaders: true },
       })),
     });
-    // LLM pointer updated, sibling fields kept
+    // LLM pointer updated, default thinking seeded to ultra, sibling fields kept
     expect(managedJson.agents.defaults.model).toBe(
       "bayclaw-managed/group/star-chat",
+    );
+    expect(managedJson.agents.defaults.thinkingDefault).toBe(
+      DEFAULT_STAR_THINKING_LEVEL,
     );
     expect(managedJson.agents.defaults.temperature).toBe(0.2);
     // Embedding updated and `remote` override removed
@@ -474,6 +481,112 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
         signedIn: true,
       }),
     ).rejects.toThrow(/symlink/i);
+  });
+
+  it("applies 1M contextWindow and 500k contextTokens defaults when omitted and clamps oversized contextTokens", async () => {
+    const starDataDir = join(workDir, "star-context-defaults");
+    const server = sampleServerConfig({
+      llm: {
+        enabled: true,
+        defaultModel: "group/personal-agent",
+        models: [
+          {
+            id: "group/personal-agent",
+            name: "Personal Agent",
+            api: "openai-completions",
+            reasoning: true,
+            input: ["text", "image"],
+          },
+          {
+            id: "group/hard-tasks",
+            name: "Hard Tasks",
+            api: "openai-completions",
+            contextWindow: 400_000,
+            contextTokens: 900_000,
+            reasoning: true,
+            input: ["text", "image"],
+          },
+        ],
+      },
+    });
+
+    const result = await applyManagedCapabilitiesToOpenClawConfig({
+      starDataDir,
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      server,
+      aiProxyPort: 41000,
+      localAiToken: "tok_ctx",
+      signedIn: true,
+    });
+    expect(result.changed).toBe(true);
+
+    const written = JSON.parse(
+      await readFile(openClawConfigPath(starDataDir), "utf8"),
+    ) as Record<string, any>;
+    expect(written.models.providers["bayclaw-managed"].models).toEqual([
+      {
+        id: "group/personal-agent",
+        name: "Personal Agent",
+        api: "openai-completions",
+        contextWindow: DEFAULT_STAR_CONTEXT_WINDOW,
+        contextTokens: DEFAULT_STAR_COMPACTION_TOKENS,
+        reasoning: true,
+        input: ["text", "image"],
+        compat: { sendSessionAffinityHeaders: true },
+      },
+      {
+        id: "group/hard-tasks",
+        name: "Hard Tasks",
+        api: "openai-completions",
+        contextWindow: 400_000,
+        contextTokens: 400_000,
+        reasoning: true,
+        input: ["text", "image"],
+        compat: { sendSessionAffinityHeaders: true },
+      },
+    ]);
+    expect(written.agents.defaults.model).toBe(
+      "bayclaw-managed/group/personal-agent",
+    );
+    expect(written.agents.defaults.thinkingDefault).toBe("ultra");
+  });
+
+  it("preserves an explicit user thinkingDefault and does not create openclaw.json when signed out before init", async () => {
+    const existingDir = join(workDir, "star-thinking-override");
+    const existingFile = await seedOpenClawConfig(existingDir, {
+      agents: {
+        defaults: {
+          thinkingDefault: "medium",
+        },
+      },
+    });
+
+    await applyManagedCapabilitiesToOpenClawConfig({
+      starDataDir: existingDir,
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      server: sampleServerConfig(),
+      aiProxyPort: 41000,
+      localAiToken: "tok_override",
+      signedIn: true,
+    });
+
+    const after = JSON.parse(await readFile(existingFile, "utf8")) as Record<
+      string,
+      any
+    >;
+    expect(after.agents.defaults.thinkingDefault).toBe("medium");
+
+    const uninitDir = join(workDir, "star-uninitialized");
+    const signedOutResult = await applyManagedCapabilitiesToOpenClawConfig({
+      starDataDir: uninitDir,
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      server: null,
+      aiProxyPort: null,
+      localAiToken: null,
+      signedIn: false,
+    });
+    expect(signedOutResult.changed).toBe(false);
+    await expect(stat(openClawConfigPath(uninitDir))).rejects.toThrow();
   });
 });
 
