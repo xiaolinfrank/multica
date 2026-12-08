@@ -512,6 +512,7 @@ describe("managed runtime helpers", () => {
       baseEnv: { PATH: "/usr/bin", HOME: "/Users/example" },
       caCertPath: "/Users/example/.multica/certs/bayclaw-ca.pem",
       multicaIntegrationPath: "/tmp/star-data/private/multica-integration.json",
+      bayclawProxyFile: "/tmp/user-data/netd-state/proxy-endpoint.json",
     });
     expect(env.OPENCLAW_PATH_BOOTSTRAPPED).toBe("1");
     expect(env.NO_PROXY).toBe("127.0.0.1,localhost,::1");
@@ -523,6 +524,9 @@ describe("managed runtime helpers", () => {
     expect(env.HELIXHELM_WORKBENCH_PORT).toBe("5000");
     expect(env.HELIXHELM_MULTICA_CONFIG).toBe(
       "/tmp/star-data/private/multica-integration.json",
+    );
+    expect(env.HELIXHELM_BAYCLAW_PROXY_FILE).toBe(
+      "/tmp/user-data/netd-state/proxy-endpoint.json",
     );
   });
 

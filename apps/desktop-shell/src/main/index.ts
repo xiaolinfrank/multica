@@ -166,6 +166,7 @@ import {
   buildCanonicalServerUrl,
   defaultNetworkTransportSnapshot,
   resolveEffectiveCanonicalHost,
+  resolveNetdProxyEndpointPath,
   shouldAllowOfflineStarAccess,
   shouldSkipBackgroundLargeDownload,
   shouldUseBootstrapAuth,
@@ -3593,6 +3594,7 @@ async function startStar(config: ShellConfig): Promise<void> {
   if (config.star?.enabled !== true || !starView) return;
   if (!starSupervisor) {
     starSupervisor = new StarSupervisor({
+      bayclawProxyFile: resolveNetdProxyEndpointPath(app.getPath("userData")),
       onStatusChange: (status) => {
         starStatus = status;
         broadcastBadgeSummary();

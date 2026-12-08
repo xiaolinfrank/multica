@@ -1004,6 +1004,8 @@ export interface BuildStarChildEnvOptions {
   caCertPath?: string | null;
   /** Managed-Star bridge to the unified CLI credentials, when present. */
   multicaIntegrationPath?: string | null;
+  /** Optional path to the bayclaw-netd loopback proxy endpoint JSON file. */
+  bayclawProxyFile?: string | null;
 }
 
 /** Builds the isolated, proxy-free environment for gateway and workbench. */
@@ -1049,6 +1051,9 @@ export function buildStarChildEnv(
   env.OPENCLAW_STATE_DIR = openclawStateDir;
   if (options.multicaIntegrationPath) {
     env.HELIXHELM_MULTICA_CONFIG = options.multicaIntegrationPath;
+  }
+  if (options.bayclawProxyFile) {
+    env.HELIXHELM_BAYCLAW_PROXY_FILE = options.bayclawProxyFile;
   }
 
   const delimiter = options.platform === "win32" ? ";" : ":";
@@ -1234,6 +1239,8 @@ export interface StarSupervisorOptions {
   homeDir?: string;
   localAppDataDir?: string;
   userDataDir?: string;
+  /** Optional path to the bayclaw-netd loopback proxy endpoint JSON file. */
+  bayclawProxyFile?: string | null;
   env?: Record<string, string | undefined>;
   killTree?: StarKillTree;
   execFileImpl?: StarExecFile;
@@ -1290,6 +1297,7 @@ export class StarSupervisor {
   private readonly platform: NodeJS.Platform;
   private readonly homeDir: string;
   private readonly localAppDataDir?: string;
+  private readonly bayclawProxyFile?: string | null;
   private readonly env: Record<string, string | undefined>;
   private readonly killTree: StarKillTree;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -1324,6 +1332,7 @@ export class StarSupervisor {
     this.platform = options.platform ?? process.platform;
     this.homeDir = options.homeDir ?? homedir();
     this.localAppDataDir = options.localAppDataDir;
+    this.bayclawProxyFile = options.bayclawProxyFile;
     this.env = options.env ?? process.env;
     this.killTree = options.killTree ?? ((pid, killOptions) =>
       forceKillProcessTree(pid, {
@@ -1594,6 +1603,7 @@ export class StarSupervisor {
       baseEnv: this.env,
       ...(caCertExists ? { caCertPath } : {}),
       ...(hasMulticaIntegration ? { multicaIntegrationPath } : {}),
+      ...(this.bayclawProxyFile ? { bayclawProxyFile: this.bayclawProxyFile } : {}),
     });
     const plans = buildStarSpawnPlans(runtime, env);
 

@@ -53,6 +53,17 @@ const DEFAULT_ENROLL_TIMEOUT_MS = 15_000;
 const DEFAULT_CONNECT_HANDSHAKE_TIMEOUT_MS = 10_000;
 const MAX_CONNECT_HEADER_BYTES = 16 * 1024;
 const MAX_DEVICE_KEY_LENGTH = 128;
+const NETD_STATE_DIR_NAME = "netd-state";
+const NETD_PROXY_ENDPOINT_FILE_NAME = "proxy-endpoint.json";
+
+/**
+ * Returns the path where `NetdSupervisor` publishes the active loopback CONNECT
+ * proxy port (`{ canonicalHost, proxyPort }`) for managed local CLI consumers
+ * such as Star's `MulticaContext`.
+ */
+export function resolveNetdProxyEndpointPath(userDataDir: string): string {
+  return join(userDataDir, NETD_STATE_DIR_NAME, NETD_PROXY_ENDPOINT_FILE_NAME);
+}
 
 const VALID_NETD_STATES = new Set<NetworkTransportState>([
   "disabled",
@@ -1057,6 +1068,7 @@ export class NetdSupervisor {
     if (activeChild) {
       await this.terminateChild(activeChild);
     }
+    await this.clearProxyEndpointFile();
 
     this.updateSnapshot(defaultNetworkTransportSnapshot({ state: "disabled" }));
   }
@@ -1482,6 +1494,7 @@ export class NetdSupervisor {
 
     this.proxyPort = ready.info.proxyPort;
     this.controlPort = ready.info.controlPort;
+    await this.writeProxyEndpointFile(canonicalHost, ready.info.proxyPort);
     this.updateSnapshot({
       ...this.snapshot,
       canonicalHost,
@@ -1506,6 +1519,7 @@ export class NetdSupervisor {
       this.child = null;
       this.controlPort = null;
       this.proxyPort = null;
+      void this.clearProxyEndpointFile();
       if (this.stopping || myGeneration !== this.generation) return;
       const reason = signal
         ? `bayclaw-netd 因信号 ${signal} 异常退出`
@@ -1517,6 +1531,7 @@ export class NetdSupervisor {
       this.child = null;
       this.controlPort = null;
       this.proxyPort = null;
+      void this.clearProxyEndpointFile();
       if (this.stopping || myGeneration !== this.generation) return;
       this.handleUnexpectedExit(
         myGeneration,
@@ -1530,6 +1545,42 @@ export class NetdSupervisor {
     this.startStableResetTimer(myGeneration);
     await this.refreshStatus();
     this.startPolling(myGeneration);
+  }
+
+  private async writeProxyEndpointFile(
+    canonicalHost: string,
+    proxyPort: number,
+  ): Promise<void> {
+    if (!isValidCanonicalHost(canonicalHost) || !isValidPort(proxyPort)) return;
+    const filePath = resolveNetdProxyEndpointPath(this.options.userDataDir);
+    try {
+      const existing = await this.io.lstat(filePath).catch(() => null);
+      if (existing?.isSymbolicLink()) return;
+      await this.io.mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
+      const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      const payload = {
+        schemaVersion: 1,
+        canonicalHost,
+        proxyPort,
+        updatedAt: this.now().toISOString(),
+      };
+      await this.io.writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, {
+        mode: 0o600,
+      });
+      try {
+        await this.io.rename(tempPath, filePath);
+      } catch {
+        await this.io.unlink(filePath).catch(() => undefined);
+        await this.io.rename(tempPath, filePath);
+      }
+    } catch {
+      // Best-effort helper file; netd remains authoritative via in-memory port.
+    }
+  }
+
+  private async clearProxyEndpointFile(): Promise<void> {
+    const filePath = resolveNetdProxyEndpointPath(this.options.userDataDir);
+    await this.io.unlink(filePath).catch(() => undefined);
   }
 
   private waitForReady(

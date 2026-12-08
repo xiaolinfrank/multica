@@ -29,6 +29,7 @@ import {
   loadOrCreateTunnelDeviceKey,
   parseNetdReadyLine,
   resolveNetdBinaryPath,
+  resolveNetdProxyEndpointPath,
   shouldAllowOfflineStarAccess,
   shouldSkipBackgroundLargeDownload,
   shouldUseBootstrapAuth,
@@ -531,6 +532,19 @@ describe("NetdSupervisor lifecycle, auto-enrollment, revocation, and zero preAut
     expect(proxyReadyEvents[0].proxyPort).toBe(54131);
     expect(started.state).toBe("lan");
     expect(started.enrolled).toBe(false);
+
+    // Loopback proxy endpoint helper file is written with 0600 permissions for Star CLI consumers.
+    const proxyEndpointPath = resolveNetdProxyEndpointPath(tempDir);
+    const proxyEndpointRaw = JSON.parse(await readFile(proxyEndpointPath, "utf8")) as {
+      canonicalHost: string;
+      proxyPort: number;
+    };
+    expect(proxyEndpointRaw.canonicalHost).toBe("bayclaw.example.com");
+    expect(proxyEndpointRaw.proxyPort).toBe(54131);
+    if (process.platform !== "win32") {
+      const endpointStat = await stat(proxyEndpointPath);
+      expect(endpointStat.mode & 0o077).toBe(0);
+    }
 
     // Auto-enrollment
     const secretPreAuthKey = "tskey-auth-SUPER-SECRET-ONE-TIME";
