@@ -413,7 +413,7 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 | `issue` | Créer, mettre à jour, assigner et rechercher des tâches ; gérer les commentaires, les abonnés, les étiquettes, les propriétés, les réveils, la chronologie et les exécutions |
 | `project` | Gérer les projets, leurs ressources et le workflow qu'ils utilisent |
 | `inbox` | Lire et gérer vos notifications : lister, marquer comme lues, archiver, reporter |
-| `todo` | Todos d'équipe : confier une relecture, une décision ou un rappel à un membre humain et suivre jusqu'à la fin |
+| `todo` | Todos d'équipe : confier une relecture, une décision ou un rappel à un ou plusieurs membres humains et suivre la validation par assigné jusqu'à la fin |
 | `workflow` | Gérer les workflows de tâche : statuts et qui prend en charge chaque étape |
 | `issue-status` | Gérer le catalogue des statuts de l'espace de travail : statuts, couleur et icône |
 | `label`, `property` | Gérer les étiquettes et les propriétés personnalisées de l'espace de travail |
@@ -571,11 +571,11 @@ Migration depuis l'ancien découpage CSV : remplacez `--attachment a,b` par `--a
 | | `unarchive <id>...` | Restaurer des notifications archivées | |
 | | `snooze <id>...` | Retirer la tâche de chaque notification de la boîte de réception jusqu'à une date | `--until` (RFC 3339, `30m`, `3h`, `1d`, `1w`, `tomorrow`) |
 | | `unsnooze <id>...` | Faire revenir maintenant des tâches reportées | |
-| `todo` | `list` | [Lister les todos d'équipe](/todos) : assignés à vous, créés par vous, venus d'agents, ou tout ce que vous voyez | `--view` (`my`, `assigned_by_me`, `from_agents`, `all`), `--status` (`open`, `done`, `cancelled`, `all`), `--assignee`, `--creator`, `--creator-type`, `--issue`, `--project`, `--module`, `--work-item`, `--cockpit-node`, `--priority`, `--visibility`, `--source-type`, `--q`, `--limit` (1–200), `--full-id`, `--output` |
-| | `get <todo-id>` / `summary` | Afficher un todo, ou les compteurs ouverts pour les badges | `--output` |
-| | `create` | Créer un todo pour une personne | `--title` (obligatoire), `--assignee` (obligatoire pour un agent), `--notes`, `--due`, `--priority`, `--issue`, `--comment`, `--project`, `--module`, `--work-item`, `--cockpit-node`, `--private`, `--source-type`, `--idempotency-key`, `--output` |
-| | `update <todo-id>` | Modifier un todo ; les options de suppression en cascade traitent le rattachement | `--title`, `--notes`, `--assignee`, `--due` / `--clear-due`, `--priority`, `--visibility`, `--project` / `--clear-project`, `--module` / `--clear-module`, `--issue` / `--clear-issue`, `--work-item` / `--clear-work-item`, `--cockpit-node` / `--clear-cockpit-node`, `--expected-revision`, `--output` |
-| | `complete` / `reopen <todo-id>` | Marquer terminé ou rouvrir ; membres humains uniquement | `--output` |
+| `todo` | `list` | [Lister les todos d'équipe](/todos) : assignés à vous (filtrés selon votre propre état sur un todo multi-assignés), créés par vous, venus d'agents, ou tout ce que vous voyez ; le tableau affiche la progression `open (done/total)` | `--view` (`my`, `assigned_by_me`, `from_agents`, `all`), `--status` (`open`, `done`, `cancelled`, `all`), `--assignee`, `--creator`, `--creator-type`, `--issue`, `--project`, `--module`, `--work-item`, `--cockpit-node`, `--priority`, `--visibility`, `--source-type`, `--q`, `--limit` (1–200), `--full-id`, `--output` |
+| | `get <todo-id>` / `summary` | Afficher un todo (avec l'état par assigné), ou les compteurs ouverts pour les badges (`my_open` / `my_overdue` / `from_agents_open` reflètent vos propres parts restantes) | `--output` |
+| | `create` | Créer un todo pour une ou plusieurs personnes | `--title` (obligatoire), `--assignee` (répétable ou séparé par des virgules, jusqu'à 50 ; obligatoire pour un agent), `--notes`, `--due`, `--priority`, `--issue`, `--comment`, `--project`, `--module`, `--work-item`, `--cockpit-node`, `--private` (auto-assigné unique uniquement), `--source-type`, `--idempotency-key`, `--output` |
+| | `update <todo-id>` | Modifier un todo ; les options de suppression en cascade traitent le rattachement | `--title`, `--notes`, `--assignee` (répétable ou séparé par des virgules ; remplace la liste des assignés), `--due` / `--clear-due`, `--priority`, `--visibility`, `--project` / `--clear-project`, `--module` / `--clear-module`, `--issue` / `--clear-issue`, `--work-item` / `--clear-work-item`, `--cockpit-node` / `--clear-cockpit-node`, `--expected-revision`, `--output` |
+| | `complete` / `reopen <todo-id>` | Marquer un todo (ou la part d'un assigné) terminé ou rouvrir ; membres humains uniquement | `--assignee` (`me` ou ID utilisateur ; cible par défaut votre propre part si vous êtes assigné, sinon tous), `--all` (tous les assignés ; créateur/admin uniquement, incompatible avec `--assignee`), `--output` |
 | | `promote <todo-id>` | Convertir un todo en tâche ; idempotent, membres humains uniquement | `--project`, `--module`, `--work-item`, `--assignee`, `--assignee-agent`, `--status`, `--priority`, `--mark-done`, `--output` |
 | | `delete <todo-id>` | Supprimer un todo | |
 

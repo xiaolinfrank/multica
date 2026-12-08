@@ -413,7 +413,7 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 | `issue` | タスクの作成、更新、割り当て、検索。コメント、購読者、ラベル、プロパティ、ウェイクアップ、タイムライン、実行履歴の管理 |
 | `project` | プロジェクトとそのリソース、および使用するワークフローを管理 |
 | `inbox` | 自分の通知を読み取り、管理する：一覧、既読、アーカイブ、スヌーズ |
-| `todo` | チームの ToDo：レビューや判断、リマインダーを人間のメンバーに依頼し、完了まで追跡 |
+| `todo` | チームの ToDo：レビューや判断、リマインダーを 1 人以上の人間のメンバーに依頼し、担当者ごとの完了まで追跡 |
 | `workflow` | タスクのワークフロー（ステータスと各ステップの担当者）を管理 |
 | `issue-status` | ワークスペースのステータスカタログ（ステータス、色、アイコン）を管理 |
 | `label`、`property` | ワークスペースのラベルとカスタムプロパティを管理 |
@@ -563,11 +563,11 @@ CSV 形式からの移行: 2 つのファイルを添付する場合は `--attac
 | | `unarchive <id>...` | アーカイブした通知を復元する | |
 | | `snooze <id>...` | 通知のタスクを指定時刻までインボックスから外す | `--until`（RFC 3339、`30m`、`3h`、`1d`、`1w`、`tomorrow`） |
 | | `unsnooze <id>...` | スヌーズ中のタスクをすぐに戻す | |
-| `todo` | `list` | [チームの ToDo を一覧](/todos)：自分への割り当て、自分が依頼したもの、エージェントから、および閲覧できるすべて | `--view`（`my`、`assigned_by_me`、`from_agents`、`all`）、`--status`（`open`、`done`、`cancelled`、`all`）、`--assignee`、`--creator`、`--creator-type`、`--issue`、`--project`、`--module`、`--work-item`、`--cockpit-node`、`--priority`、`--visibility`、`--source-type`、`--q`、`--limit`（1–200）、`--full-id`、`--output` |
-| | `get <todo-id>` / `summary` | 1 件の ToDo、またはバッジ用の未完了件数を表示 | `--output` |
-| | `create` | 特定の人のために ToDo を作成 | `--title`（必須）、`--assignee`（エージェントは必須）、`--notes`、`--due`、`--priority`、`--issue`、`--comment`、`--project`、`--module`、`--work-item`、`--cockpit-node`、`--private`、`--source-type`、`--idempotency-key`、`--output` |
-| | `update <todo-id>` | ToDo を変更。クリア系のオプションは連鎖して所属を処理 | `--title`、`--notes`、`--assignee`、`--due` / `--clear-due`、`--priority`、`--visibility`、`--project` / `--clear-project`、`--module` / `--clear-module`、`--issue` / `--clear-issue`、`--work-item` / `--clear-work-item`、`--cockpit-node` / `--clear-cockpit-node`、`--expected-revision`、`--output` |
-| | `complete` / `reopen <todo-id>` | 完了にする、または再び開く。人間のメンバーのみ | `--output` |
+| `todo` | `list` | [チームの ToDo を一覧](/todos)：自分への割り当て（複数担当では自分の完了状態で絞り込み）、自分が依頼したもの、エージェントから、および閲覧できるすべて。表では `open (done/total)` の進捗を表示 | `--view`（`my`、`assigned_by_me`、`from_agents`、`all`）、`--status`（`open`、`done`、`cancelled`、`all`）、`--assignee`、`--creator`、`--creator-type`、`--issue`、`--project`、`--module`、`--work-item`、`--cockpit-node`、`--priority`、`--visibility`、`--source-type`、`--q`、`--limit`（1–200）、`--full-id`、`--output` |
+| | `get <todo-id>` / `summary` | 1 件の ToDo（担当者ごとの完了状態を含む）、またはバッジ用の未完了件数を表示（`my_open` / `my_overdue` / `from_agents_open` は自分の残り分を反映） | `--output` |
+| | `create` | 1 人以上のメンバーのために ToDo を作成 | `--title`（必須）、`--assignee`（複数回指定またはカンマ区切り、最大 50 人；エージェントは必須）、`--notes`、`--due`、`--priority`、`--issue`、`--comment`、`--project`、`--module`、`--work-item`、`--cockpit-node`、`--private`（自分 1 人担当のみ）、`--source-type`、`--idempotency-key`、`--output` |
+| | `update <todo-id>` | ToDo を変更。クリア系のオプションは連鎖して所属を処理 | `--title`、`--notes`、`--assignee`（複数回指定またはカンマ区切り；担当者一覧を置き換え）、`--due` / `--clear-due`、`--priority`、`--visibility`、`--project` / `--clear-project`、`--module` / `--clear-module`、`--issue` / `--clear-issue`、`--work-item` / `--clear-work-item`、`--cockpit-node` / `--clear-cockpit-node`、`--expected-revision`、`--output` |
+| | `complete` / `reopen <todo-id>` | ToDo（または個別担当者の担当分）を完了にする、あるいは再開する。人間のメンバーのみ | `--assignee`（`me` またはユーザー ID；既定は自分が担当者なら自分の担当分のみ、それ以外は全員）、`--all`（全員対象；作成者・管理者のみ、`--assignee` とは併用不可）、`--output` |
 | | `promote <todo-id>` | ToDo をタスクにする。冪等で、人間のメンバーのみ | `--project`、`--module`、`--work-item`、`--assignee`、`--assignee-agent`、`--status`、`--priority`、`--mark-done`、`--output` |
 | | `delete <todo-id>` | ToDo を削除 | |
 

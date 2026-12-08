@@ -155,12 +155,115 @@ WHERE workspace_id = sqlc.arg('workspace_id')
   AND idempotency_key = sqlc.arg('idempotency_key')
   AND deleted_at IS NULL;
 
--- name: GetTodoItemByCommentAndAssignee :one
+-- name: ListCommentMentionTodoItems :many
 SELECT * FROM todo_item
 WHERE workspace_id = sqlc.arg('workspace_id')
   AND source_comment_id = sqlc.arg('source_comment_id')
-  AND assignee_user_id = sqlc.arg('assignee_user_id')
-  AND deleted_at IS NULL;
+  AND source_type = 'comment_mention'
+  AND deleted_at IS NULL
+ORDER BY created_at ASC, id ASC;
+
+-- name: ListTodoItemAssigneesByTodoIDs :many
+SELECT todo_id, workspace_id, user_id, position, completed_at, completed_by_type, completed_by_id, created_at
+FROM todo_item_assignee
+WHERE workspace_id = sqlc.arg('workspace_id')
+  AND todo_id = ANY(sqlc.arg('todo_ids')::uuid[])
+ORDER BY todo_id, position ASC, created_at ASC, user_id ASC;
+
+-- name: ListTodoItemAssignees :many
+SELECT todo_id, workspace_id, user_id, position, completed_at, completed_by_type, completed_by_id, created_at
+FROM todo_item_assignee
+WHERE workspace_id = sqlc.arg('workspace_id')
+  AND todo_id = sqlc.arg('todo_id')
+ORDER BY position ASC, created_at ASC, user_id ASC;
+
+-- name: SeedTodoItemAssignee :exec
+INSERT INTO todo_item_assignee (
+    todo_id, workspace_id, user_id, position,
+    completed_at, completed_by_type, completed_by_id
+) VALUES (
+    sqlc.arg('todo_id'),
+    sqlc.arg('workspace_id'),
+    sqlc.arg('user_id'),
+    sqlc.arg('position'),
+    sqlc.narg('completed_at'),
+    sqlc.narg('completed_by_type'),
+    sqlc.narg('completed_by_id')
+)
+ON CONFLICT (todo_id, user_id) DO NOTHING;
+
+-- name: UpsertTodoItemAssignee :one
+INSERT INTO todo_item_assignee (
+    todo_id, workspace_id, user_id, position
+) VALUES (
+    sqlc.arg('todo_id'),
+    sqlc.arg('workspace_id'),
+    sqlc.arg('user_id'),
+    sqlc.arg('position')
+)
+ON CONFLICT (todo_id, user_id) DO UPDATE
+    SET position = EXCLUDED.position
+RETURNING *;
+
+-- name: DeleteRemovedTodoItemAssignees :exec
+DELETE FROM todo_item_assignee
+WHERE workspace_id = sqlc.arg('workspace_id')
+  AND todo_id = sqlc.arg('todo_id')
+  AND NOT (user_id = ANY(sqlc.arg('keep_user_ids')::uuid[]));
+
+-- name: CompleteTodoItemAssignee :execrows
+UPDATE todo_item_assignee
+SET completed_at = now(),
+    completed_by_type = sqlc.arg('completed_by_type')::text,
+    completed_by_id = sqlc.arg('completed_by_id')::uuid
+WHERE workspace_id = sqlc.arg('workspace_id')
+  AND todo_id = sqlc.arg('todo_id')
+  AND user_id = sqlc.arg('user_id')
+  AND completed_at IS NULL;
+
+-- name: CompleteAllTodoItemAssignees :execrows
+UPDATE todo_item_assignee
+SET completed_at = now(),
+    completed_by_type = sqlc.arg('completed_by_type')::text,
+    completed_by_id = sqlc.arg('completed_by_id')::uuid
+WHERE workspace_id = sqlc.arg('workspace_id')
+  AND todo_id = sqlc.arg('todo_id')
+  AND completed_at IS NULL;
+
+-- name: ReopenTodoItemAssignee :execrows
+UPDATE todo_item_assignee
+SET completed_at = NULL,
+    completed_by_type = NULL,
+    completed_by_id = NULL
+WHERE workspace_id = sqlc.arg('workspace_id')
+  AND todo_id = sqlc.arg('todo_id')
+  AND user_id = sqlc.arg('user_id')
+  AND completed_at IS NOT NULL;
+
+-- name: ReopenAllTodoItemAssignees :execrows
+UPDATE todo_item_assignee
+SET completed_at = NULL,
+    completed_by_type = NULL,
+    completed_by_id = NULL
+WHERE workspace_id = sqlc.arg('workspace_id')
+  AND todo_id = sqlc.arg('todo_id')
+  AND completed_at IS NOT NULL;
+
+-- name: LockTodoItemForUpdate :one
+SELECT * FROM todo_item
+WHERE id = sqlc.arg('id')
+  AND workspace_id = sqlc.arg('workspace_id')
+  AND deleted_at IS NULL
+FOR UPDATE;
+
+-- name: TouchTodoItemRevision :one
+UPDATE todo_item
+SET revision = revision + 1,
+    updated_at = now()
+WHERE id = sqlc.arg('id')
+  AND workspace_id = sqlc.arg('workspace_id')
+  AND deleted_at IS NULL
+RETURNING *;
 
 -- name: ListTodoItems :many
 WITH RECURSIVE cockpit_tree AS (
@@ -201,9 +304,35 @@ LEFT JOIN cockpit_node cn ON cn.id = t.linked_cockpit_node_id AND cn.workspace_i
 LEFT JOIN cockpit_tree ct_cn ON ct_cn.id = cn.id
 WHERE t.workspace_id = sqlc.arg('workspace_id')
   AND t.deleted_at IS NULL
-  AND (sqlc.narg('status')::text IS NULL OR t.status = sqlc.narg('status'))
-  AND (sqlc.narg('assignee_user_id')::uuid IS NULL OR t.assignee_user_id = sqlc.narg('assignee_user_id'))
-  AND (sqlc.narg('exclude_assignee_user_id')::uuid IS NULL OR t.assignee_user_id <> sqlc.narg('exclude_assignee_user_id'))
+  AND (
+      sqlc.narg('assignee_user_id')::uuid IS NULL
+      OR EXISTS (
+          SELECT 1 FROM todo_item_assignee ta
+          WHERE ta.todo_id = t.id
+            AND ta.workspace_id = t.workspace_id
+            AND ta.user_id = sqlc.narg('assignee_user_id')::uuid
+            AND (
+                sqlc.narg('status')::text IS NULL
+                OR (sqlc.narg('status')::text = 'open' AND t.status = 'open' AND ta.completed_at IS NULL)
+                OR (sqlc.narg('status')::text = 'done' AND (t.status = 'done' OR (t.status = 'open' AND ta.completed_at IS NOT NULL)))
+                OR (sqlc.narg('status')::text = 'cancelled' AND t.status = 'cancelled')
+            )
+      )
+  )
+  AND (
+      sqlc.narg('assignee_user_id')::uuid IS NOT NULL
+      OR sqlc.narg('status')::text IS NULL
+      OR t.status = sqlc.narg('status')::text
+  )
+  AND (
+      sqlc.narg('exclude_assignee_user_id')::uuid IS NULL
+      OR EXISTS (
+          SELECT 1 FROM todo_item_assignee ta
+          WHERE ta.todo_id = t.id
+            AND ta.workspace_id = t.workspace_id
+            AND ta.user_id <> sqlc.narg('exclude_assignee_user_id')::uuid
+      )
+  )
   AND (sqlc.narg('creator_type')::text IS NULL OR t.creator_type = sqlc.narg('creator_type'))
   AND (sqlc.narg('creator_id')::uuid IS NULL OR t.creator_id = sqlc.narg('creator_id'))
   AND (sqlc.narg('project_id')::uuid IS NULL OR COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id) = sqlc.narg('project_id'))
@@ -242,9 +371,35 @@ LEFT JOIN cockpit_tree ct_wi ON ct_wi.id = t.linked_work_item_id
 LEFT JOIN cockpit_tree ct_cn ON ct_cn.id = t.linked_cockpit_node_id
 WHERE t.workspace_id = sqlc.arg('workspace_id')
   AND t.deleted_at IS NULL
-  AND (sqlc.narg('status')::text IS NULL OR t.status = sqlc.narg('status'))
-  AND (sqlc.narg('assignee_user_id')::uuid IS NULL OR t.assignee_user_id = sqlc.narg('assignee_user_id'))
-  AND (sqlc.narg('exclude_assignee_user_id')::uuid IS NULL OR t.assignee_user_id <> sqlc.narg('exclude_assignee_user_id'))
+  AND (
+      sqlc.narg('assignee_user_id')::uuid IS NULL
+      OR EXISTS (
+          SELECT 1 FROM todo_item_assignee ta
+          WHERE ta.todo_id = t.id
+            AND ta.workspace_id = t.workspace_id
+            AND ta.user_id = sqlc.narg('assignee_user_id')::uuid
+            AND (
+                sqlc.narg('status')::text IS NULL
+                OR (sqlc.narg('status')::text = 'open' AND t.status = 'open' AND ta.completed_at IS NULL)
+                OR (sqlc.narg('status')::text = 'done' AND (t.status = 'done' OR (t.status = 'open' AND ta.completed_at IS NOT NULL)))
+                OR (sqlc.narg('status')::text = 'cancelled' AND t.status = 'cancelled')
+            )
+      )
+  )
+  AND (
+      sqlc.narg('assignee_user_id')::uuid IS NOT NULL
+      OR sqlc.narg('status')::text IS NULL
+      OR t.status = sqlc.narg('status')::text
+  )
+  AND (
+      sqlc.narg('exclude_assignee_user_id')::uuid IS NULL
+      OR EXISTS (
+          SELECT 1 FROM todo_item_assignee ta
+          WHERE ta.todo_id = t.id
+            AND ta.workspace_id = t.workspace_id
+            AND ta.user_id <> sqlc.narg('exclude_assignee_user_id')::uuid
+      )
+  )
   AND (sqlc.narg('creator_type')::text IS NULL OR t.creator_type = sqlc.narg('creator_type'))
   AND (sqlc.narg('creator_id')::uuid IS NULL OR t.creator_id = sqlc.narg('creator_id'))
   AND (sqlc.narg('project_id')::uuid IS NULL OR COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id) = sqlc.narg('project_id'))
@@ -272,10 +427,49 @@ WITH RECURSIVE cockpit_tree AS (
     WHERE n.workspace_id = sqlc.arg('workspace_id') AND NOT (n.id = ANY(ct.path))
 )
 SELECT
-    count(*) FILTER (WHERE t.status = 'open' AND t.assignee_user_id = sqlc.arg('viewer_user_id')::uuid) AS my_open,
-    count(*) FILTER (WHERE t.status = 'open' AND t.assignee_user_id = sqlc.arg('viewer_user_id')::uuid AND t.due_date < CURRENT_DATE) AS my_overdue,
-    count(*) FILTER (WHERE t.status = 'open' AND t.creator_type = 'agent' AND t.assignee_user_id = sqlc.arg('viewer_user_id')::uuid) AS from_agents_open,
-    count(*) FILTER (WHERE t.status = 'open' AND t.creator_type = 'member' AND t.creator_id = sqlc.arg('viewer_user_id')::uuid AND t.assignee_user_id <> sqlc.arg('viewer_user_id')::uuid) AS assigned_by_me_open,
+    count(*) FILTER (
+        WHERE t.status = 'open'
+          AND EXISTS (
+              SELECT 1 FROM todo_item_assignee ta
+              WHERE ta.todo_id = t.id
+                AND ta.workspace_id = t.workspace_id
+                AND ta.user_id = sqlc.arg('viewer_user_id')::uuid
+                AND ta.completed_at IS NULL
+          )
+    ) AS my_open,
+    count(*) FILTER (
+        WHERE t.status = 'open'
+          AND t.due_date < CURRENT_DATE
+          AND EXISTS (
+              SELECT 1 FROM todo_item_assignee ta
+              WHERE ta.todo_id = t.id
+                AND ta.workspace_id = t.workspace_id
+                AND ta.user_id = sqlc.arg('viewer_user_id')::uuid
+                AND ta.completed_at IS NULL
+          )
+    ) AS my_overdue,
+    count(*) FILTER (
+        WHERE t.status = 'open'
+          AND t.creator_type = 'agent'
+          AND EXISTS (
+              SELECT 1 FROM todo_item_assignee ta
+              WHERE ta.todo_id = t.id
+                AND ta.workspace_id = t.workspace_id
+                AND ta.user_id = sqlc.arg('viewer_user_id')::uuid
+                AND ta.completed_at IS NULL
+          )
+    ) AS from_agents_open,
+    count(*) FILTER (
+        WHERE t.status = 'open'
+          AND t.creator_type = 'member'
+          AND t.creator_id = sqlc.arg('viewer_user_id')::uuid
+          AND EXISTS (
+              SELECT 1 FROM todo_item_assignee ta
+              WHERE ta.todo_id = t.id
+                AND ta.workspace_id = t.workspace_id
+                AND ta.user_id <> sqlc.arg('viewer_user_id')::uuid
+          )
+    ) AS assigned_by_me_open,
     count(*) FILTER (WHERE t.status = 'open') AS workspace_open
 FROM todo_item t
 LEFT JOIN module m ON m.id = t.module_id AND m.workspace_id = t.workspace_id

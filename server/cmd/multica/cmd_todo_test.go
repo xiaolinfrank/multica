@@ -242,6 +242,148 @@ func TestTodoCreateSendsBody(t *testing.T) {
 		body["visibility"] != "private" || body["idempotency_key"] != "k1" {
 		t.Fatalf("body = %#v", body)
 	}
+	ids, _ := body["assignee_user_ids"].([]any)
+	if len(ids) != 1 || ids[0] != "u-1" {
+		t.Fatalf("assignee_user_ids = %#v, want [u-1]", body["assignee_user_ids"])
+	}
+}
+
+func TestTodoMultiAssigneeCreateUpdateCompleteReopenAndTable(t *testing.T) {
+	var createBodies []map[string]any
+	var updateBody map[string]any
+	var actionBodies []map[string]any
+	var actionPaths []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/todos":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			createBodies = append(createBodies, body)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": todoTestUUID})
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/todos/"+todoTestUUID:
+			_ = json.NewDecoder(r.Body).Decode(&updateBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": todoTestUUID})
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/todos/"+todoTestUUID+"/"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			actionPaths = append(actionPaths, r.URL.Path)
+			actionBodies = append(actionBodies, body)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": todoTestUUID})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+
+	// Repeated --assignee flags send assignee_user_ids only (no singular assignee_user_id).
+	runTodoTestCommand(t, newTodoCreateCommand(), "--title", "Sign off proposal", "--assignee", "u-1", "--assignee", "u-2")
+	// Comma-separated --assignee flags also work.
+	runTodoTestCommand(t, newTodoCreateCommand(), "--title", "Sign off budget", "--assignee", "u-1, u-2")
+
+	if len(createBodies) != 2 {
+		t.Fatalf("create count = %d, want 2", len(createBodies))
+	}
+	for i, b := range createBodies {
+		if _, hasSingle := b["assignee_user_id"]; hasSingle {
+			t.Fatalf("create[%d] should not set singular assignee_user_id for multiple assignees: %#v", i, b)
+		}
+		ids, _ := b["assignee_user_ids"].([]any)
+		if len(ids) != 2 || ids[0] != "u-1" || ids[1] != "u-2" {
+			t.Fatalf("create[%d] assignee_user_ids = %#v, want [u-1 u-2]", i, b["assignee_user_ids"])
+		}
+	}
+
+	// Update with multiple assignees.
+	runTodoTestCommand(t, newTodoUpdateCommand(), todoTestUUID, "--assignee", "u-2,u-3")
+	if _, hasSingle := updateBody["assignee_user_id"]; hasSingle {
+		t.Fatalf("update should not set singular assignee_user_id for multiple assignees: %#v", updateBody)
+	}
+	uIDs, _ := updateBody["assignee_user_ids"].([]any)
+	if len(uIDs) != 2 || uIDs[0] != "u-2" || uIDs[1] != "u-3" {
+		t.Fatalf("update assignee_user_ids = %#v, want [u-2 u-3]", updateBody["assignee_user_ids"])
+	}
+
+	// Update with empty --assignee fails validation before hitting server.
+	emptyUpdate := newTodoUpdateCommand()
+	emptyUpdate.SetArgs([]string{todoTestUUID, "--assignee", " "})
+	emptyUpdate.SetOut(io.Discard)
+	emptyUpdate.SetErr(io.Discard)
+	emptyUpdate.SilenceUsage = true
+	emptyUpdate.SilenceErrors = true
+	if err := emptyUpdate.Execute(); err == nil || !strings.Contains(err.Error(), "at least one member id") {
+		t.Fatalf("empty update --assignee err = %v, want validation error", err)
+	}
+
+	// Complete & reopen with --assignee and --all.
+	runTodoTestCommand(t, newTodoCompleteCommand(), todoTestUUID, "--assignee", "me")
+	runTodoTestCommand(t, newTodoCompleteCommand(), todoTestUUID, "--all")
+	runTodoTestCommand(t, newTodoReopenCommand(), todoTestUUID, "--assignee", "u-2")
+	runTodoTestCommand(t, newTodoReopenCommand(), todoTestUUID, "--all")
+
+	if len(actionPaths) != 4 {
+		t.Fatalf("action count = %d, want 4", len(actionPaths))
+	}
+	if actionPaths[0] != "/api/todos/"+todoTestUUID+"/complete" || actionBodies[0]["assignee_user_id"] != "me" {
+		t.Fatalf("action[0] = %s %#v", actionPaths[0], actionBodies[0])
+	}
+	if actionPaths[1] != "/api/todos/"+todoTestUUID+"/complete" || actionBodies[1]["all"] != true {
+		t.Fatalf("action[1] = %s %#v", actionPaths[1], actionBodies[1])
+	}
+	if actionPaths[2] != "/api/todos/"+todoTestUUID+"/reopen" || actionBodies[2]["assignee_user_id"] != "u-2" {
+		t.Fatalf("action[2] = %s %#v", actionPaths[2], actionBodies[2])
+	}
+	if actionPaths[3] != "/api/todos/"+todoTestUUID+"/reopen" || actionBodies[3]["all"] != true {
+		t.Fatalf("action[3] = %s %#v", actionPaths[3], actionBodies[3])
+	}
+
+	// Passing --assignee and --all together is rejected.
+	bothCmd := newTodoCompleteCommand()
+	bothCmd.SetArgs([]string{todoTestUUID, "--assignee", "me", "--all"})
+	bothCmd.SetOut(io.Discard)
+	bothCmd.SetErr(io.Discard)
+	bothCmd.SilenceUsage = true
+	bothCmd.SilenceErrors = true
+	if err := bothCmd.Execute(); err == nil || !strings.Contains(err.Error(), "cannot use --assignee and --all together") {
+		t.Fatalf("--assignee + --all err = %v, want error", err)
+	}
+
+	// Table formatting displays open (done/total) for multi-assignee open todos,
+	// while keeping single-assignee and done rows plain.
+	table := formatTodoTableWithFullID(map[string]any{
+		"todos": []any{
+			map[string]any{
+				"id": "aaaaaaaa-1111-4111-8111-111111111111", "status": "open", "priority": "high",
+				"title": "Joint approval",
+				"assignees": []any{
+					map[string]any{"user_id": "u-1", "completed_at": "2026-12-08T01:00:00Z"},
+					map[string]any{"user_id": "u-2", "completed_at": nil},
+				},
+			},
+			map[string]any{
+				"id": "bbbbbbbb-1111-4111-8111-111111111111", "status": "open", "priority": "none",
+				"title": "Solo task",
+				"assignees": []any{
+					map[string]any{"user_id": "u-1", "completed_at": nil},
+				},
+			},
+			map[string]any{
+				"id": "cccccccc-1111-4111-8111-111111111111", "status": "done", "priority": "none",
+				"title": "Finished joint",
+				"assignees": []any{
+					map[string]any{"user_id": "u-1", "completed_at": "2026-12-08T01:00:00Z"},
+					map[string]any{"user_id": "u-2", "completed_at": "2026-12-08T02:00:00Z"},
+				},
+			},
+		},
+	}, false)
+	if !strings.Contains(table, "open (1/2)") {
+		t.Fatalf("table missing multi-assignee progress:\n%s", table)
+	}
+	if strings.Contains(table, "open (0/1)") || strings.Contains(table, "done (2/2)") {
+		t.Fatalf("table should not add progress to single-assignee or done rows:\n%s", table)
+	}
 }
 
 func TestTodoUpdateSendsClearFlagsAndResolvesShortID(t *testing.T) {

@@ -73,6 +73,15 @@ function makeTodo(overrides: Partial<TodoItem>): TodoItem {
     position: 0,
     visibility: "workspace",
     assignee_user_id: "user-1",
+    assignee_user_ids: ["user-1"],
+    assignees: [
+      {
+        user_id: "user-1",
+        completed_at: null,
+        completed_by_type: null,
+        completed_by_id: null,
+      },
+    ],
     creator_type: "member",
     creator_id: "user-1",
     source_task_id: null,

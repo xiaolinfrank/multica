@@ -36,7 +36,10 @@
     "remove_module": "Убрать модуль",
     "remove_work_item": "Убрать рабочий элемент",
     "remove_cockpit_node": "Убрать категорию кокпита",
-    "mention_scope": "Проекты, модули и кокпит"
+    "mention_scope": "Проекты, модули и кокпит",
+    "assignees_count": "Исполнителей: {{count}}",
+    "picker_selected": "Выбрано: {{count}}",
+    "picker_done": "Готово"
   },
   "filters": {
     "search": "Поиск задач",
@@ -92,7 +95,19 @@
     "open_module": "Открыть модуль {{name}}",
     "open_work_item": "Открыть рабочий элемент {{name}}",
     "open_cockpit_node": "Открыть категорию кокпита {{name}}",
-    "open_project": "Открыть проект {{name}}"
+    "open_project": "Открыть проект {{name}}",
+    "complete_mine": "Отметить свою часть выполненной",
+    "reopen_mine": "Вернуть свою часть в работу",
+    "complete_all": "Отметить всё выполненным",
+    "reopen_all": "Вернуть всё в работу",
+    "part_done_toast": "Ваша часть выполнена ({{completed}}/{{total}}): {{title}}",
+    "progress_updated_toast": "Прогресс обновлён ({{completed}}/{{total}}): {{title}}",
+    "signoff_progress": "Прогресс {{completed}}/{{total}}",
+    "assignee_done": "Выполнено",
+    "assignee_open": "Ожидает",
+    "toggle_assignee_done": "Отметить {{name}} выполненным",
+    "toggle_assignee_reopen": "Вернуть часть {{name}} в работу",
+    "cannot_toggle_member": "Изменить это может только {{name}}, автор задачи или администратор рабочей области"
   },
   "delete": {
     "title": "Удалить эту задачу?",

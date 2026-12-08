@@ -94,6 +94,102 @@ describe("TodoItemSchema", () => {
     const parsed = parseWithFallback("nope", TodoItemSchema, EMPTY_TODO, { endpoint: "test" });
     expect(parsed).toEqual(EMPTY_TODO);
   });
+
+  it("parses multi-assignee payloads with per-assignee completion state", () => {
+    const parsed = parseWithFallback(
+      {
+        ...TODO,
+        assignee_user_id: "",
+        assignees: [
+          {
+            user_id: "user-2",
+            completed_at: "2026-11-30T10:00:00Z",
+            completed_by_type: "member",
+            completed_by_id: "user-2",
+          },
+          {
+            user_id: "user-3",
+            completed_at: null,
+            completed_by_type: null,
+            completed_by_id: null,
+          },
+        ],
+      },
+      TodoItemSchema,
+      EMPTY_TODO,
+      { endpoint: "test" },
+    );
+    expect(parsed.assignee_user_id).toBe("user-2");
+    expect(parsed.assignee_user_ids).toEqual(["user-2", "user-3"]);
+    expect(parsed.assignees).toHaveLength(2);
+    expect(parsed.assignees[0]?.completed_at).toBe("2026-11-30T10:00:00Z");
+    expect(parsed.assignees[1]?.completed_at).toBeNull();
+  });
+
+  it("synthesizes assignee_user_ids and assignees from legacy assignee_user_id", () => {
+    const openParsed = parseWithFallback(TODO, TodoItemSchema, EMPTY_TODO, { endpoint: "test" });
+    expect(openParsed.assignee_user_ids).toEqual(["user-2"]);
+    expect(openParsed.assignees).toEqual([
+      {
+        user_id: "user-2",
+        completed_at: null,
+        completed_by_type: null,
+        completed_by_id: null,
+      },
+    ]);
+
+    const doneParsed = parseWithFallback(
+      {
+        ...TODO,
+        status: "done",
+        completed_at: "2026-11-30T12:00:00Z",
+        completed_by_type: "member",
+        completed_by_id: "user-2",
+      },
+      TodoItemSchema,
+      EMPTY_TODO,
+      { endpoint: "test" },
+    );
+    expect(doneParsed.assignee_user_ids).toEqual(["user-2"]);
+    expect(doneParsed.assignees).toEqual([
+      {
+        user_id: "user-2",
+        completed_at: "2026-11-30T12:00:00Z",
+        completed_by_type: "member",
+        completed_by_id: "user-2",
+      },
+    ]);
+  });
+
+  it("synthesizes assignees when only assignee_user_ids is provided", () => {
+    const parsed = parseWithFallback(
+      {
+        ...TODO,
+        assignee_user_id: "",
+        assignee_user_ids: ["user-2", "user-3"],
+        status: "open",
+      },
+      TodoItemSchema,
+      EMPTY_TODO,
+      { endpoint: "test" },
+    );
+    expect(parsed.assignee_user_id).toBe("user-2");
+    expect(parsed.assignee_user_ids).toEqual(["user-2", "user-3"]);
+    expect(parsed.assignees).toEqual([
+      { user_id: "user-2", completed_at: null, completed_by_type: null, completed_by_id: null },
+      { user_id: "user-3", completed_at: null, completed_by_type: null, completed_by_id: null },
+    ]);
+  });
+
+  it("falls back when assignees array has a malformed non-array value", () => {
+    const parsed = parseWithFallback(
+      { ...TODO, assignees: "not-an-array" },
+      TodoItemSchema,
+      EMPTY_TODO,
+      { endpoint: "test" },
+    );
+    expect(parsed).toEqual(EMPTY_TODO);
+  });
 });
 
 describe("TodoSummarySchema", () => {

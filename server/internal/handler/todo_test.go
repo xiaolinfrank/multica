@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -20,6 +21,7 @@ import (
 func resetTodos(t *testing.T) {
 	t.Helper()
 	clear := func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM todo_item_assignee WHERE workspace_id = $1`, testWorkspaceID)
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM todo_item WHERE workspace_id = $1`, testWorkspaceID)
 	}
 	clear()
@@ -467,7 +469,7 @@ func TestTodoLinkedIssueIdentifierAndCommentMentions(t *testing.T) {
 		t.Fatalf("todo title = %q", todo.Title)
 	}
 
-	// Editing adds the new mention only, never a duplicate of the first.
+	// Editing appends the new mention to the existing comment_mention todo, never duplicating the first.
 	edited := fmt.Sprintf("[@Alice](mention://member/%s) and [@Bob](mention://member/%s) please confirm", memberID, secondID)
 	req = withURLParam(newRequest(http.MethodPut, "/api/comments/"+comment.ID, map[string]any{"content": edited}), "commentId", comment.ID)
 	rec = httptest.NewRecorder()
@@ -476,7 +478,11 @@ func TestTodoLinkedIssueIdentifierAndCommentMentions(t *testing.T) {
 		t.Fatalf("update comment: %d %s", rec.Code, rec.Body.String())
 	}
 	updateResp := decodeBody[CommentResponse](t, rec)
-	if len(updateResp.CreatedTodos) != 1 || updateResp.CreatedTodos[0].AssigneeUserID != secondID {
+	if len(updateResp.CreatedTodos) != 1 || updateResp.CreatedTodos[0].ID != todo.ID ||
+		updateResp.CreatedTodos[0].AssigneeUserID != memberID ||
+		len(updateResp.CreatedTodos[0].AssigneeUserIDs) != 2 ||
+		updateResp.CreatedTodos[0].AssigneeUserIDs[0] != memberID ||
+		updateResp.CreatedTodos[0].AssigneeUserIDs[1] != secondID {
 		t.Fatalf("edit created todos = %+v", updateResp.CreatedTodos)
 	}
 
@@ -1103,5 +1109,377 @@ func TestTodoClearOwnership(t *testing.T) {
 	clearedModule := doUpdateTodo(t, todo.ID, map[string]any{"clear_module_id": true})
 	if got, want := todoOwnershipIDs(clearedModule), [4]string{f.projectID, "", "", f.l1ID}; got != want {
 		t.Fatalf("clear module = %v, want %v", got, want)
+	}
+}
+
+func doCompleteTodoWithBody(t *testing.T, id string, body any, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := withURLParam(newRequest(http.MethodPost, "/api/todos/"+id+"/complete", body), "id", id)
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	rec := httptest.NewRecorder()
+	testHandler.CompleteTodo(rec, req)
+	return rec
+}
+
+func doReopenTodoWithBody(t *testing.T, id string, body any, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := withURLParam(newRequest(http.MethodPost, "/api/todos/"+id+"/reopen", body), "id", id)
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	rec := httptest.NewRecorder()
+	testHandler.ReopenTodo(rec, req)
+	return rec
+}
+
+func TestTodoMultiAssigneeSignOffAndPermissions(t *testing.T) {
+	resetTodos(t)
+	aliceID := newTodoMember(t, "member")
+	bobID := newTodoMember(t, "member")
+	charlieID := newTodoMember(t, "member")
+	guestID := newTodoMember(t, "guest")
+
+	// Validation errors.
+	for name, body := range map[string]map[string]any{
+		"empty_assignees":      {"title": "Empty", "assignee_user_ids": []string{}},
+		"conflicting_singular": {"title": "Conflict", "assignee_user_id": bobID, "assignee_user_ids": []string{aliceID, bobID}},
+		"private_multi":        {"title": "Private multi", "visibility": "private", "assignee_user_ids": []string{testUserID, aliceID}},
+		"guest_coassignee":     {"title": "Guest", "assignee_user_ids": []string{aliceID, guestID}},
+	} {
+		req := newRequest(http.MethodPost, "/api/todos", body)
+		rec := httptest.NewRecorder()
+		testHandler.CreateTodo(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s = %d %s, want 400", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Create multi-assignee todo (deduplicates preserving order).
+	_, created := doCreateTodo(t, map[string]any{
+		"title":             "Sign off protocol",
+		"assignee_user_ids": []string{aliceID, bobID, aliceID},
+	}, nil)
+	if created.AssigneeUserID != aliceID {
+		t.Fatalf("primary assignee = %q, want %q", created.AssigneeUserID, aliceID)
+	}
+	if len(created.AssigneeUserIDs) != 2 || created.AssigneeUserIDs[0] != aliceID || created.AssigneeUserIDs[1] != bobID {
+		t.Fatalf("assignee_user_ids = %v, want [%s %s]", created.AssigneeUserIDs, aliceID, bobID)
+	}
+	if len(created.Assignees) != 2 || created.Assignees[0].CompletedAt != nil || created.Assignees[1].CompletedAt != nil {
+		t.Fatalf("assignees = %+v, want 2 incomplete", created.Assignees)
+	}
+
+	// Both Alice and Bob received todo_assigned notifications.
+	for _, recipient := range []string{aliceID, bobID} {
+		var count int
+		if err := testPool.QueryRow(context.Background(), `
+			SELECT count(*) FROM inbox_item
+			WHERE workspace_id = $1 AND recipient_id = $2 AND type = 'todo_assigned' AND details->>'todo_id' = $3
+		`, testWorkspaceID, recipient, created.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Fatalf("todo_assigned count for %s = %d, want 1", recipient, count)
+		}
+	}
+
+	listAs := func(userID, query string) ListTodosResponse {
+		t.Helper()
+		req := newRequest(http.MethodGet, "/api/todos?"+query, nil)
+		req.Header.Set("X-User-ID", userID)
+		rec := httptest.NewRecorder()
+		testHandler.ListTodos(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list %s as %s: %d %s", query, userID, rec.Code, rec.Body.String())
+		}
+		return decodeBody[ListTodosResponse](t, rec)
+	}
+
+	// Co-assignee Alice cannot complete Bob's part or complete all.
+	if rec := doCompleteTodoWithBody(t, created.ID, map[string]any{"assignee_user_id": bobID}, map[string]string{"X-User-ID": aliceID}); rec.Code != http.StatusForbidden {
+		t.Fatalf("alice toggle bob = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	if rec := doCompleteTodoWithBody(t, created.ID, map[string]any{"all": true}, map[string]string{"X-User-ID": aliceID}); rec.Code != http.StatusForbidden {
+		t.Fatalf("alice complete all = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+
+	// Alice completes her own part (empty body). Todo stays open, revision bumps.
+	rec := doCompleteTodoWithBody(t, created.ID, nil, map[string]string{"X-User-ID": aliceID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice complete own = %d %s", rec.Code, rec.Body.String())
+	}
+	afterAlice := decodeBody[TodoItemResponse](t, rec)
+	if afterAlice.Status != todoStatusOpen || afterAlice.Revision <= created.Revision {
+		t.Fatalf("afterAlice status=%q rev=%d (was %d)", afterAlice.Status, afterAlice.Revision, created.Revision)
+	}
+	if afterAlice.Assignees[0].CompletedAt == nil || afterAlice.Assignees[1].CompletedAt != nil {
+		t.Fatalf("afterAlice assignees = %+v", afterAlice.Assignees)
+	}
+
+	// Creator has NOT been notified yet (only partial completion).
+	var completedNotif int
+	_ = testPool.QueryRow(context.Background(), `
+		SELECT count(*) FROM inbox_item
+		WHERE workspace_id = $1 AND recipient_id = $2 AND type = 'todo_completed' AND details->>'todo_id' = $3
+	`, testWorkspaceID, testUserID, created.ID).Scan(&completedNotif)
+	if completedNotif != 0 {
+		t.Fatalf("premature todo_completed notifications = %d, want 0", completedNotif)
+	}
+
+	// Per-assignee list/summary semantics:
+	// - Alice: gone from view=my (open), present in view=my&status=done, my_open == 0.
+	// - Bob: still in view=my (open), my_open == 1.
+	// - Workspace all (open): still open, workspace_open == 1.
+	if got := listAs(aliceID, "view=my&status=open"); len(got.Todos) != 0 || got.Counts.MyOpen != 0 {
+		t.Fatalf("alice my open = %+v counts=%+v", got.Todos, got.Counts)
+	}
+	if got := listAs(aliceID, "view=my&status=done"); len(got.Todos) != 1 || got.Todos[0].ID != created.ID {
+		t.Fatalf("alice my done = %+v", got.Todos)
+	}
+	if got := listAs(bobID, "view=my&status=open"); len(got.Todos) != 1 || got.Counts.MyOpen != 1 {
+		t.Fatalf("bob my open = %+v counts=%+v", got.Todos, got.Counts)
+	}
+	if got := listAs(testUserID, "view=all&status=open"); len(got.Todos) != 1 || got.Counts.WorkspaceOpen != 1 {
+		t.Fatalf("workspace open = %+v counts=%+v", got.Todos, got.Counts)
+	}
+
+	// Bob completes his own part -> todo becomes done and creator gets todo_completed!
+	rec = doCompleteTodoWithBody(t, created.ID, nil, map[string]string{"X-User-ID": bobID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob complete own = %d %s", rec.Code, rec.Body.String())
+	}
+	afterBob := decodeBody[TodoItemResponse](t, rec)
+	if afterBob.Status != todoStatusDone || afterBob.CompletedAt == nil {
+		t.Fatalf("afterBob = %+v, want done", afterBob)
+	}
+	if afterBob.Assignees[0].CompletedAt == nil || afterBob.Assignees[1].CompletedAt == nil {
+		t.Fatalf("afterBob assignees = %+v, want both done", afterBob.Assignees)
+	}
+	_ = testPool.QueryRow(context.Background(), `
+		SELECT count(*) FROM inbox_item
+		WHERE workspace_id = $1 AND recipient_id = $2 AND type = 'todo_completed' AND details->>'todo_id' = $3
+	`, testWorkspaceID, testUserID, created.ID).Scan(&completedNotif)
+	if completedNotif != 1 {
+		t.Fatalf("todo_completed notifications = %d, want 1", completedNotif)
+	}
+
+	// Alice reopens her own part -> todo returns to open while Bob stays done.
+	rec = doReopenTodoWithBody(t, created.ID, nil, map[string]string{"X-User-ID": aliceID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice reopen own = %d %s", rec.Code, rec.Body.String())
+	}
+	afterAliceReopen := decodeBody[TodoItemResponse](t, rec)
+	if afterAliceReopen.Status != todoStatusOpen || afterAliceReopen.Assignees[0].CompletedAt != nil || afterAliceReopen.Assignees[1].CompletedAt == nil {
+		t.Fatalf("afterAliceReopen = %+v", afterAliceReopen)
+	}
+
+	// Creator (not an assignee) calling complete with empty body completes all assignees.
+	rec = doCompleteTodoWithBody(t, created.ID, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("creator complete all = %d %s", rec.Code, rec.Body.String())
+	}
+	afterCreatorAll := decodeBody[TodoItemResponse](t, rec)
+	if afterCreatorAll.Status != todoStatusDone || afterCreatorAll.Assignees[0].CompletedAt == nil || afterCreatorAll.Assignees[1].CompletedAt == nil {
+		t.Fatalf("afterCreatorAll = %+v", afterCreatorAll)
+	}
+
+	// Updating assignees on a done todo: adding Charlie preserves Alice & Bob's completion,
+	// transitions status back to open, and sends todo_assigned ONLY to Charlie.
+	addedCharlie := doUpdateTodo(t, created.ID, map[string]any{
+		"assignee_user_ids": []string{aliceID, bobID, charlieID},
+	})
+	if addedCharlie.Status != todoStatusOpen || len(addedCharlie.Assignees) != 3 {
+		t.Fatalf("addedCharlie = %+v", addedCharlie)
+	}
+	if addedCharlie.Assignees[0].CompletedAt == nil || addedCharlie.Assignees[1].CompletedAt == nil || addedCharlie.Assignees[2].CompletedAt != nil {
+		t.Fatalf("addedCharlie assignees = %+v", addedCharlie.Assignees)
+	}
+	var charlieNotifs int
+	_ = testPool.QueryRow(context.Background(), `
+		SELECT count(*) FROM inbox_item
+		WHERE workspace_id = $1 AND recipient_id = $2 AND type = 'todo_assigned' AND details->>'todo_id' = $3
+	`, testWorkspaceID, charlieID, created.ID).Scan(&charlieNotifs)
+	if charlieNotifs != 1 {
+		t.Fatalf("charlie todo_assigned = %d, want 1", charlieNotifs)
+	}
+
+	// Removing incomplete Charlie auto-completes the todo back to done.
+	removedCharlie := doUpdateTodo(t, created.ID, map[string]any{
+		"assignee_user_ids": []string{aliceID, bobID},
+	})
+	if removedCharlie.Status != todoStatusDone || len(removedCharlie.Assignees) != 2 {
+		t.Fatalf("removedCharlie = %+v", removedCharlie)
+	}
+
+	// Creator can reopen a specific assignee (Bob) by assignee_user_id.
+	rec = doReopenTodoWithBody(t, created.ID, map[string]any{"assignee_user_id": bobID}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("creator reopen bob = %d %s", rec.Code, rec.Body.String())
+	}
+	afterReopenBob := decodeBody[TodoItemResponse](t, rec)
+	if afterReopenBob.Status != todoStatusOpen || afterReopenBob.Assignees[0].CompletedAt == nil || afterReopenBob.Assignees[1].CompletedAt != nil {
+		t.Fatalf("afterReopenBob = %+v", afterReopenBob)
+	}
+
+	// Promoting with mark_done marks ALL assignees completed.
+	promoteReq := withURLParam(newRequest(http.MethodPost, "/api/todos/"+created.ID+"/promote", map[string]any{"mark_done": true}), "id", created.ID)
+	promoteRec := httptest.NewRecorder()
+	testHandler.PromoteTodo(promoteRec, promoteReq)
+	if promoteRec.Code != http.StatusOK {
+		t.Fatalf("promote mark_done = %d %s", promoteRec.Code, promoteRec.Body.String())
+	}
+	var promoted struct {
+		Todo TodoItemResponse `json:"todo"`
+	}
+	if err := json.Unmarshal(promoteRec.Body.Bytes(), &promoted); err != nil {
+		t.Fatal(err)
+	}
+	if promoted.Todo.Status != todoStatusDone || promoted.Todo.Assignees[0].CompletedAt == nil || promoted.Todo.Assignees[1].CompletedAt == nil {
+		t.Fatalf("promoted todo = %+v, want all assignees done", promoted.Todo)
+	}
+
+	// Agent cannot complete a partially-completed todo by removing the incomplete assignee.
+	agentID, taskID := newTodoAgent(t)
+	agentHeaders := map[string]string{"X-Agent-ID": agentID, "X-Task-ID": taskID}
+	_, agentTodo := doCreateTodo(t, map[string]any{
+		"title":             "Agent multi-assignee",
+		"assignee_user_ids": []string{aliceID, bobID},
+	}, agentHeaders)
+	if rec := doCompleteTodoWithBody(t, agentTodo.ID, nil, map[string]string{"X-User-ID": aliceID}); rec.Code != http.StatusOK {
+		t.Fatalf("alice complete on agent todo = %d %s", rec.Code, rec.Body.String())
+	}
+	agentPatch := withURLParam(newRequest(http.MethodPatch, "/api/todos/"+agentTodo.ID, map[string]any{
+		"assignee_user_ids": []string{aliceID},
+	}), "id", agentTodo.ID)
+	agentPatch.Header.Set("X-Agent-ID", agentID)
+	agentPatch.Header.Set("X-Task-ID", taskID)
+	agentRec := httptest.NewRecorder()
+	testHandler.UpdateTodo(agentRec, agentPatch)
+	if agentRec.Code != http.StatusForbidden {
+		t.Fatalf("agent remove incomplete assignee = %d %s, want 403", agentRec.Code, agentRec.Body.String())
+	}
+}
+
+func TestTodoCommentMultiMentionMergeAndEditReopen(t *testing.T) {
+	resetTodos(t)
+	setWorkspaceIssuePrefixForTest(t, "MRG")
+	issueID := dbfx.Issue(t, "Joint decision issue")
+
+	aliceID := dbfx.User(t, "Alice", "alice-mrg@multica.ai")
+	dbfx.Member(t, testWorkspaceID, aliceID, "member")
+	bobID := dbfx.User(t, "Bob", "bob-mrg@multica.ai")
+	dbfx.Member(t, testWorkspaceID, bobID, "member")
+	charlieID := dbfx.User(t, "Charlie", "charlie-mrg@multica.ai")
+	dbfx.Member(t, testWorkspaceID, charlieID, "member")
+
+	// Mentioning @Alice and @Bob in one comment creates ONE multi-assignee todo
+	// and strips both leading salutations from the title.
+	content := fmt.Sprintf("[@Alice](mention://member/%s)、[@Bob](mention://member/%s)：请共同确认方案", aliceID, bobID)
+	req := withURLParam(newRequest(http.MethodPost, "/api/issues/"+issueID+"/comments", map[string]any{"content": content}), "id", issueID)
+	rec := httptest.NewRecorder()
+	testHandler.CreateComment(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create comment: %d %s", rec.Code, rec.Body.String())
+	}
+	comment := decodeBody[CommentResponse](t, rec)
+	if len(comment.CreatedTodos) != 1 {
+		t.Fatalf("created_todos len = %d, want 1: %+v", len(comment.CreatedTodos), comment.CreatedTodos)
+	}
+	todo := comment.CreatedTodos[0]
+	if todo.Title != "请共同确认方案" {
+		t.Fatalf("title = %q, want %q", todo.Title, "请共同确认方案")
+	}
+	if len(todo.AssigneeUserIDs) != 2 || todo.AssigneeUserIDs[0] != aliceID || todo.AssigneeUserIDs[1] != bobID {
+		t.Fatalf("assignee_user_ids = %v, want [%s %s]", todo.AssigneeUserIDs, aliceID, bobID)
+	}
+
+	// Both Alice and Bob complete their parts -> todo becomes done.
+	if rec := doCompleteTodoWithBody(t, todo.ID, nil, map[string]string{"X-User-ID": aliceID}); rec.Code != http.StatusOK {
+		t.Fatalf("alice complete = %d", rec.Code)
+	}
+	rec = doCompleteTodoWithBody(t, todo.ID, nil, map[string]string{"X-User-ID": bobID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob complete = %d", rec.Code)
+	}
+	if got := decodeBody[TodoItemResponse](t, rec); got.Status != todoStatusDone {
+		t.Fatalf("status after both done = %q, want done", got.Status)
+	}
+
+	// Editing the comment to add @Charlie appends Charlie to that SAME todo,
+	// keeps Alice & Bob completed, and reopens status to open.
+	edited := fmt.Sprintf("[@Alice](mention://member/%s)、[@Bob](mention://member/%s)、[@Charlie](mention://member/%s)：请共同确认方案", aliceID, bobID, charlieID)
+	req = withURLParam(newRequest(http.MethodPut, "/api/comments/"+comment.ID, map[string]any{"content": edited}), "commentId", comment.ID)
+	rec = httptest.NewRecorder()
+	testHandler.UpdateComment(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update comment: %d %s", rec.Code, rec.Body.String())
+	}
+	upd := decodeBody[CommentResponse](t, rec)
+	if len(upd.CreatedTodos) != 1 {
+		t.Fatalf("edit todos len = %d, want 1", len(upd.CreatedTodos))
+	}
+	merged := upd.CreatedTodos[0]
+	if merged.ID != todo.ID || merged.Status != todoStatusOpen || len(merged.Assignees) != 3 {
+		t.Fatalf("merged = %+v", merged)
+	}
+	if merged.Assignees[0].CompletedAt == nil || merged.Assignees[1].CompletedAt == nil || merged.Assignees[2].CompletedAt != nil {
+		t.Fatalf("merged assignees = %+v, want Alice/Bob done and Charlie open", merged.Assignees)
+	}
+}
+
+func TestTodoConcurrentSignOffTransitionsToDoneOnce(t *testing.T) {
+	resetTodos(t)
+	creatorID := newTodoMember(t, "member")
+	aliceID := newTodoMember(t, "member")
+	bobID := newTodoMember(t, "member")
+
+	_, created := doCreateTodo(t, map[string]any{
+		"title":             "Concurrent sign-off",
+		"assignee_user_ids": []string{aliceID, bobID},
+	}, map[string]string{"X-User-ID": creatorID})
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	codes := make([]int, 2)
+	for idx, userID := range []string{aliceID, bobID} {
+		wg.Add(1)
+		go func(i int, uid string) {
+			defer wg.Done()
+			<-start
+			rec := doCompleteTodoWithBody(t, created.ID, nil, map[string]string{"X-User-ID": uid})
+			codes[i] = rec.Code
+		}(idx, userID)
+	}
+	close(start)
+	wg.Wait()
+
+	if codes[0] != http.StatusOK || codes[1] != http.StatusOK {
+		t.Fatalf("concurrent complete status codes = %v, want [200 200]", codes)
+	}
+
+	getReq := withURLParam(newRequest(http.MethodGet, "/api/todos/"+created.ID, nil), "id", created.ID)
+	getRec := httptest.NewRecorder()
+	testHandler.GetTodo(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("get todo = %d %s", getRec.Code, getRec.Body.String())
+	}
+	got := decodeBody[TodoItemResponse](t, getRec)
+	if got.Status != todoStatusDone {
+		t.Fatalf("final status = %q, want done (assignees=%+v)", got.Status, got.Assignees)
+	}
+	if len(got.Assignees) != 2 || got.Assignees[0].CompletedAt == nil || got.Assignees[1].CompletedAt == nil {
+		t.Fatalf("final assignees = %+v, want both completed", got.Assignees)
+	}
+
+	var notifCount int
+	if err := testPool.QueryRow(context.Background(),
+		`SELECT count(*) FROM inbox_item WHERE workspace_id = $1 AND type = 'todo_completed' AND recipient_id = $2 AND details->>'todo_id' = $3`,
+		testWorkspaceID, creatorID, created.ID).Scan(&notifCount); err != nil {
+		t.Fatal(err)
+	}
+	if notifCount != 1 {
+		t.Fatalf("todo_completed notifications = %d, want 1", notifCount)
 	}
 }

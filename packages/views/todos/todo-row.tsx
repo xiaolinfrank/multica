@@ -61,12 +61,19 @@ import {
   TodoScopePicker,
 } from "./todo-pickers";
 import {
+  TodoAssigneeProgressList,
+  TodoAssigneesChip,
   TodoCheckbox,
   TodoCreatorChip,
   TodoDueChip,
   TodoMemberChip,
   TodoPriorityChip,
   TodoVisibilityToggle,
+  getTodoAssigneeIds,
+  getTodoAssignees,
+  getTodoProgress,
+  isTodoCheckedForViewer,
+  isTodoIndeterminateForViewer,
   todayDateOnly,
   useTodoToggleWithUndo,
 } from "./todo-shared";
@@ -82,6 +89,7 @@ export interface TodoRowProps {
   modules?: Module[];
   cockpitNodes?: FlatCockpitNodeOption[];
   currentUserId: string | null;
+  isAdmin?: boolean;
   /** Resolved display names, keyed by user id and by agent id. */
   memberName: (userId: string) => string;
   agentName: (agentId: string) => string;
@@ -118,6 +126,7 @@ export function TodoRow({
   modules = EMPTY_MODULES,
   cockpitNodes = EMPTY_COCKPIT_NODES,
   currentUserId,
+  isAdmin = false,
   memberName,
   agentName,
   canComplete,
@@ -141,6 +150,8 @@ export function TodoRow({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [draftTitle, setDraftTitle] = useState(todo.title);
   const [draftNotes, setDraftNotes] = useState(todo.notes);
+  const [assigneePickerOpen, setAssigneePickerOpen] = useState(false);
+  const [draftAssigneeIds, setDraftAssigneeIds] = useState<string[]>(() => getTodoAssigneeIds(todo));
   const titleInputRef = useRef<HTMLInputElement>(null);
 
   const wasExpandedRef = useRef(false);
@@ -148,9 +159,31 @@ export function TodoRow({
   const committedRef = useRef(false);
   const draftRef = useRef({ title: todo.title, notes: todo.notes });
   draftRef.current = { title: draftTitle, notes: draftNotes };
+  const draftAssigneeIdsRef = useRef<string[]>(draftAssigneeIds);
+  draftAssigneeIdsRef.current = draftAssigneeIds;
+  const submittedAssigneeKeyRef = useRef<string | null>(null);
 
   const done = todo.status === "done";
-  const creatorIsAssignee = todo.creator_id === todo.assignee_user_id && todo.creator_type === "member";
+  const assignees = getTodoAssignees(todo);
+  const assigneeIds = getTodoAssigneeIds(todo);
+  const assigneeIdsKey = assigneeIds.join(",");
+  const progress = getTodoProgress(todo);
+  const viewerChecked = isTodoCheckedForViewer(todo, currentUserId);
+  const viewerIndeterminate = isTodoIndeterminateForViewer(todo, currentUserId);
+  const viewerIsAssignee = !!currentUserId && assigneeIds.includes(currentUserId);
+  const mainCheckboxLabel = progress.isMulti
+    ? viewerIsAssignee
+      ? viewerChecked
+        ? t(($) => $.row.reopen_mine)
+        : t(($) => $.row.complete_mine)
+      : done
+        ? t(($) => $.row.reopen_all)
+        : t(($) => $.row.complete_all)
+    : undefined;
+  const creatorIsAssignee =
+    todo.creator_type === "member" &&
+    assignees.length === 1 &&
+    assignees[0]?.user_id === todo.creator_id;
   const fromAgent = todo.creator_type === "agent";
   const creatorName = fromAgent ? agentName(todo.creator_id) : memberName(todo.creator_id);
   const assigneeName = memberName(todo.assignee_user_id);
@@ -174,12 +207,13 @@ export function TodoRow({
   const scopeValue = scopeFromTodo(todo);
   const cockpitNodeIsFinest = isCockpitNodeFinest(scopeValue, ownershipLevel);
 
-  // Backend enforces that only a self-created, self-assigned human todo may be private.
+  // Backend enforces that only a self-created, single self-assigned human todo may be private.
   const canBePrivate =
     !!currentUserId &&
     todo.creator_type === "member" &&
     todo.creator_id === currentUserId &&
-    todo.assignee_user_id === currentUserId;
+    assignees.length === 1 &&
+    assignees[0]?.user_id === currentUserId;
 
   const commitPatch = (
     partial: Omit<UpdateTodoRequest, "expected_revision">,
@@ -201,8 +235,40 @@ export function TodoRow({
       }
     }
     void update.mutateAsync({ id: todo.id, ...patch }).catch((error) => {
+      if (patch.assignee_user_ids) {
+        submittedAssigneeKeyRef.current = null;
+      }
       toast.error(error instanceof Error && error.message ? error.message : t(($) => $.edit.failed));
     });
+  };
+
+  const assigneesDiffer = (nextIds: string[], currentIds: string[]) =>
+    nextIds.length !== currentIds.length ||
+    nextIds.some((id, index) => id !== currentIds[index]);
+
+  const buildAssigneePatch = (nextIds: string[]): Omit<UpdateTodoRequest, "expected_revision"> | null => {
+    if (nextIds.length === 0) return null;
+    const nextKey = nextIds.join(",");
+    if (submittedAssigneeKeyRef.current === nextKey) return null;
+    const currentIds = getTodoAssigneeIds(todo);
+    if (!assigneesDiffer(nextIds, currentIds)) return null;
+    const notSoleSelf =
+      !currentUserId ||
+      todo.creator_type !== "member" ||
+      todo.creator_id !== currentUserId ||
+      nextIds.length !== 1 ||
+      nextIds[0] !== currentUserId;
+    return {
+      assignee_user_ids: nextIds,
+      ...(notSoleSelf ? { visibility: "workspace" as const } : {}),
+    };
+  };
+
+  const commitAssigneesIfDirty = (nextIds: string[]) => {
+    const patch = buildAssigneePatch(nextIds);
+    if (!patch) return;
+    submittedAssigneeKeyRef.current = nextIds.join(",");
+    commitPatch(patch);
   };
 
   const commitTextIfDirty = () => {
@@ -210,11 +276,13 @@ export function TodoRow({
     const trimmed = draftRef.current.title.trim();
     const titleChanged = trimmed.length > 0 && trimmed !== todo.title;
     const notesChanged = draftRef.current.notes !== todo.notes;
-    if (!titleChanged && !notesChanged) return;
+    const assigneePatch = buildAssigneePatch(draftAssigneeIdsRef.current);
+    if (!titleChanged && !notesChanged && !assigneePatch) return;
     commitPatch(
       {
         ...(titleChanged ? { title: trimmed } : {}),
         ...(notesChanged ? { notes: draftRef.current.notes } : {}),
+        ...(assigneePatch ?? {}),
       },
       { includeDirtyText: false },
     );
@@ -224,8 +292,12 @@ export function TodoRow({
     if (expanded && !wasExpandedRef.current) {
       cancelledRef.current = false;
       committedRef.current = false;
+      submittedAssigneeKeyRef.current = null;
       setDraftTitle(todo.title);
       setDraftNotes(todo.notes);
+      const initialIds = getTodoAssigneeIds(todo);
+      draftAssigneeIdsRef.current = initialIds;
+      setDraftAssigneeIds(initialIds);
       requestAnimationFrame(() => {
         titleInputRef.current?.focus();
       });
@@ -247,6 +319,16 @@ export function TodoRow({
     }
   }, [expanded, todo.notes, todo.title]);
 
+  useEffect(() => {
+    submittedAssigneeKeyRef.current = null;
+    if (!assigneePickerOpen) {
+      const nextIds = getTodoAssigneeIds(todo);
+      draftAssigneeIdsRef.current = nextIds;
+      setDraftAssigneeIds(nextIds);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- synced from canonical todo assignees while picker is closed
+  }, [assigneeIdsKey, assigneePickerOpen, todo.revision]);
+
   const finishEditing = () => {
     committedRef.current = true;
     commitTextIfDirty();
@@ -257,6 +339,10 @@ export function TodoRow({
     cancelledRef.current = true;
     setDraftTitle(todo.title);
     setDraftNotes(todo.notes);
+    const resetIds = getTodoAssigneeIds(todo);
+    draftAssigneeIdsRef.current = resetIds;
+    setDraftAssigneeIds(resetIds);
+    setAssigneePickerOpen(false);
     onExpandChange(false);
   };
 
@@ -281,6 +367,7 @@ export function TodoRow({
     : null;
 
   const hasCollapsedMeta =
+    progress.isMulti ||
     showAssignee ||
     todo.priority !== "none" ||
     !!todo.due_date ||
@@ -440,7 +527,9 @@ export function TodoRow({
 
         <TodoCheckbox
           todo={todo}
-          checked={done}
+          checked={viewerChecked}
+          indeterminate={viewerIndeterminate}
+          label={mainCheckboxLabel}
           disabled={!canComplete || toggling}
           onToggle={() => toggleTodo(todo)}
         />
@@ -550,7 +639,19 @@ export function TodoRow({
 
               {!expanded && hasCollapsedMeta ? (
                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  {showAssignee ? <TodoMemberChip userId={todo.assignee_user_id} name={assigneeName} /> : null}
+                  {progress.isMulti ? (
+                    <TodoAssigneesChip
+                      todo={todo}
+                      currentUserId={currentUserId}
+                      isAdmin={isAdmin}
+                      memberName={memberName}
+                      onToggleAssignee={(targetUserId) =>
+                        toggleTodo(todo, { assigneeUserId: targetUserId })}
+                      pending={toggling}
+                    />
+                  ) : showAssignee ? (
+                    <TodoMemberChip userId={todo.assignee_user_id} name={assigneeName} />
+                  ) : null}
                   <TodoPriorityChip priority={todo.priority} />
                   <TodoDueChip todo={todo} today={todayDateOnly()} />
                   {renderOwnershipChip()}
@@ -616,19 +717,59 @@ export function TodoRow({
                   className="min-h-14 resize-y border-0 bg-muted/30 px-2.5 py-1.5 text-caption text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring/40"
                 />
 
+                {progress.isMulti ? (
+                  <div
+                    data-testid="todo-assignee-progress"
+                    className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/20 p-2"
+                  >
+                    <div className="px-1 text-micro font-medium text-muted-foreground">
+                      {t(($) => $.row.signoff_progress, {
+                        completed: progress.completed,
+                        total: progress.total,
+                      })}
+                    </div>
+                    <TodoAssigneeProgressList
+                      todo={todo}
+                      currentUserId={currentUserId}
+                      isAdmin={isAdmin}
+                      memberName={memberName}
+                      onToggleAssignee={(targetUserId) =>
+                        toggleTodo(todo, { assigneeUserId: targetUserId })}
+                      pending={toggling}
+                    />
+                  </div>
+                ) : null}
+
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <TodoAssigneePicker
                       members={members}
-                      selectedIds={[todo.assignee_user_id]}
+                      selectedIds={draftAssigneeIds}
                       currentUserId={currentUserId}
+                      multiple
+                      minSelected={1}
                       ariaLabel={t(($) => $.edit.assignee)}
-                      onSelectSingle={(nextUserId) => {
-                        if (nextUserId === todo.assignee_user_id) return;
-                        commitPatch({
-                          assignee_user_id: nextUserId,
-                          ...(nextUserId !== currentUserId ? { visibility: "workspace" } : {}),
-                        });
+                      onOpenChange={(nextOpen) => {
+                        setAssigneePickerOpen(nextOpen);
+                        if (nextOpen) {
+                          const currentIds = getTodoAssigneeIds(todo);
+                          draftAssigneeIdsRef.current = currentIds;
+                          setDraftAssigneeIds(currentIds);
+                        } else {
+                          commitAssigneesIfDirty(draftAssigneeIdsRef.current);
+                        }
+                      }}
+                      onToggleId={(memberId) => {
+                        const current = draftAssigneeIdsRef.current;
+                        let next: string[];
+                        if (current.includes(memberId)) {
+                          if (current.length <= 1) return;
+                          next = current.filter((id) => id !== memberId);
+                        } else {
+                          next = [...current, memberId];
+                        }
+                        draftAssigneeIdsRef.current = next;
+                        setDraftAssigneeIds(next);
                       }}
                     />
                     <TodoDatePicker
@@ -732,9 +873,43 @@ export function TodoRow({
                 {todo.notes ? (
                   <p className="text-caption whitespace-pre-wrap text-muted-foreground">{todo.notes}</p>
                 ) : null}
+                {progress.isMulti ? (
+                  <div
+                    data-testid="todo-assignee-progress"
+                    className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/20 p-2"
+                  >
+                    <div className="px-1 text-micro font-medium text-muted-foreground">
+                      {t(($) => $.row.signoff_progress, {
+                        completed: progress.completed,
+                        total: progress.total,
+                      })}
+                    </div>
+                    <TodoAssigneeProgressList
+                      todo={todo}
+                      currentUserId={currentUserId}
+                      isAdmin={isAdmin}
+                      memberName={memberName}
+                      onToggleAssignee={(targetUserId) =>
+                        toggleTodo(todo, { assigneeUserId: targetUserId })}
+                      pending={toggling}
+                    />
+                  </div>
+                ) : null}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <TodoMemberChip userId={todo.assignee_user_id} name={assigneeName} />
+                    {progress.isMulti ? (
+                      <TodoAssigneesChip
+                        todo={todo}
+                        currentUserId={currentUserId}
+                        isAdmin={isAdmin}
+                        memberName={memberName}
+                        onToggleAssignee={(targetUserId) =>
+                          toggleTodo(todo, { assigneeUserId: targetUserId })}
+                        pending={toggling}
+                      />
+                    ) : (
+                      <TodoMemberChip userId={todo.assignee_user_id} name={assigneeName} />
+                    )}
                     <TodoPriorityChip priority={todo.priority} />
                     <TodoDueChip todo={todo} today={todayDateOnly()} />
                     {renderOwnershipChip()}

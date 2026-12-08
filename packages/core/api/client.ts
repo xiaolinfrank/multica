@@ -874,6 +874,7 @@ import type {
   ListTodosResponse,
   PromoteTodoRequest,
   PromoteTodoResponse,
+  TodoCompletionOptions,
   TodoItem,
   TodoSummary,
   UpdateTodoRequest,
@@ -4442,15 +4443,29 @@ export class ApiClient {
     });
   }
 
-  async completeTodo(id: string): Promise<TodoItem> {
-    const raw = await this.fetch<unknown>(`/api/todos/${id}/complete`, { method: "POST" });
+  async completeTodo(id: string, options?: TodoCompletionOptions): Promise<TodoItem> {
+    const body =
+      options && (options.assignee_user_id !== undefined || options.all !== undefined)
+        ? options
+        : {};
+    const raw = await this.fetch<unknown>(`/api/todos/${id}/complete`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
     return parseWithFallback(raw, TodoItemSchema, EMPTY_TODO, {
       endpoint: "POST /api/todos/:id/complete",
     });
   }
 
-  async reopenTodo(id: string): Promise<TodoItem> {
-    const raw = await this.fetch<unknown>(`/api/todos/${id}/reopen`, { method: "POST" });
+  async reopenTodo(id: string, options?: TodoCompletionOptions): Promise<TodoItem> {
+    const body =
+      options && (options.assignee_user_id !== undefined || options.all !== undefined)
+        ? options
+        : {};
+    const raw = await this.fetch<unknown>(`/api/todos/${id}/reopen`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
     return parseWithFallback(raw, TodoItemSchema, EMPTY_TODO, {
       endpoint: "POST /api/todos/:id/reopen",
     });

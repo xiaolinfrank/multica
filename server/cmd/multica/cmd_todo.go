@@ -120,19 +120,49 @@ func formatTodoTableWithFullID(value any, fullID bool) string {
 		idWidth = 36
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%-*s  %-30s  %-9s  %-8s  %-10s  %-10s  %s\n",
+	fmt.Fprintf(&b, "%-*s  %-30s  %-12s  %-8s  %-10s  %-10s  %s\n",
 		idWidth, "ID", "SCOPE", "STATUS", "PRIORITY", "DUE", "ISSUE", "TITLE")
 	for _, item := range rows {
 		due := strVal(item, "due_date")
 		if due == "" {
 			due = "-"
 		}
-		fmt.Fprintf(&b, "%-*s  %-30s  %-9s  %-8s  %-10s  %-10s  %s\n",
+		fmt.Fprintf(&b, "%-*s  %-30s  %-12s  %-8s  %-10s  %-10s  %s\n",
 			idWidth, displayTodoID(strVal(item, "id"), fullID), formatTodoScopeCell(item),
-			strVal(item, "status"), strVal(item, "priority"), due,
+			formatTodoStatusCell(item), strVal(item, "priority"), due,
 			formatTodoIssueCell(item), strVal(item, "title"))
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func formatTodoStatusCell(item map[string]any) string {
+	status := strVal(item, "status")
+	if status != "open" {
+		return status
+	}
+	rawAssignees, ok := item["assignees"].([]any)
+	if !ok || len(rawAssignees) <= 1 {
+		return status
+	}
+	done := 0
+	for _, entry := range rawAssignees {
+		if m, ok := entry.(map[string]any); ok {
+			if s, ok := m["completed_at"].(string); ok && s != "" {
+				done++
+			}
+		}
+	}
+	return fmt.Sprintf("open (%d/%d)", done, len(rawAssignees))
+}
+
+func cleanTodoAssigneeFlags(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	for _, v := range raw {
+		if s := strings.TrimSpace(v); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // todoRows extracts the todo rows from a list response, a single todo, or a
@@ -502,13 +532,20 @@ func newTodoCreateCommand() *cobra.Command {
 			}
 			body := map[string]any{"title": title}
 			for flag, key := range map[string]string{
-				"assignee": "assignee_user_id", "notes": "notes", "due": "due_date",
+				"notes": "notes", "due": "due_date",
 				"priority": "priority", "comment": "source_comment_id", "source-type": "source_type",
 				"work-item": "linked_work_item_id", "cockpit-node": "linked_cockpit_node_id",
 			} {
 				if v, _ := cmd.Flags().GetString(flag); v != "" {
 					body[key] = v
 				}
+			}
+			rawAssignees, _ := cmd.Flags().GetStringSlice("assignee")
+			if assignees := cleanTodoAssigneeFlags(rawAssignees); len(assignees) > 0 {
+				if len(assignees) == 1 {
+					body["assignee_user_id"] = assignees[0]
+				}
+				body["assignee_user_ids"] = assignees
 			}
 			if resolvedProject != "" {
 				body["project_id"] = resolvedProject
@@ -534,7 +571,7 @@ func newTodoCreateCommand() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.String("title", "", "What the person must do or decide (required)")
-	f.String("assignee", "", "me or a member user id (agents must pass this)")
+	f.StringSlice("assignee", nil, "me or member user id(s), repeatable or comma-separated (agents must pass this)")
 	f.String("notes", "", "Free-form detail shown with the todo")
 	f.String("due", "", "Due date YYYY-MM-DD")
 	f.String("priority", "", "none | low | medium | high | urgent")
@@ -591,14 +628,25 @@ func newTodoUpdateCommand() *cobra.Command {
 			}
 			for flag, key := range map[string]string{
 				"title": "title", "notes": "notes", "priority": "priority",
-				"assignee": "assignee_user_id", "visibility": "visibility",
-				"issue": "linked_issue_id", "work-item": "linked_work_item_id",
+				"visibility": "visibility",
+				"issue":      "linked_issue_id", "work-item": "linked_work_item_id",
 				"cockpit-node": "linked_cockpit_node_id",
 			} {
 				if cmd.Flags().Changed(flag) {
 					v, _ := cmd.Flags().GetString(flag)
 					body[key] = v
 				}
+			}
+			if cmd.Flags().Changed("assignee") {
+				rawAssignees, _ := cmd.Flags().GetStringSlice("assignee")
+				assignees := cleanTodoAssigneeFlags(rawAssignees)
+				if len(assignees) == 0 {
+					return fmt.Errorf("--assignee requires at least one member id")
+				}
+				if len(assignees) == 1 {
+					body["assignee_user_id"] = assignees[0]
+				}
+				body["assignee_user_ids"] = assignees
 			}
 			if v, _ := cmd.Flags().GetString("due"); v != "" {
 				body["due_date"] = v
@@ -637,7 +685,7 @@ func newTodoUpdateCommand() *cobra.Command {
 	f := cmd.Flags()
 	f.String("title", "", "New title")
 	f.String("notes", "", "New notes")
-	f.String("assignee", "", "Reassign to me or a member user id")
+	f.StringSlice("assignee", nil, "Reassign to me or member user id(s), repeatable or comma-separated")
 	f.String("due", "", "New due date YYYY-MM-DD")
 	f.Bool("clear-due", false, "Remove the due date")
 	f.String("priority", "", "none | low | medium | high | urgent")
@@ -661,10 +709,12 @@ func newTodoCompleteCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "complete <todo-id>",
 		Short: "Mark a todo done (humans only)",
-		Long:  todoLong + "\n\nCompleting notifies the human creator once. Repeating it is a no-op.",
+		Long:  todoLong + "\n\nCompleting notifies the human creator once all assignees are done. Repeating it is a no-op.",
 		Args:  cobra.ExactArgs(1),
 		RunE:  todoActionRun("complete"),
 	}
+	cmd.Flags().String("assignee", "", "Mark a specific assignee's part done (me or a member user id)")
+	cmd.Flags().Bool("all", false, "Mark all assignees done (creator or workspace admin)")
 	cmd.Flags().String("output", "json", "Output format: json or table")
 	return cmd
 }
@@ -673,16 +723,24 @@ func newTodoReopenCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reopen <todo-id>",
 		Short: "Reopen a completed todo (humans only)",
-		Long:  todoLong + "\n\nReopening returns the todo to open. Repeating it is a no-op.",
+		Long:  todoLong + "\n\nReopening returns the target assignee(s) and todo to open. Repeating it is a no-op.",
 		Args:  cobra.ExactArgs(1),
 		RunE:  todoActionRun("reopen"),
 	}
+	cmd.Flags().String("assignee", "", "Reopen a specific assignee's part (me or a member user id)")
+	cmd.Flags().Bool("all", false, "Reopen all assignees (creator or workspace admin)")
 	cmd.Flags().String("output", "json", "Output format: json or table")
 	return cmd
 }
 
 func todoActionRun(action string) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
+		assignee, _ := cmd.Flags().GetString("assignee")
+		assignee = strings.TrimSpace(assignee)
+		all, _ := cmd.Flags().GetBool("all")
+		if assignee != "" && all {
+			return fmt.Errorf("cannot use --assignee and --all together")
+		}
 		client, ctx, cancel, err := todoClient(cmd)
 		if err != nil {
 			return err
@@ -692,8 +750,14 @@ func todoActionRun(action string) func(*cobra.Command, []string) error {
 		if err != nil {
 			return err
 		}
+		body := map[string]any{}
+		if assignee != "" {
+			body["assignee_user_id"] = assignee
+		} else if all {
+			body["all"] = true
+		}
 		var todo map[string]any
-		if err := client.PostJSON(ctx, "/api/todos/"+url.PathEscape(ref.ID)+"/"+action, map[string]any{}, &todo); err != nil {
+		if err := client.PostJSON(ctx, "/api/todos/"+url.PathEscape(ref.ID)+"/"+action, body, &todo); err != nil {
 			return err
 		}
 		return printTodoResult(cmd, todo)

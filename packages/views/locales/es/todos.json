@@ -36,7 +36,10 @@
     "remove_module": "Quitar modulo vinculado",
     "remove_work_item": "Quitar elemento de trabajo",
     "remove_cockpit_node": "Quitar categoria del cockpit",
-    "mention_scope": "Proyectos, modulos y cockpit"
+    "mention_scope": "Proyectos, modulos y cockpit",
+    "assignees_count": "{{count}} responsables",
+    "picker_selected": "{{count}} seleccionados",
+    "picker_done": "Listo"
   },
   "filters": {
     "search": "Buscar pendientes",
@@ -92,7 +95,19 @@
     "open_module": "Abrir modulo {{name}}",
     "open_work_item": "Abrir elemento de trabajo {{name}}",
     "open_cockpit_node": "Abrir categoria del cockpit {{name}}",
-    "open_project": "Abrir proyecto {{name}}"
+    "open_project": "Abrir proyecto {{name}}",
+    "complete_mine": "Marcar mi parte como hecha",
+    "reopen_mine": "Reabrir mi parte",
+    "complete_all": "Marcar todo como hecho",
+    "reopen_all": "Reabrir todo",
+    "part_done_toast": "Tu parte completada ({{completed}}/{{total}}): {{title}}",
+    "progress_updated_toast": "Progreso actualizado ({{completed}}/{{total}}): {{title}}",
+    "signoff_progress": "Progreso {{completed}}/{{total}}",
+    "assignee_done": "Hecho",
+    "assignee_open": "Pendiente",
+    "toggle_assignee_done": "Marcar a {{name}} como hecho",
+    "toggle_assignee_reopen": "Reabrir la parte de {{name}}",
+    "cannot_toggle_member": "Solo {{name}}, quien lo creó o un administrador del espacio de trabajo pueden cambiarlo"
   },
   "delete": {
     "title": "¿Eliminar este pendiente?",

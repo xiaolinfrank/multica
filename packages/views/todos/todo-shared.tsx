@@ -10,9 +10,10 @@ import { useCurrentMember } from "@multica/core/permissions";
 import { projectListOptions } from "@multica/core/projects/queries";
 import { useCompleteTodo, useReopenTodo } from "@multica/core/todos";
 import { agentListOptions, memberListOptions } from "@multica/core/workspace/queries";
-import type { Agent, CockpitNode, MemberWithUser, Module, Project, TodoItem, TodoPriority } from "@multica/core/types";
-import { Bot, Calendar, Check, Globe, Lock } from "@multica/ui/icons";
+import type { Agent, CockpitNode, MemberWithUser, Module, Project, TodoAssignee, TodoItem, TodoPriority } from "@multica/core/types";
+import { Bot, Calendar, Check, Globe, Lock, Minus } from "@multica/ui/icons";
 import { cn } from "@multica/ui/lib/utils";
+import { Popover, PopoverContent, PopoverTrigger } from "@multica/ui/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@multica/ui/components/ui/tooltip";
 import { PriorityIcon } from "../issues/components/priority-icon";
 import { ActorAvatar } from "../common/actor-avatar";
@@ -26,17 +27,111 @@ const EMPTY_PROJECTS: Project[] = [];
 const EMPTY_MODULES: Module[] = [];
 const EMPTY_COCKPIT_NODES: CockpitNode[] = [];
 
-/** Who may tick a todo off: its assignee, its human creator, or a workspace admin. */
+type TodoAssigneeSource = Pick<
+  TodoItem,
+  "assignee_user_id" | "status" | "completed_at" | "completed_by_type" | "completed_by_id"
+> & {
+  assignees?: TodoAssignee[];
+};
+
+/** Return normalized per-assignee completion rows, synthesizing one from `assignee_user_id` if omitted. */
+export function getTodoAssignees(todo: TodoAssigneeSource): TodoAssignee[] {
+  if (todo.assignees && todo.assignees.length > 0) {
+    return todo.assignees;
+  }
+  if (todo.assignee_user_id) {
+    const isDone = todo.status === "done";
+    return [
+      {
+        user_id: todo.assignee_user_id,
+        completed_at: isDone ? (todo.completed_at ?? "") : null,
+        completed_by_type: isDone ? todo.completed_by_type : null,
+        completed_by_id: isDone ? todo.completed_by_id : null,
+      },
+    ];
+  }
+  return [];
+}
+
+/** Return ordered assignee user ids for a todo. */
+export function getTodoAssigneeIds(todo: TodoAssigneeSource): string[] {
+  return getTodoAssignees(todo).map((assignee) => assignee.user_id);
+}
+
+/** Sign-off progress counts for a todo. */
+export function getTodoProgress(todo: TodoAssigneeSource): {
+  completed: number;
+  total: number;
+  isMulti: boolean;
+} {
+  const assignees = getTodoAssignees(todo);
+  const total = assignees.length;
+  const completed =
+    todo.status === "done"
+      ? total
+      : assignees.filter((assignee) => assignee.completed_at !== null).length;
+  return { completed, total, isMulti: total > 1 };
+}
+
+/** Whether a specific assignee has completed their part of the todo. */
+export function isAssigneeDone(todo: TodoAssigneeSource, userId: string): boolean {
+  if (todo.status === "done") return true;
+  const row = getTodoAssignees(todo).find((assignee) => assignee.user_id === userId);
+  return Boolean(row?.completed_at);
+}
+
+/** Whether the main checkbox appears checked for the current viewer. */
+export function isTodoCheckedForViewer(
+  todo: TodoAssigneeSource,
+  userId: string | null | undefined,
+): boolean {
+  if (todo.status === "done") return true;
+  if (!userId) return false;
+  const myRow = getTodoAssignees(todo).find((assignee) => assignee.user_id === userId);
+  return myRow ? Boolean(myRow.completed_at) : false;
+}
+
+/**
+ * Whether the main checkbox shows a mixed/partial state: an open multi-assignee
+ * todo with partial completion viewed by someone who is not one of the assignees.
+ */
+export function isTodoIndeterminateForViewer(
+  todo: TodoAssigneeSource,
+  userId: string | null | undefined,
+): boolean {
+  if (todo.status !== "open") return false;
+  const assignees = getTodoAssignees(todo);
+  const { completed, total } = getTodoProgress(todo);
+  const viewerIsAssignee = !!userId && assignees.some((assignee) => assignee.user_id === userId);
+  return total > 1 && completed > 0 && completed < total && !viewerIsAssignee;
+}
+
+/** Who may tick a todo off: any assignee, its human creator, or a workspace admin. */
 export function canCompleteTodo(
-  todo: Pick<TodoItem, "assignee_user_id" | "creator_type" | "creator_id">,
+  todo: TodoAssigneeSource & Pick<TodoItem, "creator_type" | "creator_id">,
   userId: string | null | undefined,
   isAdmin: boolean,
 ): boolean {
   if (!userId) return false;
   return (
-    todo.assignee_user_id === userId ||
+    getTodoAssigneeIds(todo).includes(userId) ||
     (todo.creator_type === "member" && todo.creator_id === userId) ||
     isAdmin
+  );
+}
+
+/** Who may toggle a specific assignee's completion row: that assignee, the human creator, or an admin. */
+export function canToggleAssignee(
+  todo: Pick<TodoItem, "creator_type" | "creator_id">,
+  targetUserId: string,
+  userId: string | null | undefined,
+  isAdmin: boolean,
+): boolean {
+  return (
+    !!userId &&
+    (targetUserId === userId ||
+      (todo.creator_type === "member" && todo.creator_id === userId) ||
+      isAdmin)
   );
 }
 
@@ -196,23 +291,58 @@ export function TodoPriorityChip({ priority }: { priority: TodoPriority }) {
  */
 export function useTodoToggleWithUndo() {
   const { t } = useT("todos");
+  const userId = useAuthStore((s) => s.user?.id ?? null);
   const complete = useCompleteTodo();
   const reopen = useReopenTodo();
 
-  const toggleTodo = (todo: TodoItem) => {
-    if (todo.status === "done") {
-      void reopen.mutateAsync(todo).catch((error) => {
+  const toggleTodo = (
+    todo: TodoItem,
+    options?: { assigneeUserId?: string; all?: boolean },
+  ) => {
+    const currentlyDone = options?.assigneeUserId
+      ? isAssigneeDone(todo, options.assigneeUserId)
+      : options?.all
+        ? todo.status === "done"
+        : isTodoCheckedForViewer(todo, userId);
+
+    const hasExplicitTarget = Boolean(options?.assigneeUserId || options?.all);
+    const input = hasExplicitTarget ? { todo, ...options } : todo;
+
+    if (currentlyDone) {
+      void reopen.mutateAsync(input).catch((error) => {
         toast.error(error instanceof Error && error.message ? error.message : t(($) => $.edit.failed));
       });
       return;
     }
-    void complete.mutateAsync(todo).then(
+
+    void complete.mutateAsync(input).then(
       (completed) => {
-        toast.success(t(($) => $.row.done_toast, { title: todo.title }), {
+        const undoInput = hasExplicitTarget ? { todo: completed, ...options } : completed;
+        const message =
+          completed.status === "done"
+            ? t(($) => $.row.done_toast, { title: todo.title })
+            : (() => {
+                const progress = getTodoProgress(completed);
+                const isOtherAssignee = Boolean(
+                  options?.assigneeUserId && options.assigneeUserId !== userId,
+                );
+                return isOtherAssignee
+                  ? t(($) => $.row.progress_updated_toast, {
+                      completed: progress.completed,
+                      total: progress.total,
+                      title: todo.title,
+                    })
+                  : t(($) => $.row.part_done_toast, {
+                      completed: progress.completed,
+                      total: progress.total,
+                      title: todo.title,
+                    });
+              })();
+        toast.success(message, {
           action: {
             label: t(($) => $.row.undo),
             onClick: () => {
-              void reopen.mutateAsync(completed).catch((error) => {
+              void reopen.mutateAsync(undoInput).catch((error) => {
                 toast.error(error instanceof Error && error.message ? error.message : t(($) => $.edit.failed));
               });
             },
@@ -300,24 +430,29 @@ const CHECKBOX_PRIORITY_RING: Record<TodoPriority, string> = {
 export function TodoCheckbox({
   todo,
   checked,
+  indeterminate = false,
+  label,
   disabled,
   disabledReason,
   onToggle,
 }: {
   todo: TodoItem;
   checked: boolean;
+  indeterminate?: boolean;
+  label?: string;
   disabled: boolean;
   disabledReason?: string;
   onToggle: () => void;
 }) {
   const { t } = useT("todos");
-  const label = checked ? t(($) => $.row.reopen) : t(($) => $.row.complete);
+  const ariaLabel = label ?? (checked ? t(($) => $.row.reopen) : t(($) => $.row.complete));
+  const isMixed = !checked && indeterminate;
   const button = (
     <button
       type="button"
       role="checkbox"
-      aria-checked={checked}
-      aria-label={label}
+      aria-checked={checked ? true : isMixed ? "mixed" : false}
+      aria-label={ariaLabel}
       disabled={disabled}
       onClick={(event) => {
         event.stopPropagation();
@@ -328,11 +463,13 @@ export function TodoCheckbox({
         "mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-sm border transition-colors",
         checked
           ? "border-brand bg-brand text-brand-foreground"
-          : (CHECKBOX_PRIORITY_RING[todo.priority] ?? CHECKBOX_PRIORITY_RING.none),
+          : isMixed
+            ? "border-brand/70 bg-brand/15 text-brand"
+            : (CHECKBOX_PRIORITY_RING[todo.priority] ?? CHECKBOX_PRIORITY_RING.none),
         disabled && "cursor-not-allowed opacity-50",
       )}
     >
-      {checked ? <Check aria-hidden className="size-3" /> : null}
+      {checked ? <Check aria-hidden className="size-3" /> : isMixed ? <Minus aria-hidden className="size-3" /> : null}
     </button>
   );
   if (!disabled) return button;
@@ -342,5 +479,215 @@ export function TodoCheckbox({
       <TooltipTrigger render={button} />
       <TooltipContent>{reason}</TooltipContent>
     </Tooltip>
+  );
+}
+
+/**
+ * Per-assignee sign-off checklist rendered inside both the collapsed-row
+ * assignees popover and the expanded inline editor.
+ */
+export function TodoAssigneeProgressList({
+  todo,
+  currentUserId,
+  isAdmin,
+  memberName,
+  onToggleAssignee,
+  pending = false,
+}: {
+  todo: TodoItem;
+  currentUserId: string | null;
+  isAdmin: boolean;
+  memberName: (userId: string) => string;
+  onToggleAssignee: (assigneeUserId: string) => void;
+  pending?: boolean;
+}) {
+  const { t } = useT("todos");
+  const assignees = getTodoAssignees(todo);
+
+  return (
+    <ul className="flex flex-col gap-1">
+      {assignees.map((assignee) => {
+        const done = isAssigneeDone(todo, assignee.user_id);
+        const allowed = canToggleAssignee(todo, assignee.user_id, currentUserId, isAdmin);
+        const name = memberName(assignee.user_id);
+        const isSelf = assignee.user_id === currentUserId;
+        const toggleLabel = done
+          ? t(($) => $.row.toggle_assignee_reopen, { name })
+          : t(($) => $.row.toggle_assignee_done, { name });
+
+        const checkbox = (
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={done}
+            aria-label={toggleLabel}
+            disabled={!allowed || pending}
+            data-assignee-toggle={assignee.user_id}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleAssignee(assignee.user_id);
+            }}
+            className={cn(
+              "flex size-4 shrink-0 items-center justify-center rounded-sm border transition-colors",
+              done
+                ? "border-brand bg-brand text-brand-foreground"
+                : "border-input hover:border-foreground/40",
+              (!allowed || pending) && "cursor-not-allowed opacity-50",
+            )}
+          >
+            {done ? <Check aria-hidden className="size-2.5" /> : null}
+          </button>
+        );
+
+        return (
+          <li
+            key={assignee.user_id}
+            data-assignee-progress-row={assignee.user_id}
+            className="flex items-center gap-2 rounded-md px-1 py-0.5 text-caption"
+          >
+            {!allowed ? (
+              <Tooltip>
+                <TooltipTrigger render={checkbox} />
+                <TooltipContent>{t(($) => $.row.cannot_toggle_member, { name })}</TooltipContent>
+              </Tooltip>
+            ) : (
+              checkbox
+            )}
+            <ActorAvatar
+              actorType="member"
+              actorId={assignee.user_id}
+              name={name || undefined}
+              size="xs"
+              profileLink={false}
+            />
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate",
+                done ? "text-muted-foreground line-through" : "text-foreground",
+              )}
+            >
+              {name}
+            </span>
+            {isSelf ? (
+              <span className="shrink-0 rounded-sm bg-muted px-1 text-micro text-muted-foreground">
+                {t(($) => $.quick.mention_you)}
+              </span>
+            ) : null}
+            <span
+              className={cn(
+                "shrink-0 text-micro",
+                done ? "text-brand" : "text-muted-foreground",
+              )}
+            >
+              {done ? t(($) => $.row.assignee_done) : t(($) => $.row.assignee_open)}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/**
+ * Interactive multi-assignee avatar stack + progress count (`1/2`) shown on
+ * collapsed rows. Clicking opens a popover to inspect and toggle per-member
+ * sign-off completion without leaving the list.
+ */
+export function TodoAssigneesChip({
+  todo,
+  currentUserId,
+  isAdmin,
+  memberName,
+  onToggleAssignee,
+  pending = false,
+  className,
+}: {
+  todo: TodoItem;
+  currentUserId: string | null;
+  isAdmin: boolean;
+  memberName: (userId: string) => string;
+  onToggleAssignee: (assigneeUserId: string) => void;
+  pending?: boolean;
+  className?: string;
+}) {
+  const { t } = useT("todos");
+  const assignees = getTodoAssignees(todo);
+  const { completed, total } = getTodoProgress(todo);
+  const visible = assignees.slice(0, 3);
+  const overflow = Math.max(0, total - visible.length);
+
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            data-testid="todo-assignees-chip"
+            aria-label={t(($) => $.row.signoff_progress, { completed, total })}
+            onClick={(event) => event.stopPropagation()}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-md bg-muted/60 px-1.5 py-0.5 text-micro transition-colors hover:bg-muted",
+              className,
+            )}
+          >
+            <span className="flex items-center -space-x-1.5">
+              {visible.map((assignee) => {
+                const done = isAssigneeDone(todo, assignee.user_id);
+                const name = memberName(assignee.user_id);
+                return (
+                  <span
+                    key={assignee.user_id}
+                    className={cn(
+                      "inline-flex rounded-full ring-[1.5px]",
+                      done ? "ring-brand" : "ring-card",
+                    )}
+                  >
+                    <ActorAvatar
+                      actorType="member"
+                      actorId={assignee.user_id}
+                      name={name || undefined}
+                      size="xs"
+                      profileLink={false}
+                    />
+                  </span>
+                );
+              })}
+            </span>
+            {overflow > 0 ? (
+              <span className="tabular-nums text-muted-foreground">+{overflow}</span>
+            ) : null}
+            <span
+              className={cn(
+                "font-medium tabular-nums",
+                completed === total
+                  ? "text-brand"
+                  : completed > 0
+                    ? "text-foreground"
+                    : "text-muted-foreground",
+              )}
+            >
+              {completed}/{total}
+            </span>
+          </button>
+        }
+      />
+      <PopoverContent
+        align="start"
+        className="w-64 p-2"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="mb-1.5 flex items-center justify-between px-1 text-micro font-medium text-muted-foreground">
+          <span>{t(($) => $.row.signoff_progress, { completed, total })}</span>
+        </div>
+        <TodoAssigneeProgressList
+          todo={todo}
+          currentUserId={currentUserId}
+          isAdmin={isAdmin}
+          memberName={memberName}
+          onToggleAssignee={onToggleAssignee}
+          pending={pending}
+        />
+      </PopoverContent>
+    </Popover>
   );
 }

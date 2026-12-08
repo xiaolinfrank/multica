@@ -31,6 +31,18 @@ export type TodoCreatorType = "member" | "agent";
 /** How the list is grouped in the Todos page. */
 export type TodoGrouping = "none" | "assignee" | "due_date";
 
+export interface TodoAssignee {
+  user_id: string;
+  completed_at: string | null;
+  completed_by_type: TodoCreatorType | null;
+  completed_by_id: string | null;
+}
+
+export interface TodoCompletionOptions {
+  assignee_user_id?: string;
+  all?: boolean;
+}
+
 export interface TodoItem {
   id: string;
   workspace_id: string;
@@ -42,8 +54,12 @@ export interface TodoItem {
   due_date: string | null;
   position: number;
   visibility: TodoVisibility;
-  /** Always a human member; todos are never assigned to agents. */
+  /** Always a human member; primary/first assignee kept in sync with `assignees[0]`. */
   assignee_user_id: string;
+  /** Ordered list of assigned human member ids. */
+  assignee_user_ids: string[];
+  /** Per-assignee completion rows for multi-assignee sign-off. */
+  assignees: TodoAssignee[];
   creator_type: TodoCreatorType;
   creator_id: string;
   source_task_id: string | null;
@@ -129,6 +145,8 @@ export interface CreateTodoRequest {
   notes?: string;
   /** Humans default to themselves; agents must name the assignee. */
   assignee_user_id?: string;
+  /** Ordered list of human assignees (1 to 50). */
+  assignee_user_ids?: string[];
   priority?: TodoPriority;
   due_date?: string;
   visibility?: TodoVisibility;
@@ -150,6 +168,7 @@ export interface UpdateTodoRequest {
   due_date?: string;
   clear_due_date?: boolean;
   assignee_user_id?: string;
+  assignee_user_ids?: string[];
   visibility?: TodoVisibility;
   project_id?: string;
   clear_project_id?: boolean;
@@ -203,6 +222,8 @@ export const EMPTY_TODO: TodoItem = {
   position: 0,
   visibility: "workspace",
   assignee_user_id: "",
+  assignee_user_ids: [],
+  assignees: [],
   creator_type: "member",
   creator_id: "",
   source_task_id: null,

@@ -34,6 +34,7 @@ import {
   User,
   X,
 } from "@multica/ui/icons";
+import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
 import { LazyCalendar } from "@multica/ui/components/ui/lazy-calendar";
 import {
@@ -344,16 +345,18 @@ export function TodoPriorityPicker({
 
 /**
  * Searchable human-member picker with Pinyin matching. Supports both single
- * assignee selection (on a todo row) and multi-assignee toggling (in the
- * quick-add composer).
+ * assignee selection (for filters) and multi-assignee toggling (for creating
+ * and editing todos).
  */
 export function TodoAssigneePicker({
   members,
   selectedIds,
   currentUserId,
   multiple = false,
+  minSelected = 0,
   onSelectSingle,
   onToggleId,
+  onOpenChange,
   disabled,
   align = "start",
   ariaLabel,
@@ -364,8 +367,10 @@ export function TodoAssigneePicker({
   selectedIds: readonly string[];
   currentUserId: string | null;
   multiple?: boolean;
+  minSelected?: number;
   onSelectSingle?: (userId: string) => void;
   onToggleId?: (userId: string) => void;
+  onOpenChange?: (open: boolean) => void;
   disabled?: boolean;
   align?: "start" | "center" | "end";
   ariaLabel?: string;
@@ -375,6 +380,13 @@ export function TodoAssigneePicker({
   const { t } = useT("todos");
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+
+  const handleOpenChange = (next: boolean) => {
+    if (disabled && next) return;
+    setOpen(next);
+    if (!next) setQuery("");
+    onOpenChange?.(next);
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -395,26 +407,50 @@ export function TodoAssigneePicker({
       });
   }, [currentUserId, members, query]);
 
-  const primaryMember = selectedIds.length > 0
-    ? members.find((member) => member.user_id === selectedIds[0])
-    : undefined;
+  const selectedMembers = useMemo(
+    () =>
+      selectedIds
+        .map((id) => members.find((member) => member.user_id === id))
+        .filter((member): member is MemberWithUser => Boolean(member)),
+    [members, selectedIds],
+  );
+  const primaryMember = selectedMembers[0];
+  const selectedNamesTitle =
+    selectedIds.length > 1
+      ? selectedMembers.map((member) => member.name).join(", ") || undefined
+      : undefined;
 
   return (
     <PropertyPicker
       open={open}
-      onOpenChange={(next) => {
-        if (!disabled) setOpen(next);
-        if (!next) setQuery("");
-      }}
+      onOpenChange={handleOpenChange}
       searchable
       searchPlaceholder={t(($) => $.filters.search_placeholder)}
       onSearchChange={setQuery}
       width="w-56"
       align={align}
+      footer={
+        multiple ? (
+          <div className="flex items-center justify-between gap-2 px-1.5 py-0.5">
+            <span className="text-micro tabular-nums text-muted-foreground">
+              {t(($) => $.quick.picker_selected, { count: selectedIds.length })}
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() => handleOpenChange(false)}
+            >
+              {t(($) => $.quick.picker_done)}
+            </Button>
+          </div>
+        ) : undefined
+      }
       triggerRender={
         <button
           type="button"
           disabled={disabled}
+          title={selectedNamesTitle}
           aria-label={ariaLabel ?? t(($) => $.quick.assignee)}
           onClick={(event) => event.stopPropagation()}
           className={cn(
@@ -425,10 +461,29 @@ export function TodoAssigneePicker({
         />
       }
       trigger={
-        multiple && selectedIds.length > 1 ? (
+        selectedIds.length > 1 ? (
           <>
-            <User aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate">{placeholderLabel ?? t(($) => $.quick.add_assignee)}</span>
+            <span className="flex shrink-0 items-center -space-x-1.5">
+              {selectedIds.slice(0, 3).map((id) => {
+                const member = members.find((candidate) => candidate.user_id === id);
+                return (
+                  <span key={id} className="inline-flex rounded-full ring-2 ring-background">
+                    <ActorAvatar
+                      actorType="member"
+                      actorId={id}
+                      name={member?.name}
+                      size="xs"
+                      profileLink={false}
+                    />
+                  </span>
+                );
+              })}
+            </span>
+            <span className="truncate">
+              {primaryMember
+                ? `${primaryMember.name} +${selectedIds.length - 1}`
+                : t(($) => $.quick.assignees_count, { count: selectedIds.length })}
+            </span>
           </>
         ) : primaryMember ? (
           <>
@@ -452,16 +507,19 @@ export function TodoAssigneePicker({
       {filtered.map((member) => {
         const selected = selectedIds.includes(member.user_id);
         const isSelf = member.user_id === currentUserId;
+        const locked = multiple && minSelected > 0 && selected && selectedIds.length <= minSelected;
         return (
           <PickerItem
             key={member.user_id}
             selected={selected}
+            disabled={locked}
             onClick={() => {
+              if (locked) return;
               if (multiple && onToggleId) {
                 onToggleId(member.user_id);
               } else if (onSelectSingle) {
                 onSelectSingle(member.user_id);
-                setOpen(false);
+                handleOpenChange(false);
               }
             }}
           >

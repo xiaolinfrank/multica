@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -50,6 +51,7 @@ const (
 	todoDefaultLimit = 50
 	todoMaxLimit     = 200
 	todoMaxTitleLen  = 140
+	todoMaxAssignees = 50
 )
 
 var todoPriorities = map[string]bool{
@@ -61,18 +63,27 @@ var todoSourceTypes = map[string]bool{
 	"meeting": true, "chat": true, "agent_cli": true,
 }
 
+type TodoAssigneeResponse struct {
+	UserID          string  `json:"user_id"`
+	CompletedAt     *string `json:"completed_at"`
+	CompletedByType *string `json:"completed_by_type"`
+	CompletedByID   *string `json:"completed_by_id"`
+}
+
 type TodoItemResponse struct {
-	ID                     string  `json:"id"`
-	WorkspaceID            string  `json:"workspace_id"`
-	Title                  string  `json:"title"`
-	Notes                  string  `json:"notes"`
-	Status                 string  `json:"status"`
-	Priority               string  `json:"priority"`
-	DueDate                *string `json:"due_date"`
-	Position               float64 `json:"position"`
-	Visibility             string  `json:"visibility"`
-	AssigneeUserID         string  `json:"assignee_user_id"`
-	CreatorType            string  `json:"creator_type"`
+	ID                     string                 `json:"id"`
+	WorkspaceID            string                 `json:"workspace_id"`
+	Title                  string                 `json:"title"`
+	Notes                  string                 `json:"notes"`
+	Status                 string                 `json:"status"`
+	Priority               string                 `json:"priority"`
+	DueDate                *string                `json:"due_date"`
+	Position               float64                `json:"position"`
+	Visibility             string                 `json:"visibility"`
+	AssigneeUserID         string                 `json:"assignee_user_id"`
+	AssigneeUserIDs        []string               `json:"assignee_user_ids"`
+	Assignees              []TodoAssigneeResponse `json:"assignees"`
+	CreatorType            string                 `json:"creator_type"`
 	CreatorID              string  `json:"creator_id"`
 	SourceTaskID           *string `json:"source_task_id"`
 	CompletedByType        *string `json:"completed_by_type"`
@@ -219,7 +230,48 @@ func todoRecordFromItem(item db.TodoItem) todoRecord {
 	}
 }
 
-func todoResponseFromRecord(rec todoRecord, issuePrefix string) TodoItemResponse {
+func todoAssigneesFallback(rec todoRecord) []db.TodoItemAssignee {
+	if !rec.AssigneeUserID.Valid {
+		return nil
+	}
+	row := db.TodoItemAssignee{
+		TodoID:      rec.ID,
+		WorkspaceID: rec.WorkspaceID,
+		UserID:      rec.AssigneeUserID,
+		Position:    0,
+	}
+	if rec.Status == todoStatusDone {
+		if rec.CompletedAt.Valid {
+			row.CompletedAt = rec.CompletedAt
+		} else {
+			row.CompletedAt = rec.UpdatedAt
+		}
+		row.CompletedByType = rec.CompletedByType
+		row.CompletedByID = rec.CompletedByID
+	}
+	return []db.TodoItemAssignee{row}
+}
+
+func todoResponseFromRecord(rec todoRecord, assignees []db.TodoItemAssignee, issuePrefix string) TodoItemResponse {
+	if len(assignees) == 0 {
+		assignees = todoAssigneesFallback(rec)
+	}
+	assigneeIDs := make([]string, len(assignees))
+	assigneeResps := make([]TodoAssigneeResponse, len(assignees))
+	for i, a := range assignees {
+		uid := uuidToString(a.UserID)
+		assigneeIDs[i] = uid
+		assigneeResps[i] = TodoAssigneeResponse{
+			UserID:          uid,
+			CompletedAt:     timestampToPtr(a.CompletedAt),
+			CompletedByType: textToPtr(a.CompletedByType),
+			CompletedByID:   uuidToPtr(a.CompletedByID),
+		}
+	}
+	primaryAssignee := uuidToString(rec.AssigneeUserID)
+	if len(assigneeIDs) > 0 {
+		primaryAssignee = assigneeIDs[0]
+	}
 	resp := TodoItemResponse{
 		ID:                    uuidToString(rec.ID),
 		WorkspaceID:           uuidToString(rec.WorkspaceID),
@@ -230,7 +282,9 @@ func todoResponseFromRecord(rec todoRecord, issuePrefix string) TodoItemResponse
 		DueDate:               dateToPtr(rec.DueDate),
 		Position:              rec.Position,
 		Visibility:            rec.Visibility,
-		AssigneeUserID:        uuidToString(rec.AssigneeUserID),
+		AssigneeUserID:        primaryAssignee,
+		AssigneeUserIDs:       assigneeIDs,
+		Assignees:             assigneeResps,
 		CreatorType:           rec.CreatorType,
 		CreatorID:             uuidToString(rec.CreatorID),
 		SourceTaskID:          uuidToPtr(rec.SourceTaskID),
@@ -271,6 +325,89 @@ func todoResponseFromRecord(rec todoRecord, issuePrefix string) TodoItemResponse
 	}
 	resp.PromotedIssueTitle = textToPtr(rec.PromotedIssueTitle)
 	return resp
+}
+
+func (h *Handler) loadTodoAssigneesMap(ctx context.Context, wsUUID pgtype.UUID, todoIDs []pgtype.UUID) (map[[16]byte][]db.TodoItemAssignee, error) {
+	out := make(map[[16]byte][]db.TodoItemAssignee, len(todoIDs))
+	if len(todoIDs) == 0 {
+		return out, nil
+	}
+	rows, err := h.Queries.ListTodoItemAssigneesByTodoIDs(ctx, db.ListTodoItemAssigneesByTodoIDsParams{
+		WorkspaceID: wsUUID,
+		TodoIds:     todoIDs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.TodoID.Bytes] = append(out[row.TodoID.Bytes], row)
+	}
+	return out, nil
+}
+
+func (h *Handler) loadTodoAssignees(ctx context.Context, item db.TodoItem) ([]db.TodoItemAssignee, error) {
+	rows, err := h.Queries.ListTodoItemAssignees(ctx, db.ListTodoItemAssigneesParams{
+		WorkspaceID: item.WorkspaceID,
+		TodoID:      item.ID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return todoAssigneesFallback(todoRecordFromItem(item)), nil
+	}
+	return rows, nil
+}
+
+func seedLegacyTodoAssigneeIfMissing(ctx context.Context, qtx *db.Queries, item db.TodoItem) ([]db.TodoItemAssignee, error) {
+	rows, err := qtx.ListTodoItemAssignees(ctx, db.ListTodoItemAssigneesParams{
+		WorkspaceID: item.WorkspaceID,
+		TodoID:      item.ID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) > 0 || !item.AssigneeUserID.Valid {
+		return rows, nil
+	}
+	var completedAt pgtype.Timestamptz
+	var completedByType pgtype.Text
+	var completedByID pgtype.UUID
+	if item.Status == todoStatusDone {
+		completedAt = item.CompletedAt
+		if !completedAt.Valid {
+			completedAt = item.UpdatedAt
+		}
+		completedByType = item.CompletedByType
+		completedByID = item.CompletedByID
+	}
+	if err := qtx.SeedTodoItemAssignee(ctx, db.SeedTodoItemAssigneeParams{
+		TodoID:          item.ID,
+		WorkspaceID:     item.WorkspaceID,
+		UserID:          item.AssigneeUserID,
+		Position:        0,
+		CompletedAt:     completedAt,
+		CompletedByType: completedByType,
+		CompletedByID:   completedByID,
+	}); err != nil {
+		return nil, err
+	}
+	return qtx.ListTodoItemAssignees(ctx, db.ListTodoItemAssigneesParams{
+		WorkspaceID: item.WorkspaceID,
+		TodoID:      item.ID,
+	})
+}
+
+func todoAllAssigneesDone(assignees []db.TodoItemAssignee) bool {
+	if len(assignees) == 0 {
+		return false
+	}
+	for _, a := range assignees {
+		if !a.CompletedAt.Valid {
+			return false
+		}
+	}
+	return true
 }
 
 func todoSummaryFromRow(row db.GetTodoSummaryRow) TodoSummaryResponse {
@@ -344,15 +481,34 @@ func todoVisibleTo(item db.TodoItem, actorType, actorID string) bool {
 	return actorType == "member" && item.CreatorType == "member" && uuidToString(item.CreatorID) == actorID
 }
 
-// todoEditableBy is the write rule: humans who are the assignee, the human
+func todoHasAssignee(assignees []db.TodoItemAssignee, actorID string) bool {
+	for _, a := range assignees {
+		if uuidToString(a.UserID) == actorID {
+			return true
+		}
+	}
+	return false
+}
+
+func todoIsCreatorOrAdmin(item db.TodoItem, actorType, actorID string, member db.Member) bool {
+	if actorType != "member" {
+		return false
+	}
+	if item.CreatorType == "member" && uuidToString(item.CreatorID) == actorID {
+		return true
+	}
+	return roleAllowed(member.Role, "owner", "admin")
+}
+
+// todoEditableBy is the write rule: humans who are an assignee, the human
 // creator or a workspace owner/admin; agents only their own still-open item.
-func todoEditableBy(item db.TodoItem, actorType, actorID string, member db.Member) bool {
+func todoEditableBy(item db.TodoItem, assignees []db.TodoItemAssignee, actorType, actorID string, member db.Member) bool {
 	if actorType == "agent" {
 		return item.CreatorType == "agent" &&
 			uuidToString(item.CreatorID) == actorID &&
 			item.Status == todoStatusOpen
 	}
-	if uuidToString(item.AssigneeUserID) == actorID {
+	if todoHasAssignee(assignees, actorID) {
 		return true
 	}
 	if item.CreatorType == "member" && uuidToString(item.CreatorID) == actorID {
@@ -363,11 +519,11 @@ func todoEditableBy(item db.TodoItem, actorType, actorID string, member db.Membe
 
 // todoCompletableBy is narrower than todoEditableBy: every human with edit
 // rights may complete or reopen, but no agent may.
-func todoCompletableBy(item db.TodoItem, actorType, actorID string, member db.Member) bool {
+func todoCompletableBy(item db.TodoItem, assignees []db.TodoItemAssignee, actorType, actorID string, member db.Member) bool {
 	if actorType != "member" {
 		return false
 	}
-	if uuidToString(item.AssigneeUserID) == actorID {
+	if todoHasAssignee(assignees, actorID) {
 		return true
 	}
 	if item.CreatorType == "member" && uuidToString(item.CreatorID) == actorID {
@@ -398,10 +554,10 @@ func (h *Handler) publishTodoEvent(eventType string, ctx todoRequestContext, res
 	h.Bus.Publish(event)
 }
 
-// deliverTodoAssigned notifies the assignee. Best effort: the write already
+// deliverTodoAssigned notifies an assignee. Best effort: the write already
 // stands, and an inbox failure must not turn a successful create into a 500.
-func (h *Handler) deliverTodoAssigned(ctx context.Context, item db.TodoItem, actorType, actorID string) {
-	recipientID := uuidToString(item.AssigneeUserID)
+func (h *Handler) deliverTodoAssigned(ctx context.Context, item db.TodoItem, assigneeID pgtype.UUID, actorType, actorID string) {
+	recipientID := uuidToString(assigneeID)
 	if recipientID == "" || recipientID == actorID {
 		return
 	}
@@ -416,7 +572,7 @@ func (h *Handler) deliverTodoAssigned(ctx context.Context, item db.TodoItem, act
 		ID:            dbid.NewV7(),
 		WorkspaceID:   item.WorkspaceID,
 		RecipientType: "member",
-		RecipientID:   item.AssigneeUserID,
+		RecipientID:   assigneeID,
 		Type:          "todo_assigned",
 		Severity:      "info",
 		IssueID:       item.LinkedIssueID,
@@ -725,7 +881,15 @@ func (h *Handler) respondTodo(w http.ResponseWriter, r *http.Request, ctx todoRe
 		writeError(w, http.StatusInternalServerError, "failed to load todo")
 		return false
 	}
-	resp := todoResponseFromRecord(todoRecordFromGetRow(row), ctx.prefix)
+	assignees, err := h.Queries.ListTodoItemAssignees(r.Context(), db.ListTodoItemAssigneesParams{
+		WorkspaceID: item.WorkspaceID,
+		TodoID:      item.ID,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load todo assignees")
+		return false
+	}
+	resp := todoResponseFromRecord(todoRecordFromGetRow(row), assignees, ctx.prefix)
 	if eventType != "" {
 		h.publishTodoEvent(eventType, ctx, resp)
 	}
@@ -960,9 +1124,18 @@ func (h *Handler) ListTodos(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load todo summary")
 		return
 	}
+	todoIDs := make([]pgtype.UUID, len(rows))
+	for i, row := range rows {
+		todoIDs[i] = row.ID
+	}
+	assigneesByTodo, err := h.loadTodoAssigneesMap(r.Context(), ctx.wsUUID, todoIDs)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load todo assignees")
+		return
+	}
 	todos := make([]TodoItemResponse, len(rows))
 	for i, row := range rows {
-		todos[i] = todoResponseFromRecord(todoRecordFromListRow(row), ctx.prefix)
+		todos[i] = todoResponseFromRecord(todoRecordFromListRow(row), assigneesByTodo[row.ID.Bytes], ctx.prefix)
 	}
 	writeJSON(w, http.StatusOK, ListTodosResponse{
 		Todos:   todos,
@@ -973,21 +1146,63 @@ func (h *Handler) ListTodos(w http.ResponseWriter, r *http.Request) {
 }
 
 type createTodoRequest struct {
-	Title               string  `json:"title"`
-	Notes               *string `json:"notes"`
-	AssigneeUserID      *string `json:"assignee_user_id"`
-	Priority            *string `json:"priority"`
-	DueDate             *string `json:"due_date"`
-	Visibility          *string `json:"visibility"`
-	ProjectID           *string `json:"project_id"`
-	ModuleID            *string `json:"module_id"`
-	LinkedIssueID       *string `json:"linked_issue_id"`
-	SourceCommentID     *string `json:"source_comment_id"`
-	LinkedMeetingID     *string `json:"linked_meeting_id"`
-	LinkedWorkItemID    *string `json:"linked_work_item_id"`
-	LinkedCockpitNodeID *string `json:"linked_cockpit_node_id"`
-	SourceType          *string `json:"source_type"`
-	IdempotencyKey      *string `json:"idempotency_key"`
+	Title               string    `json:"title"`
+	Notes               *string   `json:"notes"`
+	AssigneeUserID      *string   `json:"assignee_user_id"`
+	AssigneeUserIDs     *[]string `json:"assignee_user_ids"`
+	Priority            *string   `json:"priority"`
+	DueDate             *string   `json:"due_date"`
+	Visibility          *string   `json:"visibility"`
+	ProjectID           *string   `json:"project_id"`
+	ModuleID            *string   `json:"module_id"`
+	LinkedIssueID       *string   `json:"linked_issue_id"`
+	SourceCommentID     *string   `json:"source_comment_id"`
+	LinkedMeetingID     *string   `json:"linked_meeting_id"`
+	LinkedWorkItemID    *string   `json:"linked_work_item_id"`
+	LinkedCockpitNodeID *string   `json:"linked_cockpit_node_id"`
+	SourceType          *string   `json:"source_type"`
+	IdempotencyKey      *string   `json:"idempotency_key"`
+}
+
+func resolveSingleTodoAssignee(w http.ResponseWriter, ctx todoRequestContext, raw, fieldName string) (pgtype.UUID, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "me" {
+		if !ctx.isHuman() {
+			writeError(w, http.StatusBadRequest, fieldName+" \"me\" is only valid for human members")
+			return pgtype.UUID{}, false
+		}
+		return ctx.viewerUUID, true
+	}
+	return parseUUIDOrBadRequest(w, trimmed, fieldName)
+}
+
+func resolveTodoAssigneeList(w http.ResponseWriter, ctx todoRequestContext, rawList []string) ([]pgtype.UUID, bool) {
+	if len(rawList) == 0 {
+		writeError(w, http.StatusBadRequest, "at least one assignee is required")
+		return nil, false
+	}
+	resolved := make([]pgtype.UUID, 0, len(rawList))
+	seen := make(map[[16]byte]bool, len(rawList))
+	for _, raw := range rawList {
+		id, ok := resolveSingleTodoAssignee(w, ctx, raw, "assignee_user_ids")
+		if !ok {
+			return nil, false
+		}
+		if seen[id.Bytes] {
+			continue
+		}
+		seen[id.Bytes] = true
+		resolved = append(resolved, id)
+	}
+	if len(resolved) == 0 {
+		writeError(w, http.StatusBadRequest, "at least one assignee is required")
+		return nil, false
+	}
+	if len(resolved) > todoMaxAssignees {
+		writeError(w, http.StatusBadRequest, "too many assignees (maximum 50)")
+		return nil, false
+	}
+	return resolved, true
 }
 
 // todoAssignee validates the assignee is a non-guest member of the workspace.
@@ -1225,42 +1440,54 @@ func (h *Handler) CreateTodo(w http.ResponseWriter, r *http.Request) {
 	}
 	effectiveProject := effectiveTodoProject(linkedIssueProject, ownership.projectID)
 
-	// The assignee defaults to the acting human. Agents must name one.
-	assigneeID := ctx.viewerUUID
-	if !ctx.isHuman() {
-		if req.AssigneeUserID == nil || *req.AssigneeUserID == "" {
-			writeError(w, http.StatusBadRequest, "assignee_user_id is required for agents")
+	// Resolve assignees: defaults to the acting human; agents must name at least one.
+	var assignees []pgtype.UUID
+	switch {
+	case req.AssigneeUserIDs != nil:
+		assignees, ok = resolveTodoAssigneeList(w, ctx, *req.AssigneeUserIDs)
+		if !ok {
 			return
 		}
-	}
-	if req.AssigneeUserID != nil && *req.AssigneeUserID != "" {
-		if *req.AssigneeUserID == "me" {
-			if !ctx.isHuman() {
-				writeError(w, http.StatusBadRequest, "assignee_user_id \"me\" is only valid for human members")
-				return
-			}
-			assigneeID = ctx.viewerUUID
-		} else {
-			assigneeID, ok = parseUUIDOrBadRequest(w, *req.AssigneeUserID, "assignee_user_id")
+		if req.AssigneeUserID != nil && strings.TrimSpace(*req.AssigneeUserID) != "" {
+			single, ok := resolveSingleTodoAssignee(w, ctx, *req.AssigneeUserID, "assignee_user_id")
 			if !ok {
 				return
 			}
+			if single != assignees[0] {
+				writeError(w, http.StatusBadRequest, "assignee_user_id conflicts with assignee_user_ids")
+				return
+			}
 		}
+	case req.AssigneeUserID != nil && strings.TrimSpace(*req.AssigneeUserID) != "":
+		single, ok := resolveSingleTodoAssignee(w, ctx, *req.AssigneeUserID, "assignee_user_id")
+		if !ok {
+			return
+		}
+		assignees = []pgtype.UUID{single}
+	default:
+		if !ctx.isHuman() {
+			writeError(w, http.StatusBadRequest, "assignee_user_id or assignee_user_ids is required for agents")
+			return
+		}
+		assignees = []pgtype.UUID{ctx.viewerUUID}
 	}
-	if visibility == todoVisibilityPrivate && uuidToString(assigneeID) != ctx.actorID {
+
+	if visibility == todoVisibilityPrivate && (!ctx.isHuman() || len(assignees) != 1 || uuidToString(assignees[0]) != ctx.actorID) {
 		writeError(w, http.StatusBadRequest, "a private todo can only be assigned to its creator")
 		return
 	}
-	if _, found := h.todoAssignee(r.Context(), ctx.wsUUID, uuidToString(assigneeID)); !found {
-		writeError(w, http.StatusBadRequest, "assignee_user_id does not refer to a non-guest member of this workspace")
-		return
-	}
-	if allowed, err := h.todoAssigneeCanSeeProject(r.Context(), ctx.wsUUID, assigneeID, effectiveProject); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to resolve project access")
-		return
-	} else if !allowed {
-		writeError(w, http.StatusBadRequest, "assignee cannot access the todo's project")
-		return
+	for _, assigneeID := range assignees {
+		if _, found := h.todoAssignee(r.Context(), ctx.wsUUID, uuidToString(assigneeID)); !found {
+			writeError(w, http.StatusBadRequest, "assignee_user_id does not refer to a non-guest member of this workspace")
+			return
+		}
+		if allowed, err := h.todoAssigneeCanSeeProject(r.Context(), ctx.wsUUID, assigneeID, effectiveProject); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to resolve project access")
+			return
+		} else if !allowed {
+			writeError(w, http.StatusBadRequest, "assignee cannot access the todo's project")
+			return
+		}
 	}
 
 	if req.IdempotencyKey != nil && strings.TrimSpace(*req.IdempotencyKey) != "" {
@@ -1322,7 +1549,7 @@ func (h *Handler) CreateTodo(w http.ResponseWriter, r *http.Request) {
 		DueDate:             dueDate,
 		Position:            maxPos + 1000,
 		Visibility:          strToText(visibility),
-		AssigneeUserID:      assigneeID,
+		AssigneeUserID:      assignees[0],
 		CreatorType:         ctx.actorType,
 		CreatorID:           parseUUID(ctx.actorID),
 		SourceType:          strToText(sourceType),
@@ -1345,8 +1572,18 @@ func (h *Handler) CreateTodo(w http.ResponseWriter, r *http.Request) {
 		params.IdempotencyKey = strToText(*req.IdempotencyKey)
 	}
 
-	item, err := h.Queries.CreateTodoItem(r.Context(), params)
+	tx, err := h.TxStarter.Begin(r.Context())
 	if err != nil {
+		slog.Warn("create todo begin tx failed", append(logger.RequestAttrs(r), "error", err)...)
+		writeError(w, http.StatusInternalServerError, "failed to create todo")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	qtx := h.Queries.WithTx(tx)
+
+	item, err := qtx.CreateTodoItem(r.Context(), params)
+	if err != nil {
+		_ = tx.Rollback(r.Context())
 		// A concurrent retry with the same idempotency key loses the unique
 		// index race; return the row the winner wrote.
 		if req.IdempotencyKey != nil && isUniqueViolation(err) {
@@ -1366,30 +1603,50 @@ func (h *Handler) CreateTodo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create todo")
 		return
 	}
-	h.deliverTodoAssigned(r.Context(), item, ctx.actorType, ctx.actorID)
+	for idx, assigneeID := range assignees {
+		if _, err := qtx.UpsertTodoItemAssignee(r.Context(), db.UpsertTodoItemAssigneeParams{
+			TodoID:      item.ID,
+			WorkspaceID: item.WorkspaceID,
+			UserID:      assigneeID,
+			Position:    int32(idx),
+		}); err != nil {
+			slog.Warn("create todo assignees failed", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to create todo")
+			return
+		}
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		slog.Warn("create todo commit failed", append(logger.RequestAttrs(r), "error", err)...)
+		writeError(w, http.StatusInternalServerError, "failed to create todo")
+		return
+	}
+	for _, assigneeID := range assignees {
+		h.deliverTodoAssigned(r.Context(), item, assigneeID, ctx.actorType, ctx.actorID)
+	}
 	h.respondTodo(w, r, ctx, item, http.StatusCreated, protocol.EventTodoCreated)
 }
 
 type updateTodoRequest struct {
-	Title                    *string  `json:"title"`
-	Notes                    *string  `json:"notes"`
-	Priority                 *string  `json:"priority"`
-	DueDate                  *string  `json:"due_date"`
-	ClearDueDate             bool     `json:"clear_due_date"`
-	AssigneeUserID           *string  `json:"assignee_user_id"`
-	Visibility               *string  `json:"visibility"`
-	ProjectID                *string  `json:"project_id"`
-	ClearProjectID           bool     `json:"clear_project_id"`
-	ModuleID                 *string  `json:"module_id"`
-	ClearModuleID            bool     `json:"clear_module_id"`
-	LinkedIssueID            *string  `json:"linked_issue_id"`
-	ClearLinkedIssueID       bool     `json:"clear_linked_issue_id"`
-	LinkedWorkItemID         *string  `json:"linked_work_item_id"`
-	ClearLinkedWorkItemID    bool     `json:"clear_linked_work_item_id"`
-	LinkedCockpitNodeID      *string  `json:"linked_cockpit_node_id"`
-	ClearLinkedCockpitNodeID bool     `json:"clear_linked_cockpit_node_id"`
-	Position                 *float64 `json:"position"`
-	ExpectedRevision         *int64   `json:"expected_revision"`
+	Title                    *string   `json:"title"`
+	Notes                    *string   `json:"notes"`
+	Priority                 *string   `json:"priority"`
+	DueDate                  *string   `json:"due_date"`
+	ClearDueDate             bool      `json:"clear_due_date"`
+	AssigneeUserID           *string   `json:"assignee_user_id"`
+	AssigneeUserIDs          *[]string `json:"assignee_user_ids"`
+	Visibility               *string   `json:"visibility"`
+	ProjectID                *string   `json:"project_id"`
+	ClearProjectID           bool      `json:"clear_project_id"`
+	ModuleID                 *string   `json:"module_id"`
+	ClearModuleID            bool      `json:"clear_module_id"`
+	LinkedIssueID            *string   `json:"linked_issue_id"`
+	ClearLinkedIssueID       bool      `json:"clear_linked_issue_id"`
+	LinkedWorkItemID         *string   `json:"linked_work_item_id"`
+	ClearLinkedWorkItemID    bool      `json:"clear_linked_work_item_id"`
+	LinkedCockpitNodeID      *string   `json:"linked_cockpit_node_id"`
+	ClearLinkedCockpitNodeID bool      `json:"clear_linked_cockpit_node_id"`
+	Position                 *float64  `json:"position"`
+	ExpectedRevision         *int64    `json:"expected_revision"`
 }
 
 func (h *Handler) GetTodo(w http.ResponseWriter, r *http.Request) {
@@ -1413,7 +1670,12 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !todoEditableBy(item, ctx.actorType, ctx.actorID, ctx.member) {
+	currentAssignees, err := h.loadTodoAssignees(r.Context(), item)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load todo assignees")
+		return
+	}
+	if !todoEditableBy(item, currentAssignees, ctx.actorType, ctx.actorID, ctx.member) {
 		writeError(w, http.StatusForbidden, "you cannot edit this todo")
 		return
 	}
@@ -1467,7 +1729,7 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 		params.Position = pgtype.Float8{Float64: *req.Position, Valid: true}
 	}
 
-	// Effective visibility/assignee after this patch, used for the privacy and
+	// Effective visibility/assignees after this patch, used for the privacy and
 	// project-access checks.
 	nextVisibility := item.Visibility
 	if req.Visibility != nil {
@@ -1479,19 +1741,37 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	nextAssignee := item.AssigneeUserID
-	if req.AssigneeUserID != nil {
-		if *req.AssigneeUserID == "me" {
-			if !ctx.isHuman() {
-				writeError(w, http.StatusBadRequest, "assignee_user_id \"me\" is only valid for human members")
-				return
-			}
-			nextAssignee = ctx.viewerUUID
-		} else {
-			nextAssignee, ok = parseUUIDOrBadRequest(w, *req.AssigneeUserID, "assignee_user_id")
+	hasAssigneeChange := req.AssigneeUserIDs != nil || req.AssigneeUserID != nil
+	var nextAssignees []pgtype.UUID
+	switch {
+	case req.AssigneeUserIDs != nil:
+		nextAssignees, ok = resolveTodoAssigneeList(w, ctx, *req.AssigneeUserIDs)
+		if !ok {
+			return
+		}
+		if req.AssigneeUserID != nil && strings.TrimSpace(*req.AssigneeUserID) != "" {
+			single, ok := resolveSingleTodoAssignee(w, ctx, *req.AssigneeUserID, "assignee_user_id")
 			if !ok {
 				return
 			}
+			if single != nextAssignees[0] {
+				writeError(w, http.StatusBadRequest, "assignee_user_id conflicts with assignee_user_ids")
+				return
+			}
+		}
+	case req.AssigneeUserID != nil:
+		single, ok := resolveSingleTodoAssignee(w, ctx, *req.AssigneeUserID, "assignee_user_id")
+		if !ok {
+			return
+		}
+		nextAssignees = []pgtype.UUID{single}
+	default:
+		nextAssignees = make([]pgtype.UUID, 0, len(currentAssignees))
+		for _, a := range currentAssignees {
+			nextAssignees = append(nextAssignees, a.UserID)
+		}
+		if len(nextAssignees) == 0 && item.AssigneeUserID.Valid {
+			nextAssignees = []pgtype.UUID{item.AssigneeUserID}
 		}
 	}
 	if nextVisibility == todoVisibilityPrivate {
@@ -1499,7 +1779,7 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "agents cannot create private todos")
 			return
 		}
-		if item.CreatorType != "member" || uuidToString(item.CreatorID) != uuidToString(nextAssignee) {
+		if item.CreatorType != "member" || len(nextAssignees) != 1 || uuidToString(item.CreatorID) != uuidToString(nextAssignees[0]) {
 			writeError(w, http.StatusBadRequest, "a private todo can only be assigned to its creator")
 			return
 		}
@@ -1677,25 +1957,27 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	effectiveProject := effectiveTodoProject(issueProject, h.ownershipProject(r.Context(), ctx.wsUUID, next))
-	if req.AssigneeUserID != nil || req.ProjectID != nil || req.ClearProjectID ||
+	if hasAssigneeChange || req.ProjectID != nil || req.ClearProjectID ||
 		req.ModuleID != nil || req.ClearModuleID ||
 		req.LinkedIssueID != nil || req.ClearLinkedIssueID ||
 		req.LinkedWorkItemID != nil || req.ClearLinkedWorkItemID ||
 		req.LinkedCockpitNodeID != nil || req.ClearLinkedCockpitNodeID {
-		if _, found := h.todoAssignee(r.Context(), ctx.wsUUID, uuidToString(nextAssignee)); !found {
-			writeError(w, http.StatusBadRequest, "assignee_user_id does not refer to a non-guest member of this workspace")
-			return
-		}
-		if allowed, err := h.todoAssigneeCanSeeProject(r.Context(), ctx.wsUUID, nextAssignee, effectiveProject); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to resolve project access")
-			return
-		} else if !allowed {
-			writeError(w, http.StatusBadRequest, "assignee cannot access the todo's project")
-			return
+		for _, assigneeID := range nextAssignees {
+			if _, found := h.todoAssignee(r.Context(), ctx.wsUUID, uuidToString(assigneeID)); !found {
+				writeError(w, http.StatusBadRequest, "assignee_user_id does not refer to a non-guest member of this workspace")
+				return
+			}
+			if allowed, err := h.todoAssigneeCanSeeProject(r.Context(), ctx.wsUUID, assigneeID, effectiveProject); err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to resolve project access")
+				return
+			} else if !allowed {
+				writeError(w, http.StatusBadRequest, "assignee cannot access the todo's project")
+				return
+			}
 		}
 	}
-	if req.AssigneeUserID != nil {
-		params.AssigneeUserID = nextAssignee
+	if hasAssigneeChange {
+		params.AssigneeUserID = nextAssignees[0]
 	}
 	if req.Visibility != nil {
 		params.Visibility = strToText(nextVisibility)
@@ -1704,7 +1986,36 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 		params.LinkedIssueID = nextIssue
 	}
 
-	updated, err := h.Queries.UpdateTodoItem(r.Context(), params)
+	tx, err := h.TxStarter.Begin(r.Context())
+	if err != nil {
+		slog.Warn("update todo begin tx failed", append(logger.RequestAttrs(r), "error", err)...)
+		writeError(w, http.StatusInternalServerError, "failed to update todo")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	qtx := h.Queries.WithTx(tx)
+
+	if hasAssigneeChange {
+		locked, lockErr := qtx.LockTodoItemForUpdate(r.Context(), db.LockTodoItemForUpdateParams{
+			ID: item.ID, WorkspaceID: item.WorkspaceID,
+		})
+		if lockErr != nil {
+			if errors.Is(lockErr, pgx.ErrNoRows) {
+				writeError(w, http.StatusNotFound, "todo not found")
+				return
+			}
+			slog.Warn("update todo lock failed", append(logger.RequestAttrs(r), "error", lockErr)...)
+			writeError(w, http.StatusInternalServerError, "failed to update todo")
+			return
+		}
+		if _, err := seedLegacyTodoAssigneeIfMissing(r.Context(), qtx, locked); err != nil {
+			slog.Warn("update todo seed legacy assignee failed", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to update todo")
+			return
+		}
+	}
+
+	updated, err := qtx.UpdateTodoItem(r.Context(), params)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			if req.ExpectedRevision != nil {
@@ -1718,8 +2029,88 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update todo")
 		return
 	}
-	if req.AssigneeUserID != nil && uuidToString(nextAssignee) != uuidToString(item.AssigneeUserID) {
-		h.deliverTodoAssigned(r.Context(), updated, ctx.actorType, ctx.actorID)
+	if hasAssigneeChange {
+		for idx, assigneeID := range nextAssignees {
+			if _, err := qtx.UpsertTodoItemAssignee(r.Context(), db.UpsertTodoItemAssigneeParams{
+				TodoID:      updated.ID,
+				WorkspaceID: updated.WorkspaceID,
+				UserID:      assigneeID,
+				Position:    int32(idx),
+			}); err != nil {
+				slog.Warn("update todo upsert assignee failed", append(logger.RequestAttrs(r), "error", err)...)
+				writeError(w, http.StatusInternalServerError, "failed to update todo")
+				return
+			}
+		}
+		if err := qtx.DeleteRemovedTodoItemAssignees(r.Context(), db.DeleteRemovedTodoItemAssigneesParams{
+			WorkspaceID: updated.WorkspaceID,
+			TodoID:      updated.ID,
+			KeepUserIds: nextAssignees,
+		}); err != nil {
+			slog.Warn("update todo delete removed assignees failed", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to update todo")
+			return
+		}
+		if updated.Status != todoStatusCancelled {
+			afterAssignees, err := qtx.ListTodoItemAssignees(r.Context(), db.ListTodoItemAssigneesParams{
+				WorkspaceID: updated.WorkspaceID,
+				TodoID:      updated.ID,
+			})
+			if err != nil {
+				slog.Warn("update todo reload assignees failed", append(logger.RequestAttrs(r), "error", err)...)
+				writeError(w, http.StatusInternalServerError, "failed to update todo")
+				return
+			}
+			if todoAllAssigneesDone(afterAssignees) {
+				if updated.Status != todoStatusDone {
+					if !ctx.isHuman() {
+						writeError(w, http.StatusForbidden, "agents cannot complete human todos by removing incomplete assignees")
+						return
+					}
+					updated, err = qtx.CompleteTodoItem(r.Context(), db.CompleteTodoItemParams{
+						CompletedByType: ctx.actorType,
+						CompletedByID:   parseUUID(ctx.actorID),
+						ID:              updated.ID,
+						WorkspaceID:     updated.WorkspaceID,
+					})
+					if err != nil {
+						slog.Warn("update todo auto-complete failed", append(logger.RequestAttrs(r), "error", err)...)
+						writeError(w, http.StatusInternalServerError, "failed to update todo")
+						return
+					}
+				}
+			} else if updated.Status == todoStatusDone {
+				updated, err = qtx.ReopenTodoItem(r.Context(), db.ReopenTodoItemParams{
+					ID:          updated.ID,
+					WorkspaceID: updated.WorkspaceID,
+				})
+				if err != nil {
+					slog.Warn("update todo auto-reopen failed", append(logger.RequestAttrs(r), "error", err)...)
+					writeError(w, http.StatusInternalServerError, "failed to update todo")
+					return
+				}
+			}
+		}
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		slog.Warn("update todo commit failed", append(logger.RequestAttrs(r), "error", err)...)
+		writeError(w, http.StatusInternalServerError, "failed to update todo")
+		return
+	}
+
+	if hasAssigneeChange {
+		oldSet := make(map[[16]byte]bool, len(currentAssignees))
+		for _, a := range currentAssignees {
+			oldSet[a.UserID.Bytes] = true
+		}
+		for _, assigneeID := range nextAssignees {
+			if !oldSet[assigneeID.Bytes] {
+				h.deliverTodoAssigned(r.Context(), updated, assigneeID, ctx.actorType, ctx.actorID)
+			}
+		}
+	}
+	if item.Status != todoStatusDone && updated.Status == todoStatusDone {
+		h.deliverTodoCompleted(r.Context(), updated, ctx.actorType, ctx.actorID)
 	}
 	// If a previously workspace-visible todo became private, emit a content-free
 	// removal to workspace subscribers so other members drop it immediately.
@@ -1739,6 +2130,68 @@ func (h *Handler) UpdateTodo(w http.ResponseWriter, r *http.Request) {
 	h.respondTodo(w, r, ctx, updated, http.StatusOK, protocol.EventTodoUpdated)
 }
 
+type todoCompletionRequest struct {
+	AssigneeUserID *string `json:"assignee_user_id"`
+	All            bool    `json:"all"`
+}
+
+func (h *Handler) resolveTodoCompletionTarget(
+	w http.ResponseWriter,
+	r *http.Request,
+	ctx todoRequestContext,
+	item db.TodoItem,
+	assignees []db.TodoItemAssignee,
+	action string,
+) (applyAll bool, targetUUID pgtype.UUID, ok bool) {
+	var req todoCompletionRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return false, pgtype.UUID{}, false
+		}
+	}
+	if !ctx.isHuman() {
+		writeError(w, http.StatusForbidden, "agents cannot complete or reopen human todos")
+		return false, pgtype.UUID{}, false
+	}
+	if !todoCompletableBy(item, assignees, ctx.actorType, ctx.actorID, ctx.member) {
+		writeError(w, http.StatusForbidden, "you cannot "+action+" this todo")
+		return false, pgtype.UUID{}, false
+	}
+	hasTarget := req.AssigneeUserID != nil && strings.TrimSpace(*req.AssigneeUserID) != ""
+	if hasTarget && req.All {
+		writeError(w, http.StatusBadRequest, "cannot specify both assignee_user_id and all")
+		return false, pgtype.UUID{}, false
+	}
+	if hasTarget {
+		targetUUID, ok = resolveSingleTodoAssignee(w, ctx, *req.AssigneeUserID, "assignee_user_id")
+		if !ok {
+			return false, pgtype.UUID{}, false
+		}
+		if !todoHasAssignee(assignees, uuidToString(targetUUID)) {
+			writeError(w, http.StatusBadRequest, "assignee_user_id is not assigned to this todo")
+			return false, pgtype.UUID{}, false
+		}
+		if uuidToString(targetUUID) != ctx.actorID && !todoIsCreatorOrAdmin(item, ctx.actorType, ctx.actorID, ctx.member) {
+			writeError(w, http.StatusForbidden, "only the assignee, creator, or workspace admin can change another member's completion")
+			return false, pgtype.UUID{}, false
+		}
+		return false, targetUUID, true
+	}
+	if req.All {
+		if !todoIsCreatorOrAdmin(item, ctx.actorType, ctx.actorID, ctx.member) &&
+			!(len(assignees) == 1 && todoHasAssignee(assignees, ctx.actorID)) {
+			writeError(w, http.StatusForbidden, "only the creator or a workspace admin can update all assignees")
+			return false, pgtype.UUID{}, false
+		}
+		return true, pgtype.UUID{}, true
+	}
+	if todoHasAssignee(assignees, ctx.actorID) {
+		return false, ctx.viewerUUID, true
+	}
+	return true, pgtype.UUID{}, true
+}
+
 func (h *Handler) CompleteTodo(w http.ResponseWriter, r *http.Request) {
 	ctx, ok := h.loadTodoRequestContext(w, r)
 	if !ok {
@@ -1748,23 +2201,107 @@ func (h *Handler) CompleteTodo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !ctx.isHuman() {
-		writeError(w, http.StatusForbidden, "agents cannot complete or reopen human todos")
+	assignees, err := h.loadTodoAssignees(r.Context(), item)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load todo assignees")
 		return
 	}
-	if !todoCompletableBy(item, ctx.actorType, ctx.actorID, ctx.member) {
-		writeError(w, http.StatusForbidden, "you cannot complete this todo")
+	applyAll, targetUUID, ok := h.resolveTodoCompletionTarget(w, r, ctx, item, assignees, "complete")
+	if !ok {
 		return
 	}
-	updated, err := h.Queries.CompleteTodoItem(r.Context(), db.CompleteTodoItemParams{
-		CompletedByType: ctx.actorType, CompletedByID: parseUUID(ctx.actorID),
-		ID: item.ID, WorkspaceID: item.WorkspaceID,
+
+	tx, err := h.TxStarter.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to complete todo")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	qtx := h.Queries.WithTx(tx)
+
+	lockedItem, err := qtx.LockTodoItemForUpdate(r.Context(), db.LockTodoItemForUpdateParams{
+		ID:          item.ID,
+		WorkspaceID: item.WorkspaceID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "todo not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to complete todo")
+		return
+	}
+	if _, err := seedLegacyTodoAssigneeIfMissing(r.Context(), qtx, lockedItem); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to complete todo")
+		return
+	}
+	var rowsAffected int64
+	if applyAll {
+		rowsAffected, err = qtx.CompleteAllTodoItemAssignees(r.Context(), db.CompleteAllTodoItemAssigneesParams{
+			CompletedByType: ctx.actorType,
+			CompletedByID:   parseUUID(ctx.actorID),
+			WorkspaceID:     lockedItem.WorkspaceID,
+			TodoID:          lockedItem.ID,
+		})
+	} else {
+		rowsAffected, err = qtx.CompleteTodoItemAssignee(r.Context(), db.CompleteTodoItemAssigneeParams{
+			CompletedByType: ctx.actorType,
+			CompletedByID:   parseUUID(ctx.actorID),
+			WorkspaceID:     lockedItem.WorkspaceID,
+			TodoID:          lockedItem.ID,
+			UserID:          targetUUID,
+		})
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to complete todo")
+		return
+	}
+	afterAssignees, err := qtx.ListTodoItemAssignees(r.Context(), db.ListTodoItemAssigneesParams{
+		WorkspaceID: lockedItem.WorkspaceID,
+		TodoID:      lockedItem.ID,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to complete todo")
 		return
 	}
-	if item.Status != todoStatusDone {
+	updated := lockedItem
+	if todoAllAssigneesDone(afterAssignees) {
+		if lockedItem.Status != todoStatusDone {
+			updated, err = qtx.CompleteTodoItem(r.Context(), db.CompleteTodoItemParams{
+				CompletedByType: ctx.actorType,
+				CompletedByID:   parseUUID(ctx.actorID),
+				ID:              lockedItem.ID,
+				WorkspaceID:     lockedItem.WorkspaceID,
+			})
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to complete todo")
+				return
+			}
+		} else if rowsAffected > 0 {
+			updated, err = qtx.TouchTodoItemRevision(r.Context(), db.TouchTodoItemRevisionParams{
+				ID:          lockedItem.ID,
+				WorkspaceID: lockedItem.WorkspaceID,
+			})
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to complete todo")
+				return
+			}
+		}
+	} else if rowsAffected > 0 {
+		updated, err = qtx.TouchTodoItemRevision(r.Context(), db.TouchTodoItemRevisionParams{
+			ID:          lockedItem.ID,
+			WorkspaceID: lockedItem.WorkspaceID,
+		})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to complete todo")
+			return
+		}
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to complete todo")
+		return
+	}
+	if lockedItem.Status != todoStatusDone && updated.Status == todoStatusDone {
 		h.deliverTodoCompleted(r.Context(), updated, ctx.actorType, ctx.actorID)
 	}
 	h.respondTodo(w, r, ctx, updated, http.StatusOK, protocol.EventTodoUpdated)
@@ -1779,18 +2316,88 @@ func (h *Handler) ReopenTodo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !ctx.isHuman() {
-		writeError(w, http.StatusForbidden, "agents cannot complete or reopen human todos")
+	assignees, err := h.loadTodoAssignees(r.Context(), item)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load todo assignees")
 		return
 	}
-	if !todoCompletableBy(item, ctx.actorType, ctx.actorID, ctx.member) {
-		writeError(w, http.StatusForbidden, "you cannot reopen this todo")
+	applyAll, targetUUID, ok := h.resolveTodoCompletionTarget(w, r, ctx, item, assignees, "reopen")
+	if !ok {
 		return
 	}
-	updated, err := h.Queries.ReopenTodoItem(r.Context(), db.ReopenTodoItemParams{
-		ID: item.ID, WorkspaceID: item.WorkspaceID,
+
+	tx, err := h.TxStarter.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to reopen todo")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	qtx := h.Queries.WithTx(tx)
+
+	lockedItem, err := qtx.LockTodoItemForUpdate(r.Context(), db.LockTodoItemForUpdateParams{
+		ID:          item.ID,
+		WorkspaceID: item.WorkspaceID,
 	})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "todo not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to reopen todo")
+		return
+	}
+	if _, err := seedLegacyTodoAssigneeIfMissing(r.Context(), qtx, lockedItem); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to reopen todo")
+		return
+	}
+	var rowsAffected int64
+	if applyAll {
+		rowsAffected, err = qtx.ReopenAllTodoItemAssignees(r.Context(), db.ReopenAllTodoItemAssigneesParams{
+			WorkspaceID: lockedItem.WorkspaceID,
+			TodoID:      lockedItem.ID,
+		})
+	} else {
+		rowsAffected, err = qtx.ReopenTodoItemAssignee(r.Context(), db.ReopenTodoItemAssigneeParams{
+			WorkspaceID: lockedItem.WorkspaceID,
+			TodoID:      lockedItem.ID,
+			UserID:      targetUUID,
+		})
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to reopen todo")
+		return
+	}
+	afterAssignees, err := qtx.ListTodoItemAssignees(r.Context(), db.ListTodoItemAssigneesParams{
+		WorkspaceID: lockedItem.WorkspaceID,
+		TodoID:      lockedItem.ID,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to reopen todo")
+		return
+	}
+	updated := lockedItem
+	if !todoAllAssigneesDone(afterAssignees) {
+		if lockedItem.Status != todoStatusOpen {
+			updated, err = qtx.ReopenTodoItem(r.Context(), db.ReopenTodoItemParams{
+				ID:          lockedItem.ID,
+				WorkspaceID: lockedItem.WorkspaceID,
+			})
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to reopen todo")
+				return
+			}
+		} else if rowsAffected > 0 {
+			updated, err = qtx.TouchTodoItemRevision(r.Context(), db.TouchTodoItemRevisionParams{
+				ID:          lockedItem.ID,
+				WorkspaceID: lockedItem.WorkspaceID,
+			})
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to reopen todo")
+				return
+			}
+		}
+	}
+	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to reopen todo")
 		return
 	}
@@ -1824,7 +2431,12 @@ func (h *Handler) ReorderTodos(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if !todoEditableBy(item, ctx.actorType, ctx.actorID, ctx.member) {
+		assignees, err := h.loadTodoAssignees(r.Context(), item)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to load todo assignees")
+			return
+		}
+		if !todoEditableBy(item, assignees, ctx.actorType, ctx.actorID, ctx.member) {
 			continue
 		}
 		updated, err := h.Queries.SetTodoItemPosition(r.Context(), db.SetTodoItemPositionParams{
@@ -1836,7 +2448,7 @@ func (h *Handler) ReorderTodos(w http.ResponseWriter, r *http.Request) {
 		}
 		row, err := h.Queries.GetTodoItemByID(r.Context(), db.GetTodoItemByIDParams{ID: updated.ID, WorkspaceID: ctx.wsUUID})
 		if err == nil {
-			h.publishTodoEvent(protocol.EventTodoUpdated, ctx, todoResponseFromRecord(todoRecordFromGetRow(row), ctx.prefix))
+			h.publishTodoEvent(protocol.EventTodoUpdated, ctx, todoResponseFromRecord(todoRecordFromGetRow(row), assignees, ctx.prefix))
 		}
 		updatedCount++
 	}
@@ -1889,7 +2501,12 @@ func (h *Handler) PromoteTodo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !todoEditableBy(item, ctx.actorType, ctx.actorID, ctx.member) {
+	assignees, err := h.loadTodoAssignees(r.Context(), item)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load todo assignees")
+		return
+	}
+	if !todoEditableBy(item, assignees, ctx.actorType, ctx.actorID, ctx.member) {
 		writeError(w, http.StatusForbidden, "you cannot promote this todo")
 		return
 	}
@@ -1914,7 +2531,7 @@ func (h *Handler) PromoteTodo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"todo":  todoResponseFromRecord(todoRecordFromGetRow(row), ctx.prefix),
+			"todo":  todoResponseFromRecord(todoRecordFromGetRow(row), assignees, ctx.prefix),
 			"issue": issueToResponse(existing, ctx.prefix),
 		})
 		return
@@ -2042,13 +2659,42 @@ func (h *Handler) PromoteTodo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.MarkDone && item.Status != todoStatusDone {
-		updated, err := h.Queries.CompleteTodoItem(r.Context(), db.CompleteTodoItemParams{
-			CompletedByType: ctx.actorType, CompletedByID: parseUUID(ctx.actorID),
-			ID: item.ID, WorkspaceID: ctx.wsUUID,
-		})
-		if err == nil {
-			item = updated
-			h.deliverTodoCompleted(r.Context(), updated, ctx.actorType, ctx.actorID)
+		tx, txErr := h.TxStarter.Begin(r.Context())
+		if txErr == nil {
+			qtx := h.Queries.WithTx(tx)
+			locked, lockErr := qtx.LockTodoItemForUpdate(r.Context(), db.LockTodoItemForUpdateParams{
+				ID: item.ID, WorkspaceID: ctx.wsUUID,
+			})
+			var completeErr error
+			var updated db.TodoItem
+			if lockErr != nil {
+				completeErr = lockErr
+			} else if _, seedErr := seedLegacyTodoAssigneeIfMissing(r.Context(), qtx, locked); seedErr != nil {
+				completeErr = seedErr
+			} else {
+				_, completeErr = qtx.CompleteAllTodoItemAssignees(r.Context(), db.CompleteAllTodoItemAssigneesParams{
+					CompletedByType: ctx.actorType,
+					CompletedByID:   parseUUID(ctx.actorID),
+					WorkspaceID:     ctx.wsUUID,
+					TodoID:          locked.ID,
+				})
+			}
+			if completeErr == nil {
+				updated, completeErr = qtx.CompleteTodoItem(r.Context(), db.CompleteTodoItemParams{
+					CompletedByType: ctx.actorType, CompletedByID: parseUUID(ctx.actorID),
+					ID: item.ID, WorkspaceID: ctx.wsUUID,
+				})
+			}
+			if completeErr == nil {
+				if commitErr := tx.Commit(r.Context()); commitErr == nil {
+					item = updated
+					h.deliverTodoCompleted(r.Context(), updated, ctx.actorType, ctx.actorID)
+				} else {
+					_ = tx.Rollback(r.Context())
+				}
+			} else {
+				_ = tx.Rollback(r.Context())
+			}
 		}
 	}
 
@@ -2057,7 +2703,15 @@ func (h *Handler) PromoteTodo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load todo")
 		return
 	}
-	resp := todoResponseFromRecord(todoRecordFromGetRow(row), ctx.prefix)
+	reloadedAssignees, err := h.Queries.ListTodoItemAssignees(r.Context(), db.ListTodoItemAssigneesParams{
+		WorkspaceID: ctx.wsUUID,
+		TodoID:      item.ID,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load todo assignees")
+		return
+	}
+	resp := todoResponseFromRecord(todoRecordFromGetRow(row), reloadedAssignees, ctx.prefix)
 	h.publishTodoEvent(protocol.EventTodoUpdated, ctx, resp)
 	issue := issueToResponse(res.Issue, ctx.prefix)
 	h.fillStatusCategory(r.Context(), res.Issue.WorkspaceID, hidden, &issue)
@@ -2073,7 +2727,12 @@ func (h *Handler) DeleteTodo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !todoEditableBy(item, ctx.actorType, ctx.actorID, ctx.member) {
+	assignees, err := h.loadTodoAssignees(r.Context(), item)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load todo assignees")
+		return
+	}
+	if !todoEditableBy(item, assignees, ctx.actorType, ctx.actorID, ctx.member) {
 		writeError(w, http.StatusForbidden, "you cannot delete this todo")
 		return
 	}
@@ -2088,7 +2747,7 @@ func (h *Handler) DeleteTodo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete todo")
 		return
 	}
-	resp := todoResponseFromRecord(todoRecordFromGetRow(row), ctx.prefix)
+	resp := todoResponseFromRecord(todoRecordFromGetRow(row), assignees, ctx.prefix)
 	h.publishTodoEvent(protocol.EventTodoDeleted, ctx, resp)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -2097,18 +2756,62 @@ func (h *Handler) DeleteTodo(w http.ResponseWriter, r *http.Request) {
 
 var commentMentionLinkRe = regexp.MustCompile(`\[@?([^\]]+)\]\(mention://[a-z]+/[0-9a-fA-F-]+\)`)
 
-// commentTodoTitle builds the todo title from comment Markdown: mention links
-// become plain labels, a leading salutation naming the assignee is dropped,
-// whitespace collapses to one line, and the result is capped at 140 runes.
-func commentTodoTitle(content, assigneeName, identifier string) string {
+func stripLeadingMentionName(s string, sortedNames []string) (string, bool) {
+	for _, name := range sortedNames {
+		for _, prefix := range []string{"@" + name, name} {
+			if strings.HasPrefix(s, prefix) {
+				return strings.TrimSpace(strings.TrimLeft(s[len(prefix):], "、，,：: ")), true
+			}
+		}
+	}
+	return s, false
+}
+
+// commentTodoTitleForAssignees builds the todo title from comment Markdown:
+// mention links become plain labels, leading salutations naming any of the
+// assigned members (and connectors between consecutive leading mentions) are
+// dropped, whitespace collapses to one line, and the result is capped at 140
+// runes.
+func commentTodoTitleForAssignees(content string, assigneeNames []string, identifier string) string {
 	title := commentMentionLinkRe.ReplaceAllString(content, "$1")
 	title = strings.TrimSpace(title)
-	if assigneeName != "" {
-		for _, prefix := range []string{"@" + assigneeName, assigneeName} {
-			if strings.HasPrefix(title, prefix) {
-				title = strings.TrimSpace(strings.TrimLeft(title[len(prefix):], "，,：: "))
-				break
+	var names []string
+	seenName := map[string]bool{}
+	for _, n := range assigneeNames {
+		n = strings.TrimSpace(n)
+		if n != "" && !seenName[n] {
+			seenName[n] = true
+			names = append(names, n)
+		}
+	}
+	sort.Slice(names, func(i, j int) bool {
+		return len(names[i]) > len(names[j])
+	})
+	if len(names) > 0 {
+		strippedAny := false
+		for {
+			if next, ok := stripLeadingMentionName(title, names); ok {
+				title = next
+				strippedAny = true
+				continue
 			}
+			if strippedAny {
+				matchedConnector := false
+				for _, conn := range []string{"and ", "AND ", "And ", "& ", "和", "与"} {
+					if strings.HasPrefix(title, conn) {
+						afterConn := strings.TrimSpace(title[len(conn):])
+						if next, ok := stripLeadingMentionName(afterConn, names); ok {
+							title = next
+							matchedConnector = true
+							break
+						}
+					}
+				}
+				if matchedConnector {
+					continue
+				}
+			}
+			break
 		}
 	}
 	// Keep the first line, then the first sentence on it.
@@ -2133,12 +2836,20 @@ func commentTodoTitle(content, assigneeName, identifier string) string {
 	return title
 }
 
+func commentTodoTitle(content, assigneeName, identifier string) string {
+	if assigneeName == "" {
+		return commentTodoTitleForAssignees(content, nil, identifier)
+	}
+	return commentTodoTitleForAssignees(content, []string{assigneeName}, identifier)
+}
+
 // createTodosForCommentMentions is the single place comment @mentions turn
-// into todos. It deduplicates against (source_comment_id, assignee_user_id), so
-// a retry or an edit that introduces a new member never duplicates an existing
-// todo. It returns the created responses plus the member ids that received a
-// todo_assigned notification, which the comment:created listener skips when it
-// fans out `mentioned`.
+// into todos. Mentioning multiple non-suppressed human members in one comment
+// creates one multi-assignee todo; editing a comment later to add new members
+// appends them to the existing comment_mention todo while preserving existing
+// completion states. It returns the created/updated responses plus the member
+// ids that received a todo_assigned notification, which the comment:created
+// listener skips when it fans out `mentioned`.
 func (h *Handler) createTodosForCommentMentions(
 	ctx context.Context,
 	issue db.Issue,
@@ -2168,7 +2879,11 @@ func (h *Handler) createTodosForCommentMentions(
 		}
 	}
 
-	var candidates []pgtype.UUID
+	type commentTodoCandidate struct {
+		userID pgtype.UUID
+		member db.Member
+	}
+	var validCandidates []commentTodoCandidate
 	seen := map[[16]byte]bool{}
 	for _, mention := range util.ParseMentions(comment.Content) {
 		if mention.Type != "member" {
@@ -2190,9 +2905,60 @@ func (h *Handler) createTodosForCommentMentions(
 				continue
 			}
 		}
-		candidates = append(candidates, id)
+		member, found := h.todoAssignee(ctx, issue.WorkspaceID, uuidToString(id))
+		if !found {
+			continue
+		}
+		if issue.ProjectID.Valid {
+			allowed, err := h.todoAssigneeCanSeeProject(ctx, issue.WorkspaceID, id, issue.ProjectID)
+			if err != nil || !allowed {
+				continue
+			}
+		}
+		validCandidates = append(validCandidates, commentTodoCandidate{userID: id, member: member})
 	}
-	if len(candidates) == 0 {
+	if len(validCandidates) == 0 {
+		return nil, nil
+	}
+
+	existingTodos, err := h.Queries.ListCommentMentionTodoItems(ctx, db.ListCommentMentionTodoItemsParams{
+		WorkspaceID:     issue.WorkspaceID,
+		SourceCommentID: comment.ID,
+	})
+	if err != nil {
+		slog.Warn("comment todo dedup lookup failed", "comment_id", uuidToString(comment.ID), "error", err)
+		return nil, nil
+	}
+	alreadyAssigned := map[[16]byte]bool{}
+	if len(existingTodos) > 0 {
+		existingIDs := make([]pgtype.UUID, len(existingTodos))
+		for i, t := range existingTodos {
+			existingIDs[i] = t.ID
+		}
+		existingAssigneesMap, err := h.loadTodoAssigneesMap(ctx, issue.WorkspaceID, existingIDs)
+		if err != nil {
+			slog.Warn("comment todo assignees lookup failed", "comment_id", uuidToString(comment.ID), "error", err)
+			return nil, nil
+		}
+		for _, t := range existingTodos {
+			rows := existingAssigneesMap[t.ID.Bytes]
+			if len(rows) == 0 && t.AssigneeUserID.Valid {
+				alreadyAssigned[t.AssigneeUserID.Bytes] = true
+			}
+			for _, a := range rows {
+				alreadyAssigned[a.UserID.Bytes] = true
+			}
+		}
+	}
+
+	var newCandidates []commentTodoCandidate
+	for _, cand := range validCandidates {
+		if alreadyAssigned[cand.userID.Bytes] {
+			continue
+		}
+		newCandidates = append(newCandidates, cand)
+	}
+	if len(newCandidates) == 0 {
 		return nil, nil
 	}
 
@@ -2200,6 +2966,118 @@ func (h *Handler) createTodosForCommentMentions(
 	identifier := ""
 	if prefix != "" {
 		identifier = prefix + "-" + strconv.Itoa(int(issue.Number))
+	}
+	eventCtx := todoRequestContext{
+		workspaceID: uuidToString(issue.WorkspaceID),
+		wsUUID:      issue.WorkspaceID,
+		actorType:   authorType,
+		actorID:     authorID,
+	}
+
+	// Case A: comment already has a comment_mention todo; append newly mentioned
+	// members to existingTodos[0] while preserving existing completion states.
+	if len(existingTodos) > 0 {
+		target := existingTodos[0]
+		tx, err := h.TxStarter.Begin(ctx)
+		if err != nil {
+			slog.Warn("comment todo append begin tx failed", "comment_id", uuidToString(comment.ID), "error", err)
+			return nil, nil
+		}
+		defer tx.Rollback(ctx)
+		qtx := h.Queries.WithTx(tx)
+
+		lockedTarget, err := qtx.LockTodoItemForUpdate(ctx, db.LockTodoItemForUpdateParams{
+			ID:          target.ID,
+			WorkspaceID: target.WorkspaceID,
+		})
+		if err != nil {
+			slog.Warn("comment todo append lock failed", "comment_id", uuidToString(comment.ID), "error", err)
+			return nil, nil
+		}
+		curAssignees, err := seedLegacyTodoAssigneeIfMissing(ctx, qtx, lockedTarget)
+		if err != nil {
+			slog.Warn("comment todo append load assignees failed", "comment_id", uuidToString(comment.ID), "error", err)
+			return nil, nil
+		}
+		remaining := todoMaxAssignees - len(curAssignees)
+		if remaining <= 0 {
+			return nil, nil
+		}
+		if len(newCandidates) > remaining {
+			newCandidates = newCandidates[:remaining]
+		}
+		nextPos := int32(0)
+		for _, a := range curAssignees {
+			if a.Position >= nextPos {
+				nextPos = a.Position + 1
+			}
+		}
+		addedAssignees := make([]pgtype.UUID, 0, len(newCandidates))
+		for _, cand := range newCandidates {
+			if _, err := qtx.UpsertTodoItemAssignee(ctx, db.UpsertTodoItemAssigneeParams{
+				TodoID:      lockedTarget.ID,
+				WorkspaceID: lockedTarget.WorkspaceID,
+				UserID:      cand.userID,
+				Position:    nextPos,
+			}); err != nil {
+				slog.Warn("comment todo append assignee failed", "comment_id", uuidToString(comment.ID), "error", err)
+				return nil, nil
+			}
+			nextPos++
+			addedAssignees = append(addedAssignees, cand.userID)
+		}
+		var updated db.TodoItem
+		if lockedTarget.Status == todoStatusDone {
+			updated, err = qtx.ReopenTodoItem(ctx, db.ReopenTodoItemParams{
+				ID:          lockedTarget.ID,
+				WorkspaceID: lockedTarget.WorkspaceID,
+			})
+		} else {
+			updated, err = qtx.TouchTodoItemRevision(ctx, db.TouchTodoItemRevisionParams{
+				ID:          lockedTarget.ID,
+				WorkspaceID: lockedTarget.WorkspaceID,
+			})
+		}
+		if err != nil {
+			slog.Warn("comment todo append update failed", "comment_id", uuidToString(comment.ID), "error", err)
+			return nil, nil
+		}
+		if err := tx.Commit(ctx); err != nil {
+			slog.Warn("comment todo append commit failed", "comment_id", uuidToString(comment.ID), "error", err)
+			return nil, nil
+		}
+
+		finalAssignees, _ := h.Queries.ListTodoItemAssignees(ctx, db.ListTodoItemAssigneesParams{
+			WorkspaceID: issue.WorkspaceID,
+			TodoID:      updated.ID,
+		})
+		row, err := h.Queries.GetTodoItemByID(ctx, db.GetTodoItemByIDParams{ID: updated.ID, WorkspaceID: issue.WorkspaceID})
+		var resp TodoItemResponse
+		if err == nil {
+			resp = todoResponseFromRecord(todoRecordFromGetRow(row), finalAssignees, prefix)
+		} else {
+			resp = todoResponseFromRecord(todoRecordFromItem(updated), finalAssignees, prefix)
+		}
+		notified := make([]string, 0, len(addedAssignees))
+		for _, assigneeID := range addedAssignees {
+			notified = append(notified, uuidToString(assigneeID))
+			h.deliverTodoAssigned(ctx, updated, assigneeID, authorType, authorID)
+		}
+		h.publishTodoEvent(protocol.EventTodoUpdated, eventCtx, resp)
+		return []TodoItemResponse{resp}, notified
+	}
+
+	// Case B: new comment with 1 or more @members -> create one multi-assignee todo.
+	if len(newCandidates) > todoMaxAssignees {
+		newCandidates = newCandidates[:todoMaxAssignees]
+	}
+	assigneeNames := make([]string, 0, len(newCandidates))
+	newAssignees := make([]pgtype.UUID, 0, len(newCandidates))
+	for _, cand := range newCandidates {
+		newAssignees = append(newAssignees, cand.userID)
+		if user, err := h.Queries.GetUser(ctx, cand.member.UserID); err == nil && user.Name != "" {
+			assigneeNames = append(assigneeNames, user.Name)
+		}
 	}
 
 	position, err := h.Queries.GetMaxTodoItemPosition(ctx, issue.WorkspaceID)
@@ -2210,75 +3088,73 @@ func (h *Handler) createTodosForCommentMentions(
 	// A comment mention todo inherits the issue's complete Project + Module +
 	// Work Item + Cockpit Node ownership.
 	issueOwnership := h.ownershipFromIssue(ctx, issue.WorkspaceID, issue)
-	var created []TodoItemResponse
-	var notified []string
-	for _, assigneeID := range candidates {
-		member, found := h.todoAssignee(ctx, issue.WorkspaceID, uuidToString(assigneeID))
-		if !found {
-			continue
-		}
-		if issue.ProjectID.Valid {
-			allowed, err := h.todoAssigneeCanSeeProject(ctx, issue.WorkspaceID, assigneeID, issue.ProjectID)
-			if err != nil || !allowed {
-				continue
-			}
-		}
-		if _, err := h.Queries.GetTodoItemByCommentAndAssignee(ctx, db.GetTodoItemByCommentAndAssigneeParams{
-			WorkspaceID: issue.WorkspaceID, SourceCommentID: comment.ID, AssigneeUserID: assigneeID,
-		}); err == nil {
-			continue
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			slog.Warn("comment todo dedup lookup failed", "comment_id", uuidToString(comment.ID), "error", err)
-			continue
-		}
 
-		assigneeName := ""
-		if user, err := h.Queries.GetUser(ctx, member.UserID); err == nil {
-			assigneeName = user.Name
-		}
-		position += 1000
-		item, err := h.Queries.CreateTodoItem(ctx, db.CreateTodoItemParams{
-			ID:                  dbid.NewV7(),
-			WorkspaceID:         issue.WorkspaceID,
-			Title:               commentTodoTitle(comment.Content, assigneeName, identifier),
-			Priority:            strToText("none"),
-			Position:            position,
-			Visibility:          strToText(todoVisibilityWorkspace),
-			AssigneeUserID:      assigneeID,
-			CreatorType:         authorType,
-			CreatorID:           parseUUID(authorID),
-			SourceTaskID:        sourceTaskID,
-			SourceType:          strToText(todoSourceCommentMention),
-			ProjectID:           issueOwnership.projectID,
-			ModuleID:            issueOwnership.moduleID,
-			LinkedWorkItemID:    issueOwnership.workItemID,
-			LinkedCockpitNodeID: issueOwnership.cockpitNodeID,
-			LinkedIssueID:       issue.ID,
-			SourceCommentID:     comment.ID,
-		})
-		if err != nil {
-			if isUniqueViolation(err) {
-				continue
-			}
-			slog.Warn("comment todo creation failed", "comment_id", uuidToString(comment.ID), "error", err)
-			continue
-		}
-		row, err := h.Queries.GetTodoItemByID(ctx, db.GetTodoItemByIDParams{ID: item.ID, WorkspaceID: issue.WorkspaceID})
-		var resp TodoItemResponse
-		if err == nil {
-			resp = todoResponseFromRecord(todoRecordFromGetRow(row), prefix)
-		} else {
-			resp = todoResponseFromRecord(todoRecordFromItem(item), prefix)
-		}
-		created = append(created, resp)
-		notified = append(notified, uuidToString(assigneeID))
-		h.deliverTodoAssigned(ctx, item, authorType, authorID)
-		h.publishTodoEvent(protocol.EventTodoCreated, todoRequestContext{
-			workspaceID: uuidToString(issue.WorkspaceID),
-			wsUUID:      issue.WorkspaceID,
-			actorType:   authorType,
-			actorID:     authorID,
-		}, resp)
+	tx, err := h.TxStarter.Begin(ctx)
+	if err != nil {
+		slog.Warn("comment todo begin tx failed", "comment_id", uuidToString(comment.ID), "error", err)
+		return nil, nil
 	}
-	return created, notified
+	defer tx.Rollback(ctx)
+	qtx := h.Queries.WithTx(tx)
+
+	item, err := qtx.CreateTodoItem(ctx, db.CreateTodoItemParams{
+		ID:                  dbid.NewV7(),
+		WorkspaceID:         issue.WorkspaceID,
+		Title:               commentTodoTitleForAssignees(comment.Content, assigneeNames, identifier),
+		Priority:            strToText("none"),
+		Position:            position + 1000,
+		Visibility:          strToText(todoVisibilityWorkspace),
+		AssigneeUserID:      newAssignees[0],
+		CreatorType:         authorType,
+		CreatorID:           parseUUID(authorID),
+		SourceTaskID:        sourceTaskID,
+		SourceType:          strToText(todoSourceCommentMention),
+		ProjectID:           issueOwnership.projectID,
+		ModuleID:            issueOwnership.moduleID,
+		LinkedWorkItemID:    issueOwnership.workItemID,
+		LinkedCockpitNodeID: issueOwnership.cockpitNodeID,
+		LinkedIssueID:       issue.ID,
+		SourceCommentID:     comment.ID,
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, nil
+		}
+		slog.Warn("comment todo creation failed", "comment_id", uuidToString(comment.ID), "error", err)
+		return nil, nil
+	}
+	for idx, assigneeID := range newAssignees {
+		if _, err := qtx.UpsertTodoItemAssignee(ctx, db.UpsertTodoItemAssigneeParams{
+			TodoID:      item.ID,
+			WorkspaceID: item.WorkspaceID,
+			UserID:      assigneeID,
+			Position:    int32(idx),
+		}); err != nil {
+			slog.Warn("comment todo assignee insert failed", "comment_id", uuidToString(comment.ID), "error", err)
+			return nil, nil
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		slog.Warn("comment todo commit failed", "comment_id", uuidToString(comment.ID), "error", err)
+		return nil, nil
+	}
+
+	finalAssignees, _ := h.Queries.ListTodoItemAssignees(ctx, db.ListTodoItemAssigneesParams{
+		WorkspaceID: issue.WorkspaceID,
+		TodoID:      item.ID,
+	})
+	row, err := h.Queries.GetTodoItemByID(ctx, db.GetTodoItemByIDParams{ID: item.ID, WorkspaceID: issue.WorkspaceID})
+	var resp TodoItemResponse
+	if err == nil {
+		resp = todoResponseFromRecord(todoRecordFromGetRow(row), finalAssignees, prefix)
+	} else {
+		resp = todoResponseFromRecord(todoRecordFromItem(item), finalAssignees, prefix)
+	}
+	notified := make([]string, 0, len(newAssignees))
+	for _, assigneeID := range newAssignees {
+		notified = append(notified, uuidToString(assigneeID))
+		h.deliverTodoAssigned(ctx, item, assigneeID, authorType, authorID)
+	}
+	h.publishTodoEvent(protocol.EventTodoCreated, eventCtx, resp)
+	return []TodoItemResponse{resp}, notified
 }

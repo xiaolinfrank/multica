@@ -4,11 +4,20 @@ import { toast } from "sonner";
 import { useCreateTodo } from "@multica/core/todos";
 import { useCurrentWorkspace } from "@multica/core/paths";
 import type { TodoItem } from "@multica/core/types";
-import { Circle, CircleCheck } from "@multica/ui/icons";
+import { Circle, CircleCheck, CircleDot } from "@multica/ui/icons";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@multica/ui/components/ui/tooltip";
 import { cn } from "@multica/ui/lib/utils";
 import { ActorAvatar } from "../common/actor-avatar";
 import { useT } from "../i18n";
-import { useTodoContext, useTodoToggleWithUndo } from "./todo-shared";
+import {
+  getTodoAssignees,
+  getTodoProgress,
+  isAssigneeDone,
+  isTodoCheckedForViewer,
+  isTodoIndeterminateForViewer,
+  useTodoContext,
+  useTodoToggleWithUndo,
+} from "./todo-shared";
 
 const MAX_TITLE = 140;
 
@@ -82,17 +91,36 @@ export function CommentLinkedTodos({
 function CommentTodoPill({ todo }: { todo: TodoItem }) {
   const { t } = useT("todos");
   const wsId = useCurrentWorkspace()?.id ?? "";
-  const { canComplete, memberName } = useTodoContext(wsId);
+  const { userId, canComplete, memberName } = useTodoContext(wsId);
   const { toggleTodo, isPending } = useTodoToggleWithUndo();
   const done = todo.status === "done";
   const cancelled = todo.status === "cancelled";
+  const assignees = getTodoAssignees(todo);
+  const progress = getTodoProgress(todo);
+  const viewerChecked = isTodoCheckedForViewer(todo, userId);
+  const viewerIndeterminate = isTodoIndeterminateForViewer(todo, userId);
+  const viewerIsAssignee = !!userId && assignees.some((assignee) => assignee.user_id === userId);
   const statusLabel = cancelled
     ? t(($) => $.comment.linked_cancelled)
     : done
       ? t(($) => $.comment.linked_done)
       : t(($) => $.comment.linked_open);
+  const checkboxLabel = progress.isMulti
+    ? viewerIsAssignee
+      ? viewerChecked
+        ? t(($) => $.row.reopen_mine)
+        : t(($) => $.row.complete_mine)
+      : done
+        ? t(($) => $.row.reopen_all)
+        : t(($) => $.row.complete_all)
+    : viewerChecked
+      ? t(($) => $.comment.linked_reopen)
+      : t(($) => $.comment.linked_complete);
   const assigneeName = memberName(todo.assignee_user_id);
   const allowed = canComplete(todo);
+
+  const visibleAssignees = assignees.slice(0, 3);
+  const overflowCount = Math.max(0, assignees.length - visibleAssignees.length);
 
   return (
     <span
@@ -103,17 +131,96 @@ function CommentTodoPill({ todo }: { todo: TodoItem }) {
       <button
         type="button"
         role="checkbox"
-        aria-checked={done}
-        aria-label={done ? t(($) => $.comment.linked_reopen) : t(($) => $.comment.linked_complete)}
+        aria-checked={viewerChecked ? true : viewerIndeterminate ? "mixed" : false}
+        aria-label={checkboxLabel}
         disabled={!allowed || isPending}
         onClick={() => toggleTodo(todo)}
-        className={cn("shrink-0 transition-colors", done ? "text-brand" : "hover:text-foreground")}
+        className={cn(
+          "shrink-0 transition-colors",
+          viewerChecked || viewerIndeterminate ? "text-brand" : "hover:text-foreground",
+        )}
       >
-        {done ? <CircleCheck aria-hidden className="size-3.5" /> : <Circle aria-hidden className="size-3.5" />}
+        {viewerChecked ? (
+          <CircleCheck aria-hidden className="size-3.5" />
+        ) : viewerIndeterminate ? (
+          <CircleDot aria-hidden className="size-3.5" />
+        ) : (
+          <Circle aria-hidden className="size-3.5" />
+        )}
       </button>
-      <ActorAvatar actorType="member" actorId={todo.assignee_user_id} name={assigneeName || undefined} size="xs" />
+      {progress.isMulti ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span className="inline-flex shrink-0 items-center gap-1">
+                <span className="flex items-center -space-x-1.5">
+                  {visibleAssignees.map((assignee) => {
+                    const assigneeDone = isAssigneeDone(todo, assignee.user_id);
+                    const name = memberName(assignee.user_id);
+                    return (
+                      <span
+                        key={assignee.user_id}
+                        className={cn(
+                          "inline-flex rounded-full ring-[1.5px]",
+                          assigneeDone ? "ring-brand" : "ring-background",
+                        )}
+                      >
+                        <ActorAvatar
+                          actorType="member"
+                          actorId={assignee.user_id}
+                          name={name || undefined}
+                          size="xs"
+                          profileLink={false}
+                        />
+                      </span>
+                    );
+                  })}
+                </span>
+                {overflowCount > 0 ? (
+                  <span className="tabular-nums text-muted-foreground">+{overflowCount}</span>
+                ) : null}
+              </span>
+            }
+          />
+          <TooltipContent>
+            <div className="flex flex-col gap-0.5">
+              <div className="font-medium">
+                {t(($) => $.row.signoff_progress, {
+                  completed: progress.completed,
+                  total: progress.total,
+                })}
+              </div>
+              {assignees.map((assignee) => {
+                const assigneeDone = isAssigneeDone(todo, assignee.user_id);
+                const name = memberName(assignee.user_id);
+                return (
+                  <div key={assignee.user_id} className="flex items-center justify-between gap-3">
+                    <span>{name}</span>
+                    <span className="opacity-80">
+                      {assigneeDone ? t(($) => $.row.assignee_done) : t(($) => $.row.assignee_open)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </TooltipContent>
+        </Tooltip>
+      ) : (
+        <ActorAvatar actorType="member" actorId={todo.assignee_user_id} name={assigneeName || undefined} size="xs" />
+      )}
       <span className="truncate text-foreground">{todo.title}</span>
-      <span className={cn("shrink-0", done && "text-brand")}>{statusLabel}</span>
+      {progress.isMulti && !cancelled ? (
+        <span
+          className={cn(
+            "shrink-0 tabular-nums",
+            done ? "text-brand" : progress.completed > 0 ? "text-foreground" : "text-muted-foreground",
+          )}
+        >
+          {progress.completed}/{progress.total}
+        </span>
+      ) : (
+        <span className={cn("shrink-0", done && "text-brand")}>{statusLabel}</span>
+      )}
     </span>
   );
 }

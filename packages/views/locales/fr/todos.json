@@ -36,7 +36,10 @@
     "remove_module": "Retirer le module lie",
     "remove_work_item": "Retirer element de travail",
     "remove_cockpit_node": "Retirer la categorie du cockpit",
-    "mention_scope": "Projets, modules et cockpit"
+    "mention_scope": "Projets, modules et cockpit",
+    "assignees_count": "{{count}} responsables",
+    "picker_selected": "{{count}} sélectionnés",
+    "picker_done": "Terminé"
   },
   "filters": {
     "search": "Rechercher des tâches",
@@ -92,7 +95,19 @@
     "open_module": "Ouvrir le module {{name}}",
     "open_work_item": "Ouvrir element de travail {{name}}",
     "open_cockpit_node": "Ouvrir la categorie {{name}}",
-    "open_project": "Ouvrir le projet {{name}}"
+    "open_project": "Ouvrir le projet {{name}}",
+    "complete_mine": "Marquer ma part comme terminée",
+    "reopen_mine": "Rouvrir ma part",
+    "complete_all": "Tout marquer comme terminé",
+    "reopen_all": "Tout rouvrir",
+    "part_done_toast": "Votre part est terminée ({{completed}}/{{total}}) : {{title}}",
+    "progress_updated_toast": "Progression mise à jour ({{completed}}/{{total}}) : {{title}}",
+    "signoff_progress": "Progression {{completed}}/{{total}}",
+    "assignee_done": "Terminé",
+    "assignee_open": "En attente",
+    "toggle_assignee_done": "Marquer {{name}} comme terminé",
+    "toggle_assignee_reopen": "Rouvrir la part de {{name}}",
+    "cannot_toggle_member": "Seul {{name}}, la personne qui l'a créée ou un administrateur peut modifier ceci"
   },
   "delete": {
     "title": "Supprimer cette tâche ?",
