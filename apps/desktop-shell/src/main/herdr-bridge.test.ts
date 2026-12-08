@@ -10,8 +10,10 @@ import {
   boundHerdrTerminals,
   computeReconnectDelay,
   createStdioTransport,
+  isHerdrHolderStaleError,
   mapHerdrTerminal,
   normalizeHerdrAgentStatus,
+  parseHerdrServerStatusJson,
   resolveHcBinary,
   resolveHerdrAppBinary,
   type HerdrConnectProcess,
@@ -154,7 +156,7 @@ function writeMessages(child: FakeConnect): Array<Record<string, unknown>> {
 }
 
 describe("resolveHcBinary", () => {
-  it("prefers bundled resources, then the seeded bin, then PATH", () => {
+  it("prefers the stable seeded bin over bundled app resources, then PATH", () => {
     const isFile = (target: string): boolean =>
       [
         "/app/Resources/cli/hc",
@@ -164,10 +166,10 @@ describe("resolveHcBinary", () => {
 
     expect(
       resolveHcBinary({ resourcesPath: "/app/Resources", homeDir: "/Users/example", isFile }),
-    ).toBe("/app/Resources/cli/hc");
-    expect(
-      resolveHcBinary({ resourcesPath: "/missing", homeDir: "/Users/example", isFile }),
     ).toBe("/Users/example/.local/bin/hc");
+    expect(
+      resolveHcBinary({ resourcesPath: "/app/Resources", homeDir: "/Users/nobody", isFile }),
+    ).toBe("/app/Resources/cli/hc");
     expect(
       resolveHcBinary({
         resourcesPath: "/missing",
@@ -1012,6 +1014,122 @@ describe("HerdrBridge", () => {
     );
 
     expect(onWorkspaceDocChange).toHaveBeenCalledTimes(2);
+    await bridge.stop();
+  });
+
+  it("detects stale or missing holder from hc server status --json and runs hc server restart", async () => {
+    expect(
+      isHerdrHolderStaleError(
+        "no holder: holder build 16777232:68972198:1796729334:6844432 / login Some(LoginSession { id: 100023, user: 501, gui: Some(true) }) is not current for core build 16777232:68673018:1796723304:6844432 (draining=false)",
+      ),
+    ).toBe(true);
+    expect(isHerdrHolderStaleError("permission denied")).toBe(false);
+
+    expect(
+      parseHerdrServerStatusJson(
+        JSON.stringify({ pid: 23941, core: { id: "abc" }, holder: { current: false } }),
+      ),
+    ).toEqual({ running: true, holderCurrent: false });
+    expect(
+      parseHerdrServerStatusJson(
+        JSON.stringify({ pid: 23941, core: { id: "abc" }, holder: null }),
+      ),
+    ).toEqual({ running: true, holderCurrent: false });
+    expect(
+      parseHerdrServerStatusJson(
+        JSON.stringify({ pid: 23941, core: { id: "abc" }, holder: { current: true } }),
+      ),
+    ).toEqual({ running: true, holderCurrent: true });
+    expect(parseHerdrServerStatusJson("core running, pid 123")).toBeNull();
+
+    const commands: string[][] = [];
+    const runCommand = vi.fn(async (_file: string, args: string[]) => {
+      commands.push(args);
+      if (args[0] === "server" && args[1] === "status") {
+        return {
+          stdout: JSON.stringify({
+            pid: 23941,
+            core: { id: "cc8e20b0" },
+            holder: { current: false },
+          }),
+        };
+      }
+      return { stdout: "ok" };
+    });
+    const { spawnConnect } = twinChildren([]);
+    const bridge = new HerdrBridge({
+      ...baseOptions,
+      runCommand,
+      spawnConnect,
+    });
+    await bridge.start();
+    expect(commands).toContainEqual(["server", "status", "--json"]);
+    expect(commands).toContainEqual(["server", "restart"]);
+    await bridge.stop();
+  });
+
+  it("auto-restarts herdr-core and retries terminal.run once on stale holder error", async () => {
+    const commands: string[][] = [];
+    const runCommand = vi.fn(async (_file: string, args: string[]) => {
+      commands.push(args);
+      if (args[0] === "server" && args[1] === "status") {
+        return {
+          stdout: JSON.stringify({
+            pid: 23941,
+            core: { id: "cc8e20b0" },
+            holder: { current: true },
+          }),
+        };
+      }
+      return { stdout: "ok" };
+    });
+
+    let runAttempts = 0;
+    const spawnConnect = vi.fn(() =>
+      fakeConnect((message, child) => {
+        if (message.method === "hello") {
+          child.emitData(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { ok: true } })}\n`);
+        } else if (message.method === "events.subscribe" || message.method === "terminal.list") {
+          child.emitData(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { terminals: [] } })}\n`);
+        } else if (message.method === "terminal.run") {
+          runAttempts += 1;
+          if (runAttempts === 1) {
+            child.emitData(
+              `${JSON.stringify({
+                jsonrpc: "2.0",
+                id: message.id,
+                error: {
+                  code: -32000,
+                  message:
+                    "no holder: holder build 16777232:68972198 is not current for core build 16777232:68673018 (draining=false)",
+                },
+              })}\n`,
+            );
+          } else {
+            child.emitData(
+              `${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { address: "t-recovered" } })}\n`,
+            );
+          }
+        }
+      }),
+    );
+
+    const bridge = new HerdrBridge({
+      ...baseOptions,
+      runCommand,
+      spawnConnect,
+    });
+    await bridge.start();
+
+    const launched = await bridge.runTerminal({
+      name: "recover-1",
+      cwd: "/work",
+      argv: ["/bin/zsh"],
+      bg: true,
+    });
+    expect(launched).toEqual({ address: "t-recovered" });
+    expect(runAttempts).toBe(2);
+    expect(commands).toContainEqual(["server", "restart"]);
     await bridge.stop();
   });
 });

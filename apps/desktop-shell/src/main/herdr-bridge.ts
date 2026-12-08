@@ -101,7 +101,12 @@ function pathCandidates(
   return dirs.flatMap((dir) => names.map((name) => join(dir, name)));
 }
 
-/** Finds `hc` in resources, the BayClaw seeded bin directory, or PATH. */
+/**
+ * Finds `hc` in the stable seeded bin directory, bundled app resources, or PATH.
+ * Preferring the seeded path (`~/.local/bin/hc` or `%LOCALAPPDATA%\BayClaw\bin\hc.exe`)
+ * avoids inode/mtime drift every time `BayClaw.app` is replaced in-place, which
+ * otherwise causes `herdr-core` to reject new holders as stale builds.
+ */
 export function resolveHcBinary(options: HerdrBinaryOptions = {}): string | null {
   const platform = options.platform ?? process.platform;
   const home = options.homeDir ?? homedir();
@@ -111,20 +116,64 @@ export function resolveHcBinary(options: HerdrBinaryOptions = {}): string | null
   const exe = platform === "win32" ? "hc.exe" : "hc";
 
   const candidates: string[] = [];
-  if (options.resourcesPath) {
-    candidates.push(join(options.resourcesPath, "cli", exe));
-    if (platform === "win32") {
-      candidates.push(join(options.resourcesPath, "cli", "hc"));
-    }
-  }
   if (platform === "win32") {
     candidates.push(join(localAppData, "BayClaw", "bin", "hc.exe"));
     candidates.push(join(home, ".local", "bin", "hc.exe"));
   } else {
     candidates.push(join(home, ".local", "bin", "hc"));
   }
+  if (options.resourcesPath) {
+    candidates.push(join(options.resourcesPath, "cli", exe));
+    if (platform === "win32") {
+      candidates.push(join(options.resourcesPath, "cli", "hc"));
+    }
+  }
   candidates.push(...pathCandidates("hc", options));
   return firstExistingFile(candidates, isFile);
+}
+
+/**
+ * Matches `herdr-core` errors raised when the running core daemon's binary
+ * build fingerprint (dev:inode:mtime:size) no longer matches the current `hc`
+ * holder binary on disk — e.g. right after `BayClaw.app` updates in-place.
+ */
+export function isHerdrHolderStaleError(message: string): boolean {
+  if (typeof message !== "string" || !message) return false;
+  return /no holder|not current for core build/i.test(message);
+}
+
+export interface ParsedHerdrServerStatus {
+  running: boolean;
+  holderCurrent: boolean | null;
+}
+
+/** Parses `hc server status --json` output; returns null for non-JSON output. */
+export function parseHerdrServerStatusJson(
+  stdout: string,
+): ParsedHerdrServerStatus | null {
+  const trimmed = stdout.trim();
+  if (!trimmed.startsWith("{")) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  const record = asRecord(parsed);
+  if (!record) return null;
+  const pid = typeof record.pid === "number" && Number.isFinite(record.pid) ? record.pid : 0;
+  const core = asRecord(record.core);
+  const running = pid > 0 || Boolean(core && typeof core.id === "string" && core.id);
+  let holderCurrent: boolean | null = null;
+  if (record.holder === null) {
+    holderCurrent = false;
+  } else {
+    const holder = asRecord(record.holder);
+    if (holder && typeof holder.current === "boolean") {
+      holderCurrent = holder.current;
+    }
+  }
+  return { running, holderCurrent };
 }
 
 /** Finds the optional Herdr desktop app used by the "open in Herdr" action. */
@@ -805,11 +854,37 @@ export class HerdrBridge {
   private async ensureServer(hcBinary: string): Promise<void> {
     let statusText = "";
     try {
-      const status = await this.runCommand(hcBinary, ["server", "status"]);
+      const status = await this.runCommand(hcBinary, ["server", "status", "--json"]);
       statusText = status.stdout;
     } catch {
-      statusText = "";
+      try {
+        const fallback = await this.runCommand(hcBinary, ["server", "status"]);
+        statusText = fallback.stdout;
+      } catch {
+        statusText = "";
+      }
     }
+
+    const parsedJson = parseHerdrServerStatusJson(statusText);
+    if (parsedJson) {
+      if (!parsedJson.running) {
+        try {
+          await this.runCommand(hcBinary, ["server", "start"]);
+        } catch {
+          // A failed start surfaces when the connect attempt also fails.
+        }
+      } else if (parsedJson.holderCurrent === false) {
+        // Core is running from an older binary/inode (e.g. after app upgrade);
+        // `hc server restart` switches core cleanly while keeping running programs alive.
+        try {
+          await this.runCommand(hcBinary, ["server", "restart"]);
+        } catch {
+          // Best-effort recovery; connect/run paths will retry if needed.
+        }
+      }
+      return;
+    }
+
     const looksRunning = /running|active|listening|ok\b|up\b/i.test(statusText);
     const looksStopped = /stopped|not running|inactive|down|offline/i.test(statusText);
     if (!looksRunning || looksStopped || !statusText.trim()) {
@@ -818,6 +893,31 @@ export class HerdrBridge {
       } catch {
         // A failed start surfaces when the connect attempt also fails.
       }
+    }
+  }
+
+  /**
+   * Restarts `herdr-core` cleanly onto the current `hc` binary (keeping running
+   * programs alive) and re-establishes the RPC + event streams.
+   */
+  async restartServer(): Promise<boolean> {
+    const hcBinary = this.getHcBinary();
+    if (!hcBinary) return false;
+    try {
+      await this.runCommand(hcBinary, ["server", "restart"]);
+    } catch {
+      try {
+        await this.runCommand(hcBinary, ["server", "start"]);
+      } catch {
+        return false;
+      }
+    }
+    try {
+      await this.connect(hcBinary);
+      return true;
+    } catch {
+      this.available = false;
+      return false;
     }
   }
 
@@ -1246,13 +1346,24 @@ export class HerdrBridge {
       throw new Error("terminal.run requires an explicit name");
     }
 
-    const result = await this.client.request("terminal.run", {
+    const payload = {
       name: params.name,
       cwd: params.cwd,
       argv: params.argv,
       ...(params.labels ? { labels: params.labels } : {}),
       wait: params.bg === false,
-    });
+    };
+
+    let result: unknown;
+    try {
+      result = await this.client.request("terminal.run", payload);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!isHerdrHolderStaleError(message)) throw error;
+      const restarted = await this.restartServer();
+      if (!restarted || !this.client) throw error;
+      result = await this.client.request("terminal.run", payload);
+    }
     const record = asRecord(result);
     const address = firstString(record?.address, record?.id, record?.terminalId);
     return { address };

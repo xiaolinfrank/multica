@@ -17,6 +17,7 @@ import {
   WebContentsView,
 } from "electron";
 import type { WebContents } from "electron";
+import { execFile } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
@@ -106,7 +107,11 @@ import {
   windowForeground,
   type ViewForegroundHandle,
 } from "./window-foreground";
-import { HerdrBridge, resolveHcBinary } from "./herdr-bridge";
+import {
+  HerdrBridge,
+  isHerdrHolderStaleError,
+  resolveHcBinary,
+} from "./herdr-bridge";
 import {
   HERDR_PTY_MAX_WRITE_BYTES,
   HerdrPtyClient,
@@ -2035,10 +2040,34 @@ function ensureHerdrPtyClient(): HerdrPtyClient {
       if (!starView || starView.webContents.isDestroyed()) return;
       starView.webContents.send("star:local-agents-pty-closed", payload);
     });
-  } else if (resolvedHc && !herdrPtyClient.getHcBinary()) {
+  } else if (resolvedHc && herdrPtyClient.getHcBinary() !== resolvedHc) {
     herdrPtyClient.setHcBinary(resolvedHc);
   }
   return herdrPtyClient;
+}
+
+async function restartHerdrServerForStaleHolder(): Promise<HerdrPtyClient | null> {
+  if (herdrBridge) {
+    const ok = await herdrBridge.restartServer().catch(() => false);
+    if (!ok) return null;
+  } else {
+    const hcBinary =
+      localAgents?.hcBinary ??
+      resolveHcBinary({
+        resourcesPath: process.resourcesPath,
+        env: process.env,
+      });
+    if (!hcBinary) return null;
+    await new Promise<void>((resolve, reject) => {
+      execFile(hcBinary, ["server", "restart"], { windowsHide: true }, (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    }).catch(() => undefined);
+  }
+  herdrPtyClient?.dispose();
+  herdrPtyClient = null;
+  return ensureHerdrPtyClient();
 }
 
 async function pushStarWorkspaceDocChanged(): Promise<void> {
@@ -4144,6 +4173,10 @@ function notifyStarError(status: StarRuntimeStatus): void {
 
 async function startLocalAgents(config: ShellConfig): Promise<void> {
   if (config.herdr?.enabled === false) return;
+  // Wait for startup CLI seeding so bundled `hc` is copied to the stable
+  // `~/.local/bin/hc` path before Herdr starts its daemon on a fresh install.
+  await startupSeedReady;
+  if (isQuitting) return;
   try {
     localAgents = discoverLocalAgents({
       resourcesPath: process.resourcesPath,
@@ -4168,6 +4201,7 @@ async function startLocalAgents(config: ShellConfig): Promise<void> {
     .start()
     .then(() => {
       handleTerminalChanges();
+      void pushStarWorkspaceDocChanged();
     })
     .catch(() => undefined);
 }
@@ -6574,16 +6608,21 @@ function registerIpcHandlers(): void {
       if (!client.getHcBinary()) {
         return { ok: false, error: "hc binary is not available." };
       }
-      return client.attach(
-        {
-          terminal: req.terminal,
-          cols: req.cols,
-          rows: req.rows,
-          ...(typeof req.history === "number" ? { history: req.history } : {}),
-          ...(typeof req.observe === "boolean" ? { observe: req.observe } : {}),
-        },
-        "star",
-      );
+      const attachReq: PtyAttachRequest = {
+        terminal: req.terminal,
+        cols: req.cols,
+        rows: req.rows,
+        ...(typeof req.history === "number" ? { history: req.history } : {}),
+        ...(typeof req.observe === "boolean" ? { observe: req.observe } : {}),
+      };
+      let result = await client.attach(attachReq, "star");
+      if (!result.ok && isHerdrHolderStaleError(result.error ?? "")) {
+        const refreshedClient = await restartHerdrServerForStaleHolder();
+        if (refreshedClient && refreshedClient.getHcBinary()) {
+          result = await refreshedClient.attach(attachReq, "star");
+        }
+      }
+      return result;
     },
   );
 
@@ -6701,11 +6740,21 @@ function registerIpcHandlers(): void {
       if (!client.getHcBinary()) {
         return { ok: false, error: "hc binary is not available." };
       }
-      const result = await startInteractiveSession(
+      let result = await startInteractiveSession(
         client,
         localAgents,
         rawReq as StartInteractiveSessionRequest,
       );
+      if (!result.ok && isHerdrHolderStaleError(result.error ?? "")) {
+        const refreshedClient = await restartHerdrServerForStaleHolder();
+        if (refreshedClient && refreshedClient.getHcBinary()) {
+          result = await startInteractiveSession(
+            refreshedClient,
+            localAgents,
+            rawReq as StartInteractiveSessionRequest,
+          );
+        }
+      }
       if (result.ok) {
         void pushStarWorkspaceDocChanged();
         void herdrBridge?.listTerminals().catch(() => undefined);
