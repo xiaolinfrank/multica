@@ -476,8 +476,87 @@ export async function writeHostAuthToken(
 }
 
 export type HostHandshakeResult =
-  | { ok: true; browserUrl: string; setCookies: string[] }
+  | { ok: true; browserUrl: string; starUiUrl?: string; setCookies: string[] }
   | { ok: false; fallbackToLogin: true };
+
+function isLoopbackHttpUrl(url: URL): boolean {
+  if (url.protocol !== "http:") return false;
+  const host = url.hostname.toLowerCase();
+  return host === "127.0.0.1" || host === "localhost";
+}
+
+/**
+ * Validates an optional OpenClaw native console relative route (for example
+ * `"/settings"`, `"/channels"`, `"/plugins"`). Rejects protocols, hosts,
+ * backslashes, control characters, query/hash injection, and path traversal.
+ */
+export function validateNativeConsoleRoute(
+  rawRoute: unknown,
+): { ok: true; route: string | null } | { ok: false; error: string } {
+  if (rawRoute === undefined || rawRoute === null) {
+    return { ok: true, route: null };
+  }
+  if (typeof rawRoute !== "string") {
+    return { ok: false, error: "Invalid native console route." };
+  }
+  const trimmed = rawRoute.trim();
+  if (!trimmed) return { ok: true, route: null };
+  if (
+    CONTROL_CHARACTERS.test(trimmed) ||
+    trimmed.includes("\\") ||
+    trimmed.includes("://") ||
+    trimmed.includes("?") ||
+    trimmed.includes("#") ||
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//")
+  ) {
+    return { ok: false, error: "Invalid native console route." };
+  }
+  if (trimmed === "/") return { ok: true, route: "/" };
+  const segments = trimmed.slice(1).split("/");
+  for (const segment of segments) {
+    if (
+      !segment ||
+      segment === "." ||
+      segment === ".." ||
+      !/^[A-Za-z0-9._-]+$/.test(segment)
+    ) {
+      return { ok: false, error: "Invalid native console route." };
+    }
+  }
+  return { ok: true, route: trimmed };
+}
+
+/**
+ * Applies a validated relative route pathname onto an authenticated loopback
+ * OpenClaw native console URL while preserving its origin, query, and hash
+ * token.
+ */
+export function buildNativeConsoleUrl(
+  baseUrl: string,
+  route?: string | null,
+): string | null {
+  if (typeof baseUrl !== "string" || !baseUrl.trim()) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    return null;
+  }
+  if (!isLoopbackHttpUrl(parsed)) return null;
+  const expectedOrigin = parsed.origin;
+  if (route) {
+    const validated = validateNativeConsoleRoute(route);
+    if (!validated.ok) return null;
+    if (validated.route) {
+      parsed.pathname = validated.route;
+    }
+  }
+  if (parsed.origin !== expectedOrigin || !isLoopbackHttpUrl(parsed)) {
+    return null;
+  }
+  return parsed.toString();
+}
 
 function normalizeHandshakeOrigin(origin: string): string | null {
   try {
@@ -566,13 +645,33 @@ export async function requestHostHandshake(
       browserUrl = origin;
     }
 
+    const rawStarUiUrl =
+      typeof body.star_ui_url === "string"
+        ? body.star_ui_url.trim()
+        : typeof body.starUiUrl === "string"
+          ? body.starUiUrl.trim()
+          : "";
+    let starUiUrl: string | undefined;
+    if (rawStarUiUrl) {
+      try {
+        const resolved = new URL(rawStarUiUrl, origin);
+        if (isLoopbackHttpUrl(resolved)) {
+          starUiUrl = resolved.toString();
+        }
+      } catch {
+        starUiUrl = undefined;
+      }
+    }
+
     const bodyCookies = Array.isArray(body.setCookies)
       ? body.setCookies.filter((value): value is string => typeof value === "string")
       : [];
     const headerCookies = response.headers?.getSetCookie?.() ?? [];
     const setCookies = headerCookies.length > 0 ? headerCookies : bodyCookies;
 
-    return { ok: true, browserUrl, setCookies };
+    return starUiUrl
+      ? { ok: true, browserUrl, starUiUrl, setCookies }
+      : { ok: true, browserUrl, setCookies };
   } catch {
     return { ok: false, fallbackToLogin: true };
   } finally {
@@ -1379,7 +1478,9 @@ export class StarSupervisor {
       token,
       this.fetchImpl,
     );
-    const entryUrl = handshake.ok ? handshake.browserUrl : workbenchOrigin;
+    const entryUrl = handshake.ok
+      ? (handshake.starUiUrl ?? handshake.browserUrl)
+      : workbenchOrigin;
 
     this.setStatus({
       state: "running",

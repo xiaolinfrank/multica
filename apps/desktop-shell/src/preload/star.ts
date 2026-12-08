@@ -231,6 +231,13 @@ const starDesktopAPI = {
   syncUnifiedAuth: (): Promise<UnifiedAuthSnapshot | null> =>
     ipcRenderer.invoke("star:sync-unified-auth"),
   openTeamLogin: (): Promise<void> => ipcRenderer.invoke("star:open-team-login"),
+  openNativeConsole: (options?: {
+    route?: string;
+    inView?: boolean;
+  }): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke("star:open-native-console", options),
+  returnToStarUi: (): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke("star:return-to-star-ui"),
 };
 
 contextBridge.exposeInMainWorld("starDesktopAPI", starDesktopAPI);

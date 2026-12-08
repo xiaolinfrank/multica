@@ -122,6 +122,7 @@ import {
 } from "./herdr-workspace-doc";
 import {
   StarSupervisor,
+  buildNativeConsoleUrl,
   decideStarNavigation,
   detectExistingHelixHelm,
   isTrustedStarOrigin,
@@ -129,6 +130,7 @@ import {
   resolveExistingHelixHelmDir,
   resolveManagedStarDataDir,
   resolveManagedStarDir,
+  validateNativeConsoleRoute,
 } from "./star-supervisor";
 import {
   canRollbackStarRuntime,
@@ -340,6 +342,8 @@ let starStatus: StarRuntimeStatus = {
 let starInstallProgress: StarRuntimeInstallProgress | null = null;
 let starInstallInProgress = false;
 let starAvailableVersion: string | null = null;
+let lastStarUiUrl: string | null = null;
+let lastNativeConsoleUrl: string | null = null;
 let unifiedAuth: UnifiedAuthManager | null = null;
 let unifiedAuthRenewTimer: ReturnType<typeof setInterval> | null = null;
 let localAiProxy: LocalAiProxy | null = null;
@@ -1063,15 +1067,28 @@ function starEnabled(): boolean {
 }
 
 /**
- * True when Star is enabled and running locally/attached so its native
- * `helixhelm-local-agents` plugin owns the in-Star local-execution UI.
+ * True when Star is enabled and running locally/attached so either the
+ * standalone Star UI (`http://127.0.0.1:<workbenchPort>/star...`) or the
+ * legacy `helixhelm-local-agents` plugin owns the in-Star local-execution UI,
+ * preventing Electron's separate bottom activity bar from duplicating it.
  */
 function isStarNativeUiActive(): boolean {
-  return (
-    starEnabled() &&
-    starStatus.state === "running" &&
-    starStatus.mode !== "remote"
-  );
+  if (!starEnabled() || starStatus.state !== "running") return false;
+  if (starStatus.mode !== "remote") return true;
+  if (lastStarUiUrl) {
+    try {
+      const parsed = new URL(lastStarUiUrl);
+      const host = parsed.hostname.toLowerCase();
+      return (
+        parsed.protocol === "http:" &&
+        (host === "127.0.0.1" || host === "localhost") &&
+        (parsed.pathname === "/star" || parsed.pathname.startsWith("/star/"))
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 /** Writes `Set-Cookie` strings from the Star handshake into `persist:star`. */
@@ -1106,6 +1123,10 @@ async function applyStarOwnerIdentity(
   if (!supervisor) return { ok: false, setCookies: [] };
   const result = await supervisor.syncOwnerIdentity(identity);
   if (!result.ok) return { ok: false, setCookies: [] };
+  lastNativeConsoleUrl = result.browserUrl;
+  if (result.starUiUrl) {
+    lastStarUiUrl = result.starUiUrl;
+  }
   const status = supervisor.getStatus();
   if (status.workbenchPort !== null && result.setCookies.length > 0) {
     await applyStarHandshakeCookies(
@@ -3497,6 +3518,8 @@ async function startStar(config: ShellConfig): Promise<void> {
       return;
     }
     let entryUrl = status.entryUrl;
+    lastStarUiUrl = null;
+    lastNativeConsoleUrl = status.mode !== "remote" ? status.entryUrl : null;
     const authSnapshot = unifiedAuth?.getSnapshot();
     const ownerIdentity: StarOwnerIdentity | undefined =
       authSnapshot?.status === "signed_in" && authSnapshot.user
@@ -3518,7 +3541,14 @@ async function startStar(config: ShellConfig): Promise<void> {
       );
       if (handshake.ok) {
         await applyStarHandshakeCookies(handshake.setCookies, workbenchOrigin);
-        entryUrl = handshake.browserUrl;
+        lastNativeConsoleUrl = handshake.browserUrl;
+        if (handshake.starUiUrl) {
+          lastStarUiUrl = handshake.starUiUrl;
+          entryUrl = handshake.starUiUrl;
+        } else {
+          lastStarUiUrl = null;
+          entryUrl = handshake.browserUrl;
+        }
         if (!ownerIdentity) unifiedAuth?.scheduleSync();
       }
     }
@@ -4104,6 +4134,8 @@ async function startLocalAgents(config: ShellConfig): Promise<void> {
 /** Stops the Star supervisor and Herdr bridge, bounded so quit never hangs. */
 async function stopStarAndHerdr(): Promise<void> {
   clearExecutionTimers();
+  lastStarUiUrl = null;
+  lastNativeConsoleUrl = null;
   if (herdrPtyClient) {
     herdrPtyClient.dispose();
     herdrPtyClient = null;
@@ -5803,6 +5835,115 @@ function registerIpcHandlers(): void {
     if (!isTrustedStarSender(event)) return;
     openTeamLogin();
   });
+
+  ipcMain.handle(
+    "star:open-native-console",
+    async (
+      event,
+      rawOptions?: unknown,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false, error: "Native console bridge is unavailable." };
+      }
+
+      let rawRoute: unknown;
+      let inView = false;
+      if (typeof rawOptions === "string") {
+        rawRoute = rawOptions;
+      } else if (rawOptions && typeof rawOptions === "object" && !Array.isArray(rawOptions)) {
+        const record = rawOptions as Record<string, unknown>;
+        rawRoute = record.route;
+        inView = record.inView === true;
+      } else if (rawOptions !== undefined && rawOptions !== null) {
+        return { ok: false, error: "Invalid native console options." };
+      }
+
+      const validated = validateNativeConsoleRoute(rawRoute);
+      if (!validated.ok) {
+        return { ok: false, error: validated.error };
+      }
+
+      let baseUrl = lastNativeConsoleUrl;
+      const token = starSupervisor?.getHostAuthToken() ?? null;
+      if (token && starStatus.mode === "local" && starStatus.workbenchPort !== null) {
+        const workbenchOrigin = `http://127.0.0.1:${starStatus.workbenchPort}`;
+        const authSnapshot = unifiedAuth?.getSnapshot();
+        const ownerIdentity: StarOwnerIdentity | undefined =
+          authSnapshot?.status === "signed_in" && authSnapshot.user
+            ? {
+                userId: authSnapshot.user.id,
+                email: authSnapshot.user.email,
+                displayName: authSnapshot.user.name,
+              }
+            : undefined;
+        const handshake = await requestHostHandshake(
+          workbenchOrigin,
+          token,
+          undefined,
+          undefined,
+          ownerIdentity,
+        );
+        if (handshake.ok) {
+          baseUrl = handshake.browserUrl;
+          lastNativeConsoleUrl = handshake.browserUrl;
+          if (handshake.starUiUrl) {
+            lastStarUiUrl = handshake.starUiUrl;
+          }
+          if (inView) {
+            await applyStarHandshakeCookies(handshake.setCookies, workbenchOrigin);
+          }
+        }
+      }
+      if (!baseUrl && starStatus.workbenchPort !== null) {
+        baseUrl = `http://127.0.0.1:${starStatus.workbenchPort}`;
+      }
+
+      const targetUrl = baseUrl
+        ? buildNativeConsoleUrl(baseUrl, validated.route)
+        : null;
+      if (!targetUrl) {
+        return { ok: false, error: "Native console URL is unavailable." };
+      }
+
+      if (inView) {
+        if (!starView || starView.webContents.isDestroyed()) {
+          return { ok: false, error: "Star view is unavailable." };
+        }
+        try {
+          await starView.webContents.loadURL(targetUrl);
+          return { ok: true };
+        } catch (error) {
+          return {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }
+
+      const opened = await openExternalSafely(targetUrl);
+      return opened
+        ? { ok: true }
+        : { ok: false, error: "Failed to open native console." };
+    },
+  );
+
+  ipcMain.handle(
+    "star:return-to-star-ui",
+    async (event): Promise<{ ok: boolean }> => {
+      if (!isTrustedStarLocalAgentsSender(event)) {
+        return { ok: false };
+      }
+      if (!lastStarUiUrl || !starView || starView.webContents.isDestroyed()) {
+        return { ok: false };
+      }
+      try {
+        await starView.webContents.loadURL(lastStarUiUrl);
+        return { ok: true };
+      } catch {
+        return { ok: false };
+      }
+    },
+  );
 
   const emptyMonitorSnapshot = (): MonitorSnapshot => ({
     herdrAvailable: false,

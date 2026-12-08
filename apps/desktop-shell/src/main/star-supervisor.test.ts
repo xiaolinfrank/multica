@@ -5,6 +5,7 @@ import {
   DEFAULT_GATEWAY_PORT,
   DEFAULT_WORKBENCH_PORT,
   StarSupervisor,
+  buildNativeConsoleUrl,
   buildStarChildEnv,
   buildStarSpawnPlans,
   decideStarNavigation,
@@ -16,6 +17,7 @@ import {
   requestHostHandshake,
   resolveManagedStarDir,
   resolveManagedStarRuntime,
+  validateNativeConsoleRoute,
   waitForStarHealth,
   writeHostAuthToken,
   type StarChildProcess,
@@ -262,6 +264,100 @@ describe("requestHostHandshake", () => {
       { userId: "user-1", email: "ada@example.com", displayName: "Ada Lovelace" },
     );
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns starUiUrl when star_ui_url or starUiUrl resolves to loopback HTTP", async () => {
+    const relativeFetch: StarFetch = vi.fn(async () => ({
+      status: 200,
+      headers: { get: () => null, getSetCookie: () => ["helixhelm_local_auth=xyz"] },
+      json: async () => ({
+        browser_url: "/#token=abc",
+        star_ui_url: "/star#token=abc",
+      }),
+    }));
+    expect(
+      await requestHostHandshake("http://127.0.0.1:4317", "token", relativeFetch),
+    ).toEqual({
+      ok: true,
+      browserUrl: "http://127.0.0.1:4317/#token=abc",
+      starUiUrl: "http://127.0.0.1:4317/star#token=abc",
+      setCookies: ["helixhelm_local_auth=xyz"],
+    });
+
+    const camelFetch: StarFetch = vi.fn(async () => ({
+      status: 200,
+      headers: { get: () => null, getSetCookie: () => [] },
+      json: async () => ({
+        browserUrl: "/chat",
+        starUiUrl: "http://localhost:4317/star",
+      }),
+    }));
+    expect(
+      await requestHostHandshake("http://127.0.0.1:4317", "token", camelFetch),
+    ).toEqual({
+      ok: true,
+      browserUrl: "http://127.0.0.1:4317/chat",
+      starUiUrl: "http://localhost:4317/star",
+      setCookies: [],
+    });
+  });
+
+  it("omits starUiUrl when star_ui_url points to a non-loopback or non-http origin", async () => {
+    for (const badUrl of [
+      "https://evil.example.com/star",
+      "http://192.168.1.10:4317/star",
+      "https://127.0.0.1:4317/star",
+      "javascript:alert(1)",
+      "//evil.example.com/star",
+    ]) {
+      const fetchImpl: StarFetch = vi.fn(async () => ({
+        status: 200,
+        headers: { get: () => null, getSetCookie: () => [] },
+        json: async () => ({ browser_url: "/chat", star_ui_url: badUrl }),
+      }));
+      const result = await requestHostHandshake("http://127.0.0.1:4317", "token", fetchImpl);
+      expect(result).toEqual({
+        ok: true,
+        browserUrl: "http://127.0.0.1:4317/chat",
+        setCookies: [],
+      });
+      expect("starUiUrl" in result).toBe(false);
+    }
+  });
+});
+
+describe("validateNativeConsoleRoute & buildNativeConsoleUrl", () => {
+  it("accepts clean relative OpenClaw native console paths and preserves hash tokens", () => {
+    for (const route of ["/settings", "/channels", "/plugins", "/skills", "/cron", "/systems", "/usage", "/"]) {
+      expect(validateNativeConsoleRoute(route)).toEqual({ ok: true, route });
+    }
+    expect(validateNativeConsoleRoute(undefined)).toEqual({ ok: true, route: null });
+    expect(
+      buildNativeConsoleUrl("http://127.0.0.1:4317/#token=secret123", "/settings"),
+    ).toBe("http://127.0.0.1:4317/settings#token=secret123");
+    expect(
+      buildNativeConsoleUrl("http://localhost:4317/chat?tab=1#token=abc", "/plugins"),
+    ).toBe("http://localhost:4317/plugins?tab=1#token=abc");
+    expect(
+      buildNativeConsoleUrl("http://127.0.0.1:4317/#token=secret123"),
+    ).toBe("http://127.0.0.1:4317/#token=secret123");
+  });
+
+  it("rejects protocols, hosts, backslashes, traversal, query/hash overrides, and non-loopback bases", () => {
+    for (const badRoute of [
+      "https://evil.example.com/settings",
+      "//evil.example.com/settings",
+      "/settings/../etc",
+      "/settings\\foo",
+      "settings",
+      "/settings#hijack",
+      "/settings?override=1",
+      "/settings//double",
+    ]) {
+      expect(validateNativeConsoleRoute(badRoute).ok).toBe(false);
+      expect(buildNativeConsoleUrl("http://127.0.0.1:4317/#token=abc", badRoute)).toBeNull();
+    }
+    expect(buildNativeConsoleUrl("https://evil.example.com/#token=abc", "/settings")).toBeNull();
   });
 });
 
