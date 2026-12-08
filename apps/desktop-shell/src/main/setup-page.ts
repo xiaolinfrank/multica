@@ -293,6 +293,18 @@ export function renderSetupPageHtml(): string {
         padding: 7px 12px;
         font-size: 12px;
       }
+      #star-memory-panel .managed-actions { gap: 8px; margin-top: 8px; }
+      #star-memory-agents { list-style: none; padding: 0; margin: 12px 0 0; }
+      #star-memory-agents:empty { margin: 0; }
+      #star-memory-agents li {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 6px 0;
+      }
+      #star-memory-agents li button { width: auto; flex: none; padding: 6px 12px; font-size: 12px; }
+      #star-memory-agents li p { margin: 2px 0 0; overflow-wrap: anywhere; }
       .managed-privacy {
         margin: 0;
         color: var(--muted);
@@ -400,6 +412,21 @@ export function renderSetupPageHtml(): string {
         <p class="managed-privacy">
           托管模式下请求经团队受管网关转发，服务端仅统计用量、不留存对话与搜索正文，可随时按项切换为个人密钥。
         </p>
+      </section>
+
+      <section id="star-memory-panel" class="managed" aria-labelledby="star-memory-title">
+        <div class="managed-head">
+          <h2 id="star-memory-title" class="account-title">星舵共享记忆（Star Memory）</h2>
+          <span id="star-memory-health" class="managed-badge" data-tone="idle" role="status">未就绪</span>
+        </div>
+        <p id="star-memory-summary" class="managed-privacy"></p>
+        <p id="star-memory-detail" class="managed-privacy"></p>
+        <div class="managed-actions">
+          <button id="star-memory-probe" class="secondary" type="button" disabled>重新自检</button>
+          <button id="star-memory-rebuild" class="secondary" type="button" disabled>重建索引</button>
+        </div>
+        <p id="star-memory-action-error" class="managed-warn" role="alert" hidden></p>
+        <ul id="star-memory-agents" aria-label="本机智能体"></ul>
       </section>
 
       <form id="setup-form" novalidate>
@@ -986,6 +1013,140 @@ export function renderSetupPageHtml(): string {
           typeof window.shellSetupAPI.onManagedCapabilitiesChanged === "function"
         ) {
           window.shellSetupAPI.onManagedCapabilitiesChanged(renderManagedCapabilities);
+        }
+
+        var memoryApi = window.shellSetupAPI;
+        var memoryPanel = document.getElementById("star-memory-panel");
+        var memoryHealth = document.getElementById("star-memory-health");
+        var memorySummary = document.getElementById("star-memory-summary");
+        var memoryDetail = document.getElementById("star-memory-detail");
+        var memoryAgents = document.getElementById("star-memory-agents");
+        var memoryProbe = document.getElementById("star-memory-probe");
+        var memoryRebuild = document.getElementById("star-memory-rebuild");
+        var memoryError = document.getElementById("star-memory-action-error");
+        var memorySnapshot = null;
+        var memoryBusy = false;
+        var memoryRowsKey = "";
+        var memoryHealthLabels = {
+          healthy: ["健康", "ok"], repaired: ["已自动修复", "ok"],
+          degraded: ["异常", "warn"], error: ["异常", "danger"],
+          checking: ["检测中", "idle"], unavailable: ["未就绪", "idle"]
+        };
+        var memoryStarLabels = {
+          configured: "已自动开启", skipped_existing_memory: "检测到已有记忆配置（未修改）",
+          not_configured: "未配置", unavailable: "未配置", error: "配置异常"
+        };
+        var memoryAgentLabels = {
+          installed: "已接入", partial: "部分接入", not_installed: "未接入",
+          skipped_existing_memory: "已有记忆配置（未改动）",
+          skipped_symlink: "符号链接（已跳过）", error: "配置异常"
+        };
+
+        function updateMemoryButtons() {
+          memoryPanel.setAttribute("aria-busy", String(memoryBusy));
+          memoryProbe.disabled = memoryBusy || !memorySnapshot;
+          memoryRebuild.disabled = memoryBusy || !memorySnapshot || !memorySnapshot.cliBinary;
+          memoryAgents.querySelectorAll("button").forEach(function (button) {
+            button.disabled = memoryBusy || (button.dataset.install === "true" && !memorySnapshot.cliBinary);
+          });
+        }
+
+        function renderStarMemory(snapshot) {
+          if (!snapshot) return;
+          memorySnapshot = snapshot;
+          var badge = memoryHealthLabels[snapshot.healthStatus] || memoryHealthLabels.unavailable;
+          memoryHealth.textContent = badge[0];
+          memoryHealth.dataset.tone = badge[1];
+          var checked = snapshot.lastCheckedAt ? new Date(snapshot.lastCheckedAt).toLocaleString("zh-CN") : "尚未检测";
+          memorySummary.textContent = "星舵状态：" + (memoryStarLabels[snapshot.star.state] || "未配置") +
+            " · 分身 " + snapshot.profileCount + " 个 · 记忆 " + snapshot.conceptCount +
+            " 条 · 最近检测：" + checked;
+          var starNeedsAttention = snapshot.star.state === "error" ||
+            (snapshot.star.enabled && snapshot.star.state === "unavailable");
+          memoryDetail.textContent = [snapshot.healthMessage,
+            starNeedsAttention ? snapshot.star.detail : ""].filter(Boolean).join(" · ");
+          var rowsKey = JSON.stringify(snapshot.agents);
+          if (rowsKey !== memoryRowsKey) {
+            memoryRowsKey = rowsKey;
+            memoryAgents.replaceChildren();
+            snapshot.agents.forEach(function (agent) {
+              var row = document.createElement("li");
+              var info = document.createElement("div");
+              var name = document.createElement("strong");
+              name.textContent = agent.label;
+              var status = document.createElement("span");
+              status.className = "managed-badge";
+              status.dataset.tone = agent.state === "installed" ? "ok" : agent.state === "error" ? "danger" : "idle";
+              status.textContent = memoryAgentLabels[agent.state] || "未接入";
+              info.append(name, " · ", status);
+              var detail = document.createElement("p");
+              detail.className = "managed-privacy";
+              var note = agent.state === "skipped_existing_memory"
+                ? (Array.isArray(agent.existingMemoryMcpNames) && agent.existingMemoryMcpNames.length
+                  ? "保留已有 MCP：" + agent.existingMemoryMcpNames.join("、")
+                  : "")
+                : (agent.state === "skipped_symlink" ? "" : agent.detail);
+              detail.textContent = [note, agent.needsAgentRestart ? "请重启智能体以应用配置。" : ""].filter(Boolean).join(" ");
+              if (detail.textContent) info.append(detail);
+              row.append(info);
+              var install = agent.state === "not_installed" || agent.state === "partial";
+              if (install || agent.state === "installed") {
+                var button = document.createElement("button");
+                button.type = "button";
+                button.className = "secondary";
+                button.textContent = install ? "接入" : "撤回";
+                button.setAttribute("aria-label", button.textContent + " " + agent.label);
+                button.dataset.install = String(install);
+                button.addEventListener("click", function () {
+                  void runMemoryAction(install ? "installStarMemoryAgents" : "uninstallStarMemoryAgents", [agent.id]);
+                });
+                row.append(button);
+              }
+              memoryAgents.append(row);
+            });
+          }
+          updateMemoryButtons();
+        }
+
+        async function runMemoryAction(method, agentIds) {
+          if (!memoryApi || memoryBusy) return;
+          memoryBusy = true;
+          memoryError.hidden = true;
+          if (method === "probeStarMemory" || method === "rebuildStarMemoryIndex") {
+            memoryHealth.textContent = memoryHealthLabels.checking[0];
+            memoryHealth.dataset.tone = memoryHealthLabels.checking[1];
+          }
+          updateMemoryButtons();
+          try {
+            var result = agentIds ? await memoryApi[method](agentIds) : await memoryApi[method]();
+            renderStarMemory(result);
+            if (method === "uninstallStarMemoryAgents" && result.agents.some(function (agent) {
+              return agentIds.includes(agent.id) && agent.state === "not_installed";
+            })) {
+              memoryDetail.textContent = "已撤回接入，请重启智能体以应用配置。";
+            }
+          } catch {
+            renderStarMemory(memorySnapshot);
+            memoryError.textContent = "操作失败，请重试。";
+            memoryError.hidden = false;
+          } finally {
+            memoryBusy = false;
+            updateMemoryButtons();
+          }
+        }
+
+        if (memoryApi) {
+          memoryProbe.addEventListener("click", function () { void runMemoryAction("probeStarMemory"); });
+          memoryRebuild.addEventListener("click", function () { void runMemoryAction("rebuildStarMemoryIndex"); });
+          memoryApi.onStarMemoryChanged(renderStarMemory);
+          void memoryApi.getStarMemoryStatus().then(function (snapshot) {
+            if (memorySnapshot) return;
+            if (snapshot) renderStarMemory(snapshot);
+            else memoryDetail.textContent = "保存设置后可查看共享记忆状态。";
+          }).catch(function () {
+            memoryError.textContent = "无法读取共享记忆状态。";
+            memoryError.hidden = false;
+          });
         }
 
         function renderNetworkStatus(snapshot) {
