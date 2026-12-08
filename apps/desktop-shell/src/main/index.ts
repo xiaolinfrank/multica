@@ -53,6 +53,8 @@ import type {
   StarCapabilitiesConfig,
   StarInstallSnapshot,
   StarLocalAgentCardSummary,
+  StarMemoryAgentId,
+  StarMemorySnapshot,
   StarOwnerIdentity,
   StarRuntimeStatus,
   StarStatusSnapshot,
@@ -252,12 +254,28 @@ import {
   formatLegacyMigrationPrompt,
   formatSeedSummary,
   loadSeedState,
+  readBundleManifest,
   saveSeedState,
   seedBundledCliAndSkills,
   shouldShowLegacyMigrationPrompt,
   type ExtraAgentSkillTarget,
   type SeedRunReport,
 } from "./agent-seeder";
+import {
+  StarMemoryMonitor,
+  initializeStarMemory,
+  resolveStarMemoryCliBinary,
+} from "./star-memory-monitor";
+import {
+  STAR_MEMORY_AGENT_IDS,
+  ensureStarMemoryInOpenClawConfig,
+  formatStarMemoryPrompt,
+  inspectStarMemoryAgents,
+  inspectStarMemoryInOpenClawConfig,
+  refreshInstalledStarMemoryTargets,
+  resolveStarMemoryRoot,
+  shouldPromptStarMemorySeeding,
+} from "./star-memory-seeder";
 
 import {
   getShellThemePalette,
@@ -328,6 +346,7 @@ let localAiProxy: LocalAiProxy | null = null;
 let localAiProxyStartPromise: Promise<number | null> | null = null;
 let lastLocalAiProxyUpstream: LocalAiProxyUpstreamConfig | null = null;
 let managedCapabilities: ManagedCapabilitiesController | null = null;
+let starMemoryMonitor: StarMemoryMonitor | null = null;
 let netdSupervisor: NetdSupervisor | null = null;
 let currentPacScript: string | null = null;
 let netdEverConfiguredProxy = false;
@@ -361,6 +380,8 @@ let pendingStarUpgradePrompt: {
 let seedInProgress = false;
 let startupSeedScheduled = false;
 let startupSeedTimer: ReturnType<typeof setTimeout> | null = null;
+let startupSeedReady: Promise<void> | undefined;
+let resolveStartupSeedReady: (() => void) | undefined;
 const STAR_RUNTIME_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 let starRuntimeUpdateTimer: ReturnType<typeof setInterval> | null = null;
 let dismissedUpdateVersion = "";
@@ -1306,6 +1327,92 @@ function emptyManagedCapabilitiesSnapshot(): ManagedCapabilitiesSnapshot {
 
 function managedCapabilitiesSnapshot(): ManagedCapabilitiesSnapshot {
   return managedCapabilities?.getSnapshot() ?? emptyManagedCapabilitiesSnapshot();
+}
+
+function starMemoryOptions(config: ShellConfig) {
+  const bundledCli = readBundleManifest(process.resourcesPath).manifest?.cli;
+  return {
+    starEnabled: config.star?.enabled === true,
+    starDataDir: resolveManagedStarDataDir({
+      ...(config.star?.instanceDir ? { instanceDir: config.star.instanceDir } : {}),
+    }),
+    bundledCliPath: bundledCli ? path.resolve(process.resourcesPath, bundledCli.relativePath) : null,
+  };
+}
+
+function stopStarMemoryMonitor(): void {
+  starMemoryMonitor?.dispose();
+  starMemoryMonitor = null;
+}
+
+function startStarMemoryMonitor(config: ShellConfig): void {
+  const monitor = new StarMemoryMonitor({
+    ...starMemoryOptions(config),
+    getPromptAnswered: () => loadSeedState(app.getPath("userData")).starMemoryPrompted === true,
+    onChanged: (snapshot) => {
+      if (starMemoryMonitor === monitor && setupWindow && !setupWindow.isDestroyed()) {
+        setupWindow.webContents.send("shell:star-memory-changed", snapshot);
+      }
+    },
+    onHealthAlert: () => {
+      if (starMemoryMonitor !== monitor || !Notification.isSupported()) return;
+      const notification = new Notification({
+        title: "星舵共享记忆异常",
+        body: "连续两次自检未通过。请打开设置查看详情。",
+      });
+      const release = (): void => {
+        activeNotifications.delete(notification);
+      };
+      notification.on("close", release);
+      notification.on("failed", release);
+      notification.on("click", () => {
+        release();
+        void showSetupWindow();
+      });
+      rememberActiveNotification(notification);
+      notification.show();
+    },
+  });
+  starMemoryMonitor = monitor;
+  void Promise.resolve(startupSeedReady).then(() => {
+    if (starMemoryMonitor === monitor && !isQuitting) monitor.start();
+  });
+}
+
+async function syncStarMemoryBeforeStarStart(config: ShellConfig): Promise<void> {
+  const monitor = starMemoryMonitor;
+  await startupSeedReady;
+  if (!monitor || monitor !== starMemoryMonitor || isQuitting) return;
+  const options = starMemoryOptions(config);
+  const cliBinary = resolveStarMemoryCliBinary(options);
+  if (!options.starEnabled || !cliBinary) return;
+  await initializeStarMemory(cliBinary, resolveStarMemoryRoot(options.starDataDir));
+  if (monitor !== starMemoryMonitor || isQuitting) return;
+  const result = ensureStarMemoryInOpenClawConfig({ ...options, cliBinary });
+  const snapshot = monitor.getSnapshot();
+  if (snapshot.lastCheckedAt && snapshot.star.state !== result.state) {
+    void monitor.probeNow().catch(() => undefined);
+  }
+}
+
+function requireStarMemoryMonitor(event: Electron.IpcMainInvokeEvent): StarMemoryMonitor {
+  if (!isTrustedSetupSender(event) || event.senderFrame !== event.sender.mainFrame) {
+    throw new Error("设置窗口未获授权。");
+  }
+  if (!starMemoryMonitor) throw new Error("共享记忆尚未就绪。");
+  return starMemoryMonitor;
+}
+
+function parseStarMemoryAgentIds(value: unknown): StarMemoryAgentId[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > STAR_MEMORY_AGENT_IDS.length) {
+    throw new Error("智能体列表无效。");
+  }
+  const allowed: ReadonlySet<unknown> = new Set(STAR_MEMORY_AGENT_IDS);
+  const ids: unknown[] = [...value];
+  if (!ids.every((id): id is StarMemoryAgentId => allowed.has(id))) {
+    throw new Error("智能体列表无效。");
+  }
+  return [...new Set(ids)];
 }
 
 function stopManagedCapabilities(): void {
@@ -3369,6 +3476,11 @@ async function startStar(config: ShellConfig): Promise<void> {
       beforeStartManagedRuntime: async () => {
         await ensureLocalAiProxyStarted();
         await managedCapabilities?.syncOpenClawBeforeStarStart().catch(() => undefined);
+        if (currentConfig) {
+          await syncStarMemoryBeforeStarStart(currentConfig).catch(() => {
+            console.warn("[desktop-shell] Could not configure Star Memory before startup.");
+          });
+        }
       },
     });
   }
@@ -4835,6 +4947,7 @@ async function applyConfig(config: ShellConfig): Promise<void> {
   // Tear down the previous runtime first so no stale view keeps reporting.
   stopUnifiedAuth();
   stopManagedCapabilities();
+  stopStarMemoryMonitor();
   localAiProxy?.setAuthToken(null);
   await stopStarAndHerdr();
   starInstallProgress = null;
@@ -4853,6 +4966,7 @@ async function applyConfig(config: ShellConfig): Promise<void> {
   await ensureLocalAiProxyStarted();
   await startOrReconcileNetd(config);
   startManagedCapabilities();
+  startStarMemoryMonitor(config);
   const initialAuthUnlocked = await probeInitialBayClawAuth(config);
   createMainWindow(config, initialAuthUnlocked);
   refreshTray();
@@ -5415,6 +5529,23 @@ function registerIpcHandlers(): void {
     if (!isTrustedSetupSender(event)) return;
     openTeamLogin();
   });
+
+  ipcMain.handle("setup:get-star-memory", (event): StarMemorySnapshot | null => {
+    if (!isTrustedSetupSender(event) || event.senderFrame !== event.sender.mainFrame) return null;
+    return starMemoryMonitor?.getSnapshot() ?? null;
+  });
+  ipcMain.handle("setup:probe-star-memory", (event) =>
+    requireStarMemoryMonitor(event).probeNow(),
+  );
+  ipcMain.handle("setup:rebuild-star-memory-index", (event) =>
+    requireStarMemoryMonitor(event).rebuildIndex(),
+  );
+  ipcMain.handle("setup:install-star-memory-agents", (event, agentIds: unknown) =>
+    requireStarMemoryMonitor(event).installAgents(parseStarMemoryAgentIds(agentIds)),
+  );
+  ipcMain.handle("setup:uninstall-star-memory-agents", (event, agentIds: unknown) =>
+    requireStarMemoryMonitor(event).uninstallAgents(parseStarMemoryAgentIds(agentIds)),
+  );
 
   // Settings: inspect, refresh, and toggle managed vs. BYOK Star capabilities.
   // Strictly scoped to setupWindow; never exposed to the remote bayclawView.
@@ -6861,11 +6992,6 @@ function runSeed(options: {
   });
 }
 
-/**
- * Seeds the bundled CLI and agent skill shortly after launch. A seed failure
- * is logged; the only dialog it can raise is the one-time legacy migration
- * prompt, which is suppressed until the configured main window exists.
- */
 function persistStarUpgradePromptedVersion(version: string): void {
   const userDataDir = app.getPath("userData");
   try {
@@ -6974,6 +7100,63 @@ async function maybePromptEnableStarAfterUpgrade(params: {
   }
 }
 
+async function maybePromptStarMemorySeeding(): Promise<void> {
+  const config = currentConfig;
+  const monitor = starMemoryMonitor;
+  if (!config || !monitor || isQuitting) return;
+  const options = starMemoryOptions(config);
+  const cliBinary = resolveStarMemoryCliBinary(options);
+  const star = inspectStarMemoryInOpenClawConfig({ ...options, cliBinary });
+  const agents = inspectStarMemoryAgents({ ...options, cliBinary });
+  const userDataDir = app.getPath("userData");
+  const seedState = loadSeedState(userDataDir);
+  if (!shouldPromptStarMemorySeeding({
+    starEnabled: options.starEnabled, cliBinary, star, agents, seedState, env: process.env,
+  })) return;
+
+  const eligibleAgents = agents.filter((agent) => agent.detected && agent.state === "not_installed");
+  const promptedAt = new Date().toISOString();
+  saveSeedState(userDataDir, {
+    ...seedState,
+    starMemoryPrompted: true,
+    starMemoryPromptedAt: promptedAt,
+    updatedAt: promptedAt,
+  });
+  const { response } = await showMessageBox(
+    formatStarMemoryPrompt({ appName: APP_NAME, eligibleAgents }),
+  );
+  if (monitor !== starMemoryMonitor || isQuitting) return;
+  if (response !== 0) {
+    void monitor.probeNow({ autoRepair: false }).catch(() => undefined);
+    return;
+  }
+
+  const ids = eligibleAgents.map((agent) => agent.id);
+  let installedCount = 0;
+  try {
+    const result = await monitor.installAgents(ids);
+    installedCount = result.agents.filter((agent) => ids.includes(agent.id) && agent.state === "installed").length;
+  } catch {
+    // The settings panel lets the user inspect the current state and retry.
+  }
+  if (monitor !== starMemoryMonitor || isQuitting) return;
+  const complete = installedCount === ids.length;
+  await showMessageBox({
+    type: complete ? "info" : "warning",
+    title: "星舵共享记忆",
+    message: installedCount > 0
+      ? `已接入 ${installedCount} 个智能体。请重启相应智能体以应用配置。`
+      : "未能接入智能体。",
+    ...(complete ? {} : { detail: "请在设置中查看各智能体的接入状态。" }),
+    buttons: ["确定"],
+  });
+}
+
+function finishStartupSeedReady(): void {
+  resolveStartupSeedReady?.();
+  resolveStartupSeedReady = undefined;
+}
+
 async function runStartupAutoSeed(): Promise<void> {
   if (seedInProgress) return;
   seedInProgress = true;
@@ -6983,7 +7166,16 @@ async function runStartupAutoSeed(): Promise<void> {
       !priorSeedState.lastAppVersion &&
       (hasPriorSeedState(priorSeedState) || hadPriorUserDataAtBoot === true);
     const report = runSeed({ ensurePath: true });
-    if (!report.available) return;
+    if (currentConfig) {
+      const options = starMemoryOptions(currentConfig);
+      const cliBinary = resolveStarMemoryCliBinary(options);
+      if (cliBinary) refreshInstalledStarMemoryTargets({ ...options, cliBinary });
+    }
+    finishStartupSeedReady();
+    if (!report.available) {
+      await maybePromptStarMemorySeeding();
+      return;
+    }
     console.log(`[desktop-shell] ${formatSeedSummary(report).message}`);
     if (report.appVersionChanged) {
       void autoCheckAndUpdateStarRuntime("app-upgrade");
@@ -6995,9 +7187,11 @@ async function runStartupAutoSeed(): Promise<void> {
       appVersionChanged: report.appVersionChanged,
       upgradedFromLegacyVersion,
     });
+    await maybePromptStarMemorySeeding();
   } catch (error) {
     console.warn("[desktop-shell] Automatic CLI/skill seeding failed:", error);
   } finally {
+    finishStartupSeedReady();
     seedInProgress = false;
   }
 }
@@ -7006,16 +7200,22 @@ function scheduleStartupAutoSeed(): void {
   if (startupSeedScheduled) return;
   if (!app.isPackaged && process.env.BAYCLAW_AUTO_SEED !== "1") return;
   startupSeedScheduled = true;
-  startupSeedTimer = setTimeout(() => {
-    startupSeedTimer = null;
-    void runStartupAutoSeed();
-  }, 1500);
+  // The first managed Star launch must resolve the CLI after the startup seed.
+  startupSeedReady = new Promise<void>((resolve) => {
+    resolveStartupSeedReady = resolve;
+    startupSeedTimer = setTimeout(() => {
+      startupSeedTimer = null;
+      void runStartupAutoSeed();
+    }, 1500);
+  });
 }
 
 function clearStartupSeedTimer(): void {
-  if (!startupSeedTimer) return;
-  clearTimeout(startupSeedTimer);
-  startupSeedTimer = null;
+  if (startupSeedTimer) {
+    clearTimeout(startupSeedTimer);
+    startupSeedTimer = null;
+  }
+  finishStartupSeedReady();
 }
 
 /**
@@ -7272,6 +7472,7 @@ async function start(): Promise<void> {
     currentConfig = loaded.config;
     await startOrReconcileNetd(loaded.config);
     startManagedCapabilities();
+    startStarMemoryMonitor(loaded.config);
     const initialAuthUnlocked = await probeInitialBayClawAuth(loaded.config);
     createMainWindow(loaded.config, initialAuthUnlocked);
     refreshTray();
@@ -7326,6 +7527,7 @@ if (!gotSingleInstanceLock) {
     stopUpdateScheduler();
     stopUnifiedAuth();
     stopManagedCapabilities();
+    stopStarMemoryMonitor();
     void stopNetd();
     void stopLocalAiProxy();
     void stopStarAndHerdr();

@@ -16,6 +16,75 @@ export type StarLandingPreference = "star" | "bayclaw" | "last";
 /** Whether a Star AI capability routes through the team gateway or uses BYOK. */
 export type StarCapabilityMode = "managed" | "byok";
 
+export type StarMemoryHealthStatus =
+  | "healthy"
+  | "repaired"
+  | "degraded"
+  | "unavailable"
+  | "error"
+  | "checking";
+
+export type StarMemoryAgentId =
+  | "claude-code"
+  | "codex"
+  | "opencode"
+  | "antigravity"
+  | "gemini-cli"
+  | "cursor"
+  | "pi";
+
+export type StarMemoryAgentInstallState =
+  | "installed"
+  | "partial"
+  | "not_installed"
+  | "skipped_existing_memory"
+  | "skipped_symlink"
+  | "error";
+
+export interface StarMemoryAgentStatus {
+  id: StarMemoryAgentId;
+  label: string;
+  detected: boolean;
+  state: StarMemoryAgentInstallState;
+  mcpConfigPath: string;
+  mcpConfigured: boolean;
+  existingMemoryMcpNames: string[];
+  shellFilePath: string | null;
+  shellConfigured: boolean;
+  existingMemoryShellDetected: boolean;
+  symlinkSkipped: boolean;
+  needsAgentRestart: boolean;
+  detail: string;
+}
+
+export interface StarMemoryStarStatus {
+  enabled: boolean;
+  state:
+    | "configured"
+    | "skipped_existing_memory"
+    | "not_configured"
+    | "unavailable"
+    | "error";
+  existingMemoryMcpNames: string[];
+  detail: string;
+}
+
+export interface StarMemorySnapshot {
+  healthStatus: StarMemoryHealthStatus;
+  healthMessage: string;
+  rootDir: string;
+  cliBinary: string | null;
+  profileCount: number;
+  conceptCount: number;
+  lastCheckedAt: string | null;
+  lastRepairedAt: string | null;
+  consecutiveFailures: number;
+  star: StarMemoryStarStatus;
+  agents: StarMemoryAgentStatus[];
+  promptAnswered: boolean;
+  eligibleAgentIds: StarMemoryAgentId[];
+}
+
 export interface StarCapabilitiesConfig {
   llm: StarCapabilityMode;
   embedding: StarCapabilityMode;

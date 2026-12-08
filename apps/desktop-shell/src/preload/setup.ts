@@ -5,6 +5,8 @@ import type {
   NetworkTransportSnapshot,
   ShellConfig,
   StarCapabilitiesConfig,
+  StarMemoryAgentId,
+  StarMemorySnapshot,
   StarRuntimeInstallProgress,
   UnifiedAuthSnapshot,
 } from "../shared/types";
@@ -38,6 +40,7 @@ const STAR_PROGRESS_CHANNEL = "shell:star-install-progress";
 const UNIFIED_AUTH_CHANGED_CHANNEL = "shell:unified-auth-changed";
 const MANAGED_CAPABILITIES_CHANGED_CHANNEL = "shell:managed-capabilities-changed";
 const NETWORK_STATUS_CHANGED_CHANNEL = "shell:network-status-changed";
+const STAR_MEMORY_CHANGED_CHANNEL = "shell:star-memory-changed";
 
 /**
  * Attached ONLY to the local settings BrowserWindow. The remote web window
@@ -72,6 +75,25 @@ const shellSetupAPI = {
     patch: Partial<StarCapabilitiesConfig>,
   ): Promise<ManagedCapabilitiesSnapshot> =>
     ipcRenderer.invoke("setup:set-managed-capabilities", patch),
+  getStarMemoryStatus: (): Promise<StarMemorySnapshot | null> =>
+    ipcRenderer.invoke("setup:get-star-memory"),
+  probeStarMemory: (): Promise<StarMemorySnapshot> =>
+    ipcRenderer.invoke("setup:probe-star-memory"),
+  rebuildStarMemoryIndex: (): Promise<StarMemorySnapshot> =>
+    ipcRenderer.invoke("setup:rebuild-star-memory-index"),
+  installStarMemoryAgents: (agentIds: StarMemoryAgentId[]): Promise<StarMemorySnapshot> =>
+    ipcRenderer.invoke("setup:install-star-memory-agents", agentIds),
+  uninstallStarMemoryAgents: (agentIds: StarMemoryAgentId[]): Promise<StarMemorySnapshot> =>
+    ipcRenderer.invoke("setup:uninstall-star-memory-agents", agentIds),
+  onStarMemoryChanged: (callback: (snapshot: StarMemorySnapshot) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: unknown): void => {
+      if (snapshot && typeof snapshot === "object") callback(snapshot as StarMemorySnapshot);
+    };
+    ipcRenderer.on(STAR_MEMORY_CHANGED_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(STAR_MEMORY_CHANGED_CHANNEL, handler);
+    };
+  },
   getNetworkStatus: (): Promise<NetworkTransportSnapshot> =>
     ipcRenderer.invoke("setup:get-network-status"),
   probeNetwork: (): Promise<NetworkTransportSnapshot> =>

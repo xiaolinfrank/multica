@@ -116,6 +116,8 @@ export interface AgentSeedState {
   lastAppVersion?: string;
   /** App version when the post-upgrade Star opt-in prompt was answered. */
   starUpgradePromptedVersion?: string;
+  starMemoryPrompted?: boolean;
+  starMemoryPromptedAt?: string;
   updatedAt?: string;
 }
 
@@ -1966,6 +1968,10 @@ export function loadSeedState(userDataDir: string): AgentSeedState {
       ...(typeof state.starUpgradePromptedVersion === "string" &&
       state.starUpgradePromptedVersion
         ? { starUpgradePromptedVersion: state.starUpgradePromptedVersion }
+        : {}),
+      ...(state.starMemoryPrompted === true ? { starMemoryPrompted: true } : {}),
+      ...(typeof state.starMemoryPromptedAt === "string"
+        ? { starMemoryPromptedAt: state.starMemoryPromptedAt }
         : {}),
     };
   } catch {
