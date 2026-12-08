@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { contextBridge, ipcRenderer, webFrame } from "electron";
+import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import type {
   ShellChromeTheme,
   ClosePaneRequest,
@@ -272,6 +272,15 @@ const starDesktopAPI = {
     ipcRenderer.invoke("star:open-native-console", options),
   returnToStarUi: (): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke("star:return-to-star-ui"),
+  /** Resolves the real local filesystem path for a user-picked or dropped File. */
+  getPathForFile: (file: File): string => {
+    try {
+      const resolved = typeof webUtils?.getPathForFile === "function" ? webUtils.getPathForFile(file) : "";
+      return typeof resolved === "string" ? resolved : "";
+    } catch {
+      return "";
+    }
+  },
 };
 
 contextBridge.exposeInMainWorld("starDesktopAPI", starDesktopAPI);

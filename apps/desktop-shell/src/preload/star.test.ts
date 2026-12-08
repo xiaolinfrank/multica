@@ -2,7 +2,10 @@ import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StarOpenTodoPayload } from "../shared/types";
 
-const { exposeInMainWorld } = vi.hoisted(() => ({ exposeInMainWorld: vi.fn() }));
+const { exposeInMainWorld, getPathForFileMock } = vi.hoisted(() => ({
+  exposeInMainWorld: vi.fn(),
+  getPathForFileMock: vi.fn(),
+}));
 
 vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");
@@ -10,6 +13,7 @@ vi.mock("electron", async () => {
     contextBridge: { exposeInMainWorld },
     ipcRenderer: new EventEmitter(),
     webFrame: { executeJavaScript: vi.fn().mockResolvedValue(undefined) },
+    webUtils: { getPathForFile: getPathForFileMock },
   };
 });
 
@@ -22,6 +26,7 @@ type LocalAgentsAPI = {
 let ipc: EventEmitter;
 let localAgents: LocalAgentsAPI;
 let onOpenTodo: (callback: (payload: StarOpenTodoPayload) => void) => () => void;
+let getPathForFile: (file: File) => string;
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -33,6 +38,7 @@ beforeEach(async () => {
   const starDesktopAPI = exposeInMainWorld.mock.calls[0][1];
   localAgents = starDesktopAPI.localAgents;
   onOpenTodo = starDesktopAPI.onOpenTodo;
+  getPathForFile = starDesktopAPI.getPathForFile;
 });
 
 afterEach(() => {
@@ -101,5 +107,19 @@ describe("Star todo notification handoff", () => {
     const listener = vi.fn();
     onOpenTodo(listener);
     expect(listener).toHaveBeenCalledExactlyOnceWith(valid);
+  });
+});
+
+describe("Star local file path resolution", () => {
+  it("delegates to Electron webUtils.getPathForFile and returns empty string on error", () => {
+    const fakeFile = { name: "report.pdf" } as File;
+    getPathForFileMock.mockReturnValueOnce("/Users/admin/Desktop/report.pdf");
+    expect(getPathForFile(fakeFile)).toBe("/Users/admin/Desktop/report.pdf");
+    expect(getPathForFileMock).toHaveBeenCalledWith(fakeFile);
+
+    getPathForFileMock.mockImplementationOnce(() => {
+      throw new TypeError("not a File");
+    });
+    expect(getPathForFile(fakeFile)).toBe("");
   });
 });
