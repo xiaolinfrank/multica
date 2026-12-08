@@ -25,6 +25,7 @@ import type {
   CreateLabelRequest,
   CreateProjectRequest,
   CreateProjectResourceRequest,
+  CreateTodoRequest,
   InboxItem,
   InboxWorkspaceUnread,
   Issue,
@@ -59,7 +60,24 @@ import type {
   User,
   Workspace,
   WorkspaceSubscriptionSummary,
+  ListTodosParams,
+  ListTodosResponse,
+  PromoteTodoRequest,
+  PromoteTodoResponse,
+  TodoCompletionOptions,
+  TodoItem,
+  TodoSummary,
+  UpdateTodoRequest,
 } from "@multica/core/types";
+import {
+  EMPTY_TODO,
+  EMPTY_TODO_LIST,
+  EMPTY_TODO_SUMMARY,
+  ListTodosResponseSchema,
+  PromoteTodoResponseSchema,
+  TodoItemSchema,
+  TodoSummarySchema,
+} from "@multica/core/api/todo-schemas";
 import {
   AppConfigSchema,
   EMPTY_APP_CONFIG,
@@ -961,6 +979,81 @@ class ApiClient {
       `/api/issues/${issueId}/labels/${labelId}`,
       { method: "DELETE" },
     );
+  }
+
+  // --- Team todos ---
+  async listTodos(
+    params: ListTodosParams = {},
+    options?: { signal?: AbortSignal },
+  ): Promise<ListTodosResponse> {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value != null && value !== "") search.set(key, String(value));
+    }
+    const query = search.toString();
+    return this.fetchValidated(
+      `/api/todos${query ? `?${query}` : ""}`,
+      ListTodosResponseSchema,
+      EMPTY_TODO_LIST,
+      { ...options, endpoint: "GET /api/todos" },
+    );
+  }
+
+  async getTodoSummary(options?: { signal?: AbortSignal }): Promise<TodoSummary> {
+    return this.fetchValidated(
+      "/api/todos/summary", TodoSummarySchema, EMPTY_TODO_SUMMARY, options,
+    );
+  }
+
+  async getTodo(id: string, options?: { signal?: AbortSignal }): Promise<TodoItem> {
+    return this.fetchValidated(
+      `/api/todos/${id}`, TodoItemSchema, EMPTY_TODO,
+      { ...options, endpoint: "GET /api/todos/:id" },
+    );
+  }
+
+  async createTodo(body: CreateTodoRequest): Promise<TodoItem> {
+    return this.fetchValidatedWith("/api/todos", TodoItemSchema, EMPTY_TODO, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  async updateTodo(id: string, body: UpdateTodoRequest): Promise<TodoItem> {
+    return this.fetchValidatedWith(
+      `/api/todos/${id}`, TodoItemSchema, EMPTY_TODO,
+      { method: "PATCH", body: JSON.stringify(body) },
+      { endpoint: "PATCH /api/todos/:id" },
+    );
+  }
+
+  async completeTodo(id: string, options: TodoCompletionOptions = {}): Promise<TodoItem> {
+    return this.fetchValidatedWith(
+      `/api/todos/${id}/complete`, TodoItemSchema, EMPTY_TODO,
+      { method: "POST", body: JSON.stringify(options) },
+      { endpoint: "POST /api/todos/:id/complete" },
+    );
+  }
+
+  async reopenTodo(id: string, options: TodoCompletionOptions = {}): Promise<TodoItem> {
+    return this.fetchValidatedWith(
+      `/api/todos/${id}/reopen`, TodoItemSchema, EMPTY_TODO,
+      { method: "POST", body: JSON.stringify(options) },
+      { endpoint: "POST /api/todos/:id/reopen" },
+    );
+  }
+
+  async promoteTodo(id: string, body: PromoteTodoRequest = {}): Promise<PromoteTodoResponse> {
+    return this.fetchValidatedWith(
+      `/api/todos/${id}/promote`, PromoteTodoResponseSchema,
+      { todo: EMPTY_TODO, issue: { id: "", identifier: "", title: "" } },
+      { method: "POST", body: JSON.stringify(body) },
+      { endpoint: "POST /api/todos/:id/promote" },
+    );
+  }
+
+  async deleteTodo(id: string): Promise<void> {
+    await this.fetch<void>(`/api/todos/${id}`, { method: "DELETE" });
   }
 
   // --- Issue status catalog (MUL-6243) ---

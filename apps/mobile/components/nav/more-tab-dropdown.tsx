@@ -58,6 +58,7 @@ import { useT } from "@/lib/i18n";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+import { useIsGuest } from "@/lib/use-is-guest";
 
 // iOS bottom tab bar default height (above safe-area). React Navigation
 // doesn't expose this as a layout constant, but the value is stable
@@ -67,7 +68,7 @@ import { cn } from "@/lib/utils";
 const TAB_BAR_HEIGHT = 49;
 
 interface NavItem {
-  labelKey: "more_menu.pinned" | "more_menu.issues" | "more_menu.projects";
+  labelKey: "more_menu.pinned" | "more_menu.issues" | "more_menu.projects" | "more_menu.todos";
   /** SF Symbol name, rendered via expo-image `source: "sf:<name>"`. */
   icon: string;
   /** Path under /:slug/ — final href is `/${slug}${path}`. */
@@ -77,6 +78,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { labelKey: "more_menu.pinned", icon: "pin", path: "/more/pins" },
   { labelKey: "more_menu.issues", icon: "list.bullet", path: "/more/issues" },
+  { labelKey: "more_menu.todos", icon: "checklist", path: "/more/todos" },
   { labelKey: "more_menu.projects", icon: "square.stack", path: "/more/projects" },
 ];
 
@@ -91,6 +93,8 @@ export function MoreTabDropdownAnchor({
   const pathname = usePathname();
   const { colorScheme } = useColorScheme();
   const { t } = useT("navigation");
+  const guest = useIsGuest();
+  const navItems = guest ? NAV_ITEMS.filter((item) => item.labelKey !== "more_menu.todos") : NAV_ITEMS;
   const theme = THEME[colorScheme];
   const currentWorkspace = useCurrentWorkspace(slug);
 
@@ -150,7 +154,7 @@ export function MoreTabDropdownAnchor({
 
           <DropdownMenuSeparator />
 
-          {NAV_ITEMS.map((item) => (
+          {navItems.map((item) => (
             <DropdownMenuItem
               key={item.path}
               onPress={() => slug && router.push(`/${slug}${item.path}`)}

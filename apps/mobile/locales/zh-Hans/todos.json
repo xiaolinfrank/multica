@@ -1,0 +1,94 @@
+{
+  "page": {
+    "title": "待办清单",
+    "open_badge": "待办清单，{{total}} 项未完成"
+  },
+  "view": {
+    "my": "我的待办",
+    "assigned_by_me": "我分配的",
+    "from_agents": "智能体给我的",
+    "all": "团队全部"
+  },
+  "status": {
+    "open": "未完成",
+    "done": "已完成",
+    "all": "全部状态"
+  },
+  "list": {
+    "search": "搜索待办",
+    "status_filter": "按状态筛选",
+    "total": "共 {{total}} 项",
+    "loading": "正在加载待办",
+    "load_failed": "无法加载待办",
+    "empty": "没有符合条件的待办",
+    "load_more": "加载更多"
+  },
+  "row": {
+    "reopen_mine": "重新打开我的部分",
+    "complete_mine": "完成我的部分",
+    "reopen_all": "重新打开所有人的部分",
+    "complete_all": "将所有人的部分标为完成",
+    "reopen": "重新打开待办",
+    "complete": "完成待办",
+    "update_failed": "无法更新完成状态",
+    "overdue": "已逾期，截止日期为 {{date}}",
+    "priority": "优先级：{{priority}}",
+    "signoff_progress": "{{total}} 人中已有 {{completed}} 人确认完成",
+    "progress": "{{completed}}/{{total}}"
+  },
+  "priority": {
+    "low": "低",
+    "medium": "中",
+    "high": "高",
+    "urgent": "紧急"
+  },
+  "visibility": {
+    "private": "私密",
+    "workspace": "工作区"
+  },
+  "delete": {
+    "confirm": "删除",
+    "title": "删除待办？",
+    "failed": "无法删除待办"
+  },
+  "issue": {
+    "add": "添加待办",
+    "title": "相关待办",
+    "add_to_issue": "给 {{identifier}} 添加待办",
+    "empty": "暂无相关待办"
+  },
+  "detail": {
+    "linked_issue": "关联任务",
+    "unavailable": "此待办不可用。",
+    "promote": "转为正式任务",
+    "promote_confirm": "创建任务并分配给 {{assignee}}，同时将待办标为已完成？",
+    "promote_private_confirm": "创建任务并分配给 {{assignee}}，同时将待办标为已完成？有权查看任务的其他成员也会看到待办的标题和备注。",
+    "delete": "删除待办",
+    "delete_confirm": "删除后，所有能查看此待办的人都将无法再查看。确定删除？",
+    "cancelled": "已取消",
+    "signoffs": "会签进度（{{completed}}/{{total}}）",
+    "unknown_assignee": "未知负责人",
+    "promoted_issue": "已转为任务",
+    "linked_project": "关联项目",
+    "cockpit": "驾驶舱"
+  },
+  "form": {
+    "notes": "备注",
+    "title_placeholder": "待办标题",
+    "assignees": "负责人",
+    "visibility": "可见范围",
+    "assignee_count": "负责人（{{count}} 人）"
+  },
+  "picker": {
+    "change_private_assignees": "更改可见范围？",
+    "change_private_assignees_message": "更换负责人会把可见范围改为工作区。",
+    "assignee_limit": "最多可选择 50 位负责人。",
+    "private_requires_self": "只有当你是创建人且是唯一负责人时，才能将待办设为私密。"
+  },
+  "errors": {
+    "create_failed": "无法创建待办",
+    "update_failed": "无法保存修改",
+    "promote_failed": "无法转为正式任务",
+    "link_failed": "无法打开链接"
+  }
+}

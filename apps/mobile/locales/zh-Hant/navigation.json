@@ -9,17 +9,21 @@
   "more_menu": {
     "pinned": "已固定",
     "issues": "任務",
+    "todos": "待辦清單",
     "projects": "專案",
     "account_settings": "帳號設定"
   },
   "routes": {
     "issues": "任務",
+    "todos": "待辦清單",
     "projects": "專案",
     "settings": "設定",
     "profile": "個人資料",
     "notifications": "通知",
     "search": "搜尋",
     "issue": "任務",
+    "todo": "待辦",
+    "new_todo": "新增待辦",
     "project": "專案",
     "assignee": "負責人",
     "mention": "提及",

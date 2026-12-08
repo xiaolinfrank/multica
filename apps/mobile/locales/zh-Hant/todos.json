@@ -1,0 +1,94 @@
+{
+  "page": {
+    "title": "待辦清單",
+    "open_badge": "待辦清單，{{total}} 項未完成"
+  },
+  "view": {
+    "my": "我的待辦",
+    "assigned_by_me": "我指派的",
+    "from_agents": "AI 代理給我的",
+    "all": "團隊全部"
+  },
+  "status": {
+    "open": "未完成",
+    "done": "已完成",
+    "all": "所有狀態"
+  },
+  "list": {
+    "search": "搜尋待辦",
+    "status_filter": "依狀態篩選",
+    "total": "共 {{total}} 項",
+    "loading": "正在載入待辦",
+    "load_failed": "無法載入待辦",
+    "empty": "沒有符合條件的待辦",
+    "load_more": "載入更多"
+  },
+  "row": {
+    "reopen_mine": "重新開啟我的部分",
+    "complete_mine": "完成我的部分",
+    "reopen_all": "重新開啟所有人的部分",
+    "complete_all": "將所有人的部分標為完成",
+    "reopen": "重新開啟待辦",
+    "complete": "完成待辦",
+    "update_failed": "無法更新完成狀態",
+    "overdue": "已逾期，到期日為 {{date}}",
+    "priority": "優先順序：{{priority}}",
+    "signoff_progress": "{{total}} 人中已有 {{completed}} 人確認完成",
+    "progress": "{{completed}}/{{total}}"
+  },
+  "priority": {
+    "low": "低",
+    "medium": "中",
+    "high": "高",
+    "urgent": "緊急"
+  },
+  "visibility": {
+    "private": "私人",
+    "workspace": "工作區"
+  },
+  "delete": {
+    "confirm": "刪除",
+    "title": "刪除待辦？",
+    "failed": "無法刪除待辦"
+  },
+  "issue": {
+    "add": "新增待辦",
+    "title": "相關待辦",
+    "add_to_issue": "為 {{identifier}} 新增待辦",
+    "empty": "暫無相關待辦"
+  },
+  "detail": {
+    "linked_issue": "連結的任務",
+    "unavailable": "此待辦無法使用。",
+    "promote": "轉為正式任務",
+    "promote_confirm": "建立任務並指派給 {{assignee}}，同時將待辦標為已完成？",
+    "promote_private_confirm": "建立任務並指派給 {{assignee}}，同時將待辦標為已完成？有權查看任務的其他成員也會看到待辦的標題和備註。",
+    "delete": "刪除待辦",
+    "delete_confirm": "刪除後，有權查看此待辦的人都將無法再查看。確定刪除？",
+    "cancelled": "已取消",
+    "signoffs": "會簽進度（{{completed}}/{{total}}）",
+    "unknown_assignee": "未知負責人",
+    "promoted_issue": "已轉為任務",
+    "linked_project": "連結的專案",
+    "cockpit": "駕駛艙"
+  },
+  "form": {
+    "notes": "備註",
+    "title_placeholder": "待辦標題",
+    "assignees": "負責人",
+    "visibility": "可見範圍",
+    "assignee_count": "負責人（{{count}} 人）"
+  },
+  "picker": {
+    "change_private_assignees": "變更可見範圍？",
+    "change_private_assignees_message": "更換負責人會把可見範圍改為工作區。",
+    "assignee_limit": "最多可選擇 50 位負責人。",
+    "private_requires_self": "只有當你是建立者且是唯一負責人時，才能將待辦設為私人。"
+  },
+  "errors": {
+    "create_failed": "無法建立待辦",
+    "update_failed": "無法儲存變更",
+    "promote_failed": "無法轉為正式任務",
+    "link_failed": "無法開啟連結"
+  }
+}

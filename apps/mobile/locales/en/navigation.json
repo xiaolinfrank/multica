@@ -9,17 +9,21 @@
   "more_menu": {
     "pinned": "Pinned",
     "issues": "Issues",
+    "todos": "Todos",
     "projects": "Projects",
     "account_settings": "Account settings"
   },
   "routes": {
     "issues": "Issues",
+    "todos": "Todos",
     "projects": "Projects",
     "settings": "Settings",
     "profile": "Profile",
     "notifications": "Notifications",
     "search": "Search",
     "issue": "Issue",
+    "todo": "Todo",
+    "new_todo": "New todo",
     "project": "Project",
     "assignee": "Assignee",
     "mention": "Mention",

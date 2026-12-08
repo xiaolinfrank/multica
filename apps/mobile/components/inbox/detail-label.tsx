@@ -67,6 +67,10 @@ const TYPE_KEY: Record<InboxItemType, string> = {
   app_action_reminder: "type.app_action_reminder",
   app_connect_requested: "type.app_connect_requested",
   app_action_result: "type.app_action_result",
+  todo_assigned: "type.todo_assigned",
+  todo_completed: "type.todo_completed",
+  workspace_join_requested: "type.workspace_join_requested",
+  workspace_join_approved: "type.workspace_join_approved",
 };
 
 // due_date is a calendar day — format timezone-safely (no offset day shift).

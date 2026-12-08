@@ -12,6 +12,9 @@ import { useChatSessionsRealtime } from "@/data/realtime/use-chat-sessions-realt
 import { useProjectsRealtime } from "@/data/realtime/use-projects-realtime";
 import { usePinsRealtime } from "@/data/realtime/use-pins-realtime";
 import { usePresenceRealtime } from "@/data/realtime/use-presence-realtime";
+import { useTodosRealtime } from "@/data/realtime/use-todos-realtime";
+import { useNewTodoDraftResetOnWorkspaceChange } from "@/data/stores/new-todo-draft-store";
+import { useTodosViewStore } from "@/data/stores/todos-view-store";
 import { useWorkspacePresencePrefetch } from "@/lib/use-workspace-presence-prefetch";
 import { ModalCloseButton } from "@/components/ui/modal-close-button";
 import { useNewIssueDraftResetOnWorkspaceChange } from "@/data/stores/new-issue-draft-store";
@@ -80,6 +83,7 @@ function RealtimeSubscriptions() {
   useChatSessionsRealtime();
   useProjectsRealtime();
   usePinsRealtime();
+  useTodosRealtime();
   // Presence: warm the three queries up front so avatars don't flash a
   // dotless first render, and listen for daemon/agent/task events to keep
   // the runtime + snapshot caches fresh. See use-presence-realtime.ts for
@@ -110,6 +114,9 @@ export default function WorkspaceLayout() {
 
   useEffect(() => {
     if (matched) {
+      if (useWorkspaceStore.getState().currentWorkspaceId !== matched.id) {
+        useTodosViewStore.getState().clearFilters();
+      }
       setCurrentWorkspace(matched.id, matched.slug);
     }
   }, [matched, setCurrentWorkspace]);
@@ -118,6 +125,7 @@ export default function WorkspaceLayout() {
   // changes — a draft picked under workspace A (assignee id, draft
   // session id, etc.) is invalid in workspace B and must not leak.
   useNewIssueDraftResetOnWorkspaceChange(matched?.id ?? null);
+  useNewTodoDraftResetOnWorkspaceChange(matched?.id ?? null);
   useNewProjectDraftResetOnWorkspaceChange(matched?.id ?? null);
   useChatSessionPickerResetOnWorkspaceChange(matched?.id ?? null);
 
@@ -172,6 +180,28 @@ export default function WorkspaceLayout() {
             headerLeft: () => <ModalCloseButton />,
           }}
         />
+        <Stack.Screen
+          name="todo/[id]"
+          options={{ title: t("routes.todo"), headerBackTitle: t("back") }}
+        />
+        <Stack.Screen
+          name="new-todo"
+          options={{
+            title: t("routes.new_todo"),
+            presentation: "modal",
+            headerLeft: () => <ModalCloseButton />,
+          }}
+        />
+        <Stack.Screen name="todo/[id]/picker/assignee" options={SHEET_OPTIONS} />
+        <Stack.Screen name="todo/[id]/picker/due-date" options={SHEET_OPTIONS} />
+        <Stack.Screen name="todo/[id]/picker/priority" options={SHEET_OPTIONS} />
+        <Stack.Screen name="todo/[id]/picker/project" options={SHEET_OPTIONS} />
+        <Stack.Screen name="todo/[id]/picker/visibility" options={SHEET_OPTIONS} />
+        <Stack.Screen name="new-todo-picker/assignee" options={SHEET_OPTIONS} />
+        <Stack.Screen name="new-todo-picker/due-date" options={SHEET_OPTIONS} />
+        <Stack.Screen name="new-todo-picker/priority" options={SHEET_OPTIONS} />
+        <Stack.Screen name="new-todo-picker/project" options={SHEET_OPTIONS} />
+        <Stack.Screen name="new-todo-picker/visibility" options={SHEET_OPTIONS} />
         <Stack.Screen name="inbox/[id]" options={SHEET_OPTIONS} />
         {/* Issue-detail formSheet pickers. All share the same sheet config:
             explicit numeric detents to dodge expo/expo#42904+#42965 (the
@@ -308,6 +338,7 @@ export default function WorkspaceLayout() {
               headerBackTitle: t("back"),
             }}
         />
+        <Stack.Screen name="more/todos" options={{ headerShown: false }} />
         <Stack.Screen
           name="more/projects"
             options={{

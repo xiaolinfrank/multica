@@ -7,6 +7,7 @@ import issuesEn from "@/locales/en/issues.json";
 import navigationEn from "@/locales/en/navigation.json";
 import projectsEn from "@/locales/en/projects.json";
 import settingsEn from "@/locales/en/settings.json";
+import todosEn from "@/locales/en/todos.json";
 import workspaceEn from "@/locales/en/workspace.json";
 import authZh from "@/locales/zh-Hans/auth.json";
 import chatZh from "@/locales/zh-Hans/chat.json";
@@ -17,6 +18,7 @@ import issuesZh from "@/locales/zh-Hans/issues.json";
 import navigationZh from "@/locales/zh-Hans/navigation.json";
 import projectsZh from "@/locales/zh-Hans/projects.json";
 import settingsZh from "@/locales/zh-Hans/settings.json";
+import todosZh from "@/locales/zh-Hans/todos.json";
 import workspaceZh from "@/locales/zh-Hans/workspace.json";
 import authZhHant from "@/locales/zh-Hant/auth.json";
 import chatZhHant from "@/locales/zh-Hant/chat.json";
@@ -27,6 +29,7 @@ import issuesZhHant from "@/locales/zh-Hant/issues.json";
 import navigationZhHant from "@/locales/zh-Hant/navigation.json";
 import projectsZhHant from "@/locales/zh-Hant/projects.json";
 import settingsZhHant from "@/locales/zh-Hant/settings.json";
+import todosZhHant from "@/locales/zh-Hant/todos.json";
 import workspaceZhHant from "@/locales/zh-Hant/workspace.json";
 
 export const resources = {
@@ -40,6 +43,7 @@ export const resources = {
     navigation: navigationEn,
     projects: projectsEn,
     settings: settingsEn,
+    todos: todosEn,
     workspace: workspaceEn,
   },
   "zh-Hans": {
@@ -52,6 +56,7 @@ export const resources = {
     navigation: navigationZh,
     projects: projectsZh,
     settings: settingsZh,
+    todos: todosZh,
     workspace: workspaceZh,
   },
   "zh-Hant": {
@@ -64,6 +69,7 @@ export const resources = {
     navigation: navigationZhHant,
     projects: projectsZhHant,
     settings: settingsZhHant,
+    todos: todosZhHant,
     workspace: workspaceZhHant,
   },
 } as const;

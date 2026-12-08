@@ -88,7 +88,11 @@
     "app_action_requested": "Needs your confirmation",
     "app_action_reminder": "Confirmation expiring soon",
     "app_connect_requested": "Connect an app",
-    "app_action_result": "App action result"
+    "app_action_result": "App action result",
+    "todo_assigned": "New todo",
+    "todo_completed": "Todo completed",
+    "workspace_join_requested": "Join request",
+    "workspace_join_approved": "Join request approved"
   },
   "body": {
     "autopilot_title_limit": "Autopilot \"{{title}}\" was not started because this workspace has reached its limit of {{limit}} runs for the current period. The allowance resets {{resetAt}}; a workspace owner or admin can also upgrade or buy more runs.",

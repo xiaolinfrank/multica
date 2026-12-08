@@ -27,7 +27,7 @@
  *     `archived: true`, which the parent's `deduplicateInboxItems` filters
  *     out) doesn't race the spring close.
  */
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 import Animated, {
   type SharedValue,
@@ -53,14 +53,31 @@ interface Props {
 }
 
 export function SwipeableInboxRow({ item, onPress, onArchive }: Props) {
-  const ref = useRef<SwipeableMethods>(null);
+  const { t } = useT("inbox");
 
-  const fireArchive = () => {
-    // Close first so the swipe spring doesn't fight the row's removal from
-    // FlatList on the next render tick.
-    ref.current?.close();
-    onArchive();
-  };
+  return (
+    <SwipeableRowAction
+      label={t("actions.archive")}
+      icon={<Ionicons name="archive-outline" size={20} color="white" />}
+      onAction={onArchive}
+    >
+      <InboxRow item={item} onPress={onPress} />
+    </SwipeableRowAction>
+  );
+}
+
+export function SwipeableRowAction({
+  children,
+  label,
+  icon,
+  onAction,
+}: {
+  children: ReactNode;
+  label: string;
+  icon: ReactNode;
+  onAction: () => void;
+}) {
+  const ref = useRef<SwipeableMethods>(null);
 
   return (
     <ReanimatedSwipeable
@@ -68,22 +85,33 @@ export function SwipeableInboxRow({ item, onPress, onArchive }: Props) {
       friction={2}
       rightThreshold={ACTION_WIDTH}
       renderRightActions={(_progress, drag) => (
-        <ArchiveAction onPress={fireArchive} drag={drag} />
+        <RevealedAction
+          label={label}
+          icon={icon}
+          onPress={() => {
+            ref.current?.close();
+            onAction();
+          }}
+          drag={drag}
+        />
       )}
     >
-      <InboxRow item={item} onPress={onPress} />
+      {children}
     </ReanimatedSwipeable>
   );
 }
 
-function ArchiveAction({
+function RevealedAction({
   onPress,
+  label,
+  icon,
   drag,
 }: {
   onPress: () => void;
+  label: string;
+  icon: ReactNode;
   drag: SharedValue<number>;
 }) {
-  const { t } = useT("inbox");
   // One-shot haptic when the drag crosses the action width threshold.
   // useAnimatedReaction runs on the UI thread; runOnJS bridges to the
   // Haptics.impactAsync call which has to live on JS.
@@ -101,12 +129,13 @@ function ArchiveAction({
     <Animated.View style={{ width: ACTION_WIDTH }}>
       <Pressable
         onPress={onPress}
-        accessibilityLabel={t("actions.archive")}
+        accessibilityRole="button"
+        accessibilityLabel={label}
         className="flex-1 items-center justify-center bg-destructive"
       >
         <View className="items-center gap-0.5">
-          <Ionicons name="archive-outline" size={20} color="white" />
-          <Text className="text-xs text-white">{t("actions.archive")}</Text>
+          {icon}
+          <Text className="px-1 text-center text-xs text-white">{label}</Text>
         </View>
       </Pressable>
     </Animated.View>

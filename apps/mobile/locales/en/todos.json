@@ -1,0 +1,94 @@
+{
+  "page": {
+    "title": "Todos",
+    "open_badge": "Todos, {{total}} open"
+  },
+  "view": {
+    "my": "My todos",
+    "assigned_by_me": "Assigned by me",
+    "from_agents": "From agents",
+    "all": "Team todos"
+  },
+  "status": {
+    "open": "Open",
+    "done": "Done",
+    "all": "All statuses"
+  },
+  "list": {
+    "search": "Search todos",
+    "status_filter": "Filter by status",
+    "total": "{{total}} total",
+    "loading": "Loading todos",
+    "load_failed": "Couldn’t load todos",
+    "empty": "No matching todos",
+    "load_more": "Load more"
+  },
+  "row": {
+    "reopen_mine": "Reopen my part",
+    "complete_mine": "Complete my part",
+    "reopen_all": "Reopen for everyone",
+    "complete_all": "Complete for everyone",
+    "reopen": "Reopen todo",
+    "complete": "Complete todo",
+    "update_failed": "Couldn’t update completion",
+    "overdue": "Overdue: {{date}}",
+    "priority": "Priority: {{priority}}",
+    "signoff_progress": "{{completed}} of {{total}} signed off",
+    "progress": "{{completed}}/{{total}}"
+  },
+  "priority": {
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+    "urgent": "Urgent"
+  },
+  "visibility": {
+    "private": "Private",
+    "workspace": "Workspace"
+  },
+  "delete": {
+    "confirm": "Delete",
+    "title": "Delete todo?",
+    "failed": "Couldn’t delete todo"
+  },
+  "issue": {
+    "add": "Add todo",
+    "title": "Related todos",
+    "add_to_issue": "Add todo to {{identifier}}",
+    "empty": "No related todos"
+  },
+  "detail": {
+    "linked_issue": "Linked issue",
+    "unavailable": "This todo is unavailable.",
+    "promote": "Promote to issue",
+    "promote_confirm": "Create an issue assigned to {{assignee}} and mark this todo complete?",
+    "promote_private_confirm": "Create an issue assigned to {{assignee}} and mark this todo complete? Others with access to the issue will be able to see this todo’s title and notes.",
+    "delete": "Delete todo",
+    "delete_confirm": "Delete this todo for everyone who can see it?",
+    "cancelled": "Cancelled",
+    "signoffs": "Sign-offs ({{completed}}/{{total}})",
+    "unknown_assignee": "Unknown assignee",
+    "promoted_issue": "Promoted issue",
+    "linked_project": "Linked project",
+    "cockpit": "Cockpit"
+  },
+  "form": {
+    "notes": "Notes",
+    "title_placeholder": "Todo title",
+    "assignees": "Assignees",
+    "visibility": "Visibility",
+    "assignee_count": "Assignees ({{count}})"
+  },
+  "picker": {
+    "change_private_assignees": "Change visibility?",
+    "change_private_assignees_message": "Changing assignees will make this todo visible in the workspace.",
+    "assignee_limit": "You can select up to 50 assignees.",
+    "private_requires_self": "You can make a todo private when you created it and are its sole assignee."
+  },
+  "errors": {
+    "create_failed": "Couldn’t create todo",
+    "update_failed": "Couldn’t save changes",
+    "promote_failed": "Couldn’t promote todo",
+    "link_failed": "Couldn’t open link"
+  }
+}

@@ -45,6 +45,8 @@ import { useCommentSelectStore } from "@/data/comment-select-store";
 import { useReplyTargetStore } from "@/data/stores/reply-target-store";
 import { useT } from "@/lib/i18n";
 import { useIsGuest } from "@/lib/use-is-guest";
+import { IssueTodosSection } from "@/components/todos/issue-todos-section";
+import { todoKeys } from "@/data/queries/todos";
 
 export default function IssueDetail() {
   // `highlight` + `h` come from inbox deep-link (apps/mobile/app/(app)/
@@ -91,14 +93,16 @@ export default function IssueDetail() {
     };
   }, []);
 
+  const issue = detail.data;
+  const relatedIssueId = issue?.id;
   const onRefresh = useCallback(async () => {
     await Promise.all([
       detail.refetch(),
       qc.invalidateQueries({ queryKey: issueKeys.timeline(wsId, id) }),
+      relatedIssueId && qc.invalidateQueries({ queryKey: todoKeys.byIssue(wsId, relatedIssueId) }),
     ]);
-  }, [detail, qc, wsId, id]);
+  }, [detail, qc, wsId, id, relatedIssueId]);
 
-  const issue = detail.data;
   const deleteIssue = useDeleteIssue();
   const userId = useAuthStore((s) => s.user?.id ?? null);
   const { data: pins } = useQuery(pinListOptions(wsId, userId));
@@ -231,6 +235,11 @@ export default function IssueDetail() {
             onRefresh={onRefresh}
             highlightCommentId={highlight}
             highlightNonce={h}
+            relatedContent={guest ? undefined : (
+              <View className="mx-4 my-3">
+                <IssueTodosSection key={issue.id} issueId={issue.id} issueIdentifier={issue.identifier} />
+              </View>
+            )}
           />
           <InlineCommentComposer issueId={id} />
         </View>

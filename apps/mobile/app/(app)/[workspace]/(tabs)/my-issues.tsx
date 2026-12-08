@@ -12,7 +12,12 @@
  * Filter state lives in `useMyIssuesViewStore` and is cleared on workspace
  * change via the shared `useClearFiltersOnWorkspaceChange` hook.
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TodoCreateButton } from "@/components/todos/todo-create-button";
+import { TodosListView } from "@/components/todos/todos-list-view";
+import { todoSummaryOptions } from "@/data/queries/todos";
+import { useIsGuest } from "@/lib/use-is-guest";
 import { Pressable, SectionList, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { router, useIsFocused } from "expo-router";
@@ -54,6 +59,50 @@ import { THEME } from "@/lib/theme";
 const SCOPES: MyIssuesScope[] = ["assigned", "created", "agents"];
 
 export default function MyIssues() {
+  const { t } = useT("navigation");
+  const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
+  const guest = useIsGuest();
+  const [section, setSection] = useState("issues");
+  const { data: summary } = useQuery({ ...todoSummaryOptions(wsId), enabled: !!wsId && !guest });
+  const open = summary?.my_open;
+  const showTodos = !guest && section === "todos";
+
+  return (
+    <View className="flex-1 bg-background">
+      <Header
+        title={showTodos ? t("routes.todos") : t("tabs.my_issues")}
+        right={showTodos ? <TodoCreateButton /> : <HeaderActions />}
+      />
+      {!guest && (
+        <Tabs value={section} onValueChange={setSection} className="px-4 pt-2">
+          <TabsList className="mr-0 w-full">
+            <TabsTrigger value="issues" className="min-w-0 flex-1">
+              <Text numberOfLines={1}>{t("tabs.my_issues")}</Text>
+            </TabsTrigger>
+            <TabsTrigger
+              value="todos"
+              className="min-w-0 flex-1"
+              accessibilityLabel={open === undefined ? t("routes.todos") : t("todos:page.open_badge", { total: open })}
+            >
+              <Text className="shrink" numberOfLines={1}>{t("routes.todos")}</Text>
+              {open !== undefined && (
+                <Text className="shrink-0 rounded-full bg-accent px-1.5 text-xs text-accent-foreground">
+                  {open > 999 ? "999+" : open}
+                </Text>
+              )}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+      )}
+      <View className={showTodos ? "hidden" : "flex-1"}>
+        <MyIssuesList />
+      </View>
+      {showTodos && <TodosListView />}
+    </View>
+  );
+}
+
+function MyIssuesList() {
   const isFocused = useIsFocused();
   const userId = useAuthStore((s) => s.user?.id ?? null);
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
@@ -112,7 +161,6 @@ export default function MyIssues() {
 
   return (
     <View className="flex-1 bg-background">
-      <Header title={t("navigation:tabs.my_issues")} right={<HeaderActions />} />
       <ScopeToolbar
         scopes={scopeItems}
         scope={scope}

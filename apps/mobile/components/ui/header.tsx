@@ -10,9 +10,8 @@
  * (`bg-background`, `text-foreground`, `border-border`) so dark mode flips
  * via NativeWind without any logic here.
  *
- * For push screens (issue/[id], more/issues, etc.) keep using the native
- * Stack header — that's where the iOS back button + swipe-to-dismiss come
- * from. This component is for tab roots only.
+ * Pushed screens normally use the native Stack header and back control.
+ * A pushed screen using this header owns its back control through `left`.
  */
 import type { ReactNode } from "react";
 import { View } from "react-native";

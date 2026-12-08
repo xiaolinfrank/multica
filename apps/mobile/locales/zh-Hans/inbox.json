@@ -88,7 +88,11 @@
     "app_action_requested": "等待你确认",
     "app_action_reminder": "确认即将过期",
     "app_connect_requested": "请连接应用",
-    "app_action_result": "应用操作结果"
+    "app_action_result": "应用操作结果",
+    "todo_assigned": "新的待办",
+    "todo_completed": "待办已完成",
+    "workspace_join_requested": "加入申请",
+    "workspace_join_approved": "加入申请已批准"
   },
   "body": {
     "autopilot_title_limit": "自动化 \"{{title}}\" 未启动，因为该工作区已达到当前周期 {{limit}} 次运行的上限。额度将在 {{resetAt}} 重置；工作区所有者或管理员也可以升级套餐或加购执行次数。",
