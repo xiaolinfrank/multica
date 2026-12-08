@@ -241,6 +241,7 @@ describe("LocalAiProxy", () => {
       ["GET", "/v1/models", "/api/ai/v1/models"],
       ["POST", "/v1/chat/completions", "/api/ai/v1/chat/completions"],
       ["POST", "/v1/responses", "/api/ai/v1/responses"],
+      ["POST", "/v1/audio/speech", "/api/ai/v1/audio/speech"],
       ["POST", "/v1/messages", "/api/ai/v1/messages"],
       ["POST", "/v1/v1/messages", "/api/ai/v1/messages"],
       ["POST", "/v1/embeddings", "/api/ai/embed/embeddings"],
@@ -308,6 +309,52 @@ describe("LocalAiProxy", () => {
       headers: { Authorization: `Bearer ${proxy.getLocalToken()}` },
     });
     expect(wrongMethod.status).toBe(404);
+  });
+
+  it("requires loopback auth for speech and forwards audio bytes and metadata", async () => {
+    const audio = Buffer.from([0xff, 0xfb, 0x80, 0x00, 0xfe]);
+    const upstream = await startMockUpstream((_req, res) => {
+      res.writeHead(200, {
+        "Content-Type": "audio/mpeg",
+        "X-TTS-Voice": "403010",
+        "X-TTS-Chars": "5",
+        "Cache-Control": "no-store",
+      });
+      res.end(audio);
+    });
+    cleanups.push(() => upstream.close());
+
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    proxy.setAuthToken("mul_test_pat");
+
+    const url = `${proxy.getBaseUrl()}/v1/audio/speech`;
+    const body = JSON.stringify({ input: "Hello" });
+    const request = { method: "POST", headers: { "Content-Type": "application/json" }, body };
+    const denied = await fetch(url, request);
+    expect(denied.status).toBe(401);
+    expect(upstream.requests).toHaveLength(0);
+
+    const Authorization = `Bearer ${proxy.getLocalToken()}`;
+    const wrongMethod = await fetch(url, { headers: { Authorization } });
+    expect(wrongMethod.status).toBe(404);
+    expect(upstream.requests).toHaveLength(0);
+
+    const response = await fetch(url, { ...request, headers: { ...request.headers, Authorization } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("audio/mpeg");
+    expect(response.headers.get("X-TTS-Voice")).toBe("403010");
+    expect(response.headers.get("X-TTS-Chars")).toBe("5");
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(audio);
+    expect(upstream.requests).toMatchObject([{
+      method: "POST",
+      url: "/api/ai/v1/audio/speech",
+      headers: { authorization: "Bearer mul_test_pat" },
+      body,
+    }]);
   });
 
   it("streams SSE chunks without buffering", async () => {

@@ -4,7 +4,10 @@
  * so the renderer relies on the main process instead.
  */
 
+import type { StarWindowAttention } from "../shared/types";
+
 export const WINDOW_FOREGROUND_CHANNEL = "shell:window-foreground-changed";
+const STAR_WINDOW_ATTENTION_CHANGED_CHANNEL = "star:window-attention-changed";
 
 export interface ForegroundWindow {
   isDestroyed(): boolean;
@@ -49,7 +52,7 @@ export function installWindowForegroundEvents(
 }
 
 export interface ViewForegroundTarget {
-  send(channel: string, ...args: unknown[]): void;
+  send(channel: string, foreground: boolean): void;
 }
 
 export interface ViewForegroundHandle {
@@ -89,4 +92,17 @@ export function installViewForegroundEvents(
       for (const event of events) win.removeListener(event, report);
     },
   };
+}
+
+export function installStarWindowAttentionEvents(
+  win: ForegroundWindow,
+  targetWebContents: { send(channel: string, state: StarWindowAttention): void },
+  isStarActive: () => boolean,
+): ViewForegroundHandle {
+  return installViewForegroundEvents(
+    win,
+    { send: (channel, attended) => targetWebContents.send(channel, { attended }) },
+    isStarActive,
+    STAR_WINDOW_ATTENTION_CHANGED_CHANNEL,
+  );
 }

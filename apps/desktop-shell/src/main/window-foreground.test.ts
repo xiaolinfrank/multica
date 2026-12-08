@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   WINDOW_FOREGROUND_CHANNEL,
+  installStarWindowAttentionEvents,
   installViewForegroundEvents,
   installWindowForegroundEvents,
   windowForeground,
@@ -147,6 +148,66 @@ describe("installWindowForegroundEvents", () => {
     for (const event of ["focus", "blur", "show", "hide", "minimize", "restore"]) {
       expect(win.listenerCount(event)).toBe(0);
     }
+  });
+});
+
+describe("installStarWindowAttentionEvents", () => {
+  it("publishes attention changes only when all four conditions are met", () => {
+    const win = new FakeWindow();
+    let active = false;
+    const handle = installStarWindowAttentionEvents(win, win.webContents, () => active);
+    const channel = "star:window-attention-changed";
+    const expected: typeof win.sent = [];
+    const expectChange = (attended: boolean) => {
+      expected.push({ channel, args: [{ attended }] });
+      expect(win.sent).toEqual(expected);
+    };
+
+    handle.notify();
+    expectChange(false);
+    active = true;
+    handle.notify();
+    expectChange(true);
+
+    win.focused = false;
+    win.emit("blur");
+    expectChange(false);
+    win.visible = false;
+    win.emit("hide");
+    win.minimized = true;
+    win.emit("minimize");
+    win.focused = true;
+    win.emit("focus");
+    win.visible = true;
+    win.emit("show");
+    expect(win.sent).toEqual(expected);
+    win.minimized = false;
+    win.emit("restore");
+    expectChange(true);
+
+    win.visible = false;
+    win.emit("hide");
+    expectChange(false);
+    win.visible = true;
+    win.emit("show");
+    expectChange(true);
+    win.minimized = true;
+    win.emit("minimize");
+    expectChange(false);
+    win.minimized = false;
+    win.emit("restore");
+    expectChange(true);
+
+    active = false;
+    handle.notify();
+    expectChange(false);
+    handle.notify();
+    win.emit("focus");
+    expect(win.sent).toEqual(expected);
+    handle.dispose();
+    active = true;
+    win.emit("focus");
+    expect(win.sent).toEqual(expected);
   });
 });
 

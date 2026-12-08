@@ -143,6 +143,15 @@ continues to deny microphone capture. On macOS, the packaged app declares the
 microphone purpose through `NSMicrophoneUsageDescription` in Info.plist and
 includes the `com.apple.security.device.audio-input` entitlement.
 
+### Star speech synthesis and window attention
+
+The local AI proxy forwards `POST /v1/audio/speech` to the managed AI gateway,
+exchanging the loopback token for the device PAT and streaming the audio and
+its response headers without caching. Star can read the current foreground
+state and subscribe to changes through `window.starDesktopAPI.window`. Star is
+attended when the main window is visible, unminimized, and focused, and Star
+is the active view.
+
 ### Team CLI profile sync
 
 "Link Star to Team Workspace…" (tray) runs `multica`'s browser consent login

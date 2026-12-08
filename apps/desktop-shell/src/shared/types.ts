@@ -151,6 +151,15 @@ export interface StarDesktopVoiceAPI {
   onEvent(callback: (event: StarVoiceEvent) => void): () => void;
 }
 
+export interface StarWindowAttention {
+  attended: boolean;
+}
+
+export interface StarDesktopWindowAPI {
+  getAttention(): Promise<StarWindowAttention>;
+  onAttentionChanged(callback: (state: StarWindowAttention) => void): () => void;
+}
+
 export interface ManagedCapabilitiesServerConfig {
   schemaVersion: 1;
   enabled: boolean;

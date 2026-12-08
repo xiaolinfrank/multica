@@ -233,6 +233,9 @@ function resolveUpstreamTarget(
   if (upperMethod === "POST" && pathname === "/v1/responses") {
     return `${base}${endpoints.llmBasePath}/responses`;
   }
+  if (upperMethod === "POST" && pathname === "/v1/audio/speech") {
+    return `${base}${endpoints.llmBasePath}/audio/speech`;
+  }
   if (
     upperMethod === "POST" &&
     (pathname === "/v1/messages" || pathname === "/v1/v1/messages")

@@ -64,6 +64,7 @@ import type {
   StarMicPermission,
   StarVoiceAvailability,
   StarVoiceStartResult,
+  StarWindowAttention,
   StartInteractiveSessionRequest,
   StartInteractiveSessionResult,
   UnifiedAuthSnapshot,
@@ -107,6 +108,7 @@ import {
 } from "./tray";
 import {
   WINDOW_FOREGROUND_CHANNEL,
+  installStarWindowAttentionEvents,
   installViewForegroundEvents,
   installWindowForegroundEvents,
   windowForeground,
@@ -316,6 +318,7 @@ let bayclawTabBarView: WebContentsView | null = null;
 let bayclawTabsSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let railView: WebContentsView | null = null;
 let starView: WebContentsView | null = null;
+let starWindowAttention: ViewForegroundHandle | null = null;
 let starStatusView: WebContentsView | null = null;
 let activityBarView: WebContentsView | null = null;
 let drawerView: WebContentsView | null = null;
@@ -3490,6 +3493,7 @@ function updateBayClawAuthGate(unlocked: boolean): void {
   activeView = "bayclaw";
   layoutViews();
   notifyAllBayClawTabForegrounds();
+  starWindowAttention?.notify();
   broadcastBayClawTabBarState();
   broadcastBadgeSummary();
   refreshTray();
@@ -3568,6 +3572,7 @@ function setActiveView(viewId: DesktopViewId): void {
   }
   layoutViews();
   notifyAllBayClawTabForegrounds();
+  starWindowAttention?.notify();
   broadcastBayClawTabBarState();
   broadcastBadgeSummary();
   refreshTray();
@@ -3714,6 +3719,18 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
   });
   win.contentView.addChildView(starView);
   starView.setVisible(false);
+  const contents = starView.webContents;
+  const attention = installStarWindowAttentionEvents(win, contents, () => activeView === "star");
+  starWindowAttention = attention;
+  const disposeAttention = (): void => {
+    attention.dispose();
+    win.removeListener("closed", disposeAttention);
+    contents.removeListener("destroyed", disposeAttention);
+    if (starWindowAttention === attention) starWindowAttention = null;
+  };
+  win.once("closed", disposeAttention);
+  contents.once("destroyed", disposeAttention);
+
   installSessionPermissionHandlers(starView.webContents.session, () => {
     const origins = starSupervisor?.getNavigationOptions().starOrigins ?? [];
     return origins[0] ?? null;
@@ -5765,6 +5782,9 @@ function registerIpcHandlers(): void {
   );
 
   // Star bridge: reachable only from the Star view on a trusted Star origin.
+  ipcMain.handle("star:window-attention-get", (event): StarWindowAttention => ({
+    attended: isTrustedStarSender(event) && activeView === "star" && windowForeground(mainWindow),
+  }));
   ipcMain.handle("star:voice-get-availability", (event): StarVoiceAvailability => {
     if (!isTrustedStarSender(event)) return { enabled: false, reason: "unknown" };
     return getStarVoiceAvailability(

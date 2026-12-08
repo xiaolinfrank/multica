@@ -18,11 +18,13 @@ import type {
   RenameTabRequest,
   StarCliLinkStatus,
   StarDesktopVoiceAPI,
+  StarDesktopWindowAPI,
   StarLocalAgentCardSummary,
   StarNotificationPayload,
   StarOpenTodoPayload,
   StarRuntimeStatus,
   StarVoiceEvent,
+  StarWindowAttention,
   StartInteractiveSessionRequest,
   StartInteractiveSessionResult,
   UnifiedAuthSnapshot,
@@ -108,6 +110,28 @@ const voice: StarDesktopVoiceAPI = {
   },
 };
 
+const WINDOW_ATTENTION_CHANGED_CHANNEL = "star:window-attention-changed";
+
+function isWindowAttention(value: unknown): value is StarWindowAttention {
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    "attended" in value && typeof value.attended === "boolean";
+}
+
+const windowAttention: StarDesktopWindowAPI = {
+  getAttention: async () => {
+    const state: unknown = await ipcRenderer.invoke("star:window-attention-get");
+    if (!isWindowAttention(state)) throw new TypeError("Invalid Star window attention state");
+    return { attended: state.attended };
+  },
+  onAttentionChanged: (callback) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: unknown): void => {
+      if (isWindowAttention(state)) callback({ attended: state.attended });
+    };
+    ipcRenderer.on(WINDOW_ATTENTION_CHANGED_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(WINDOW_ATTENTION_CHANGED_CHANNEL, handler);
+  },
+};
+
 /**
  * The bridge attached only to the Star (HelixHelm) view. Star may open a
  * same-window team link, inspect narrow local-agent card summaries, operate the
@@ -118,6 +142,7 @@ const voice: StarDesktopVoiceAPI = {
 const starDesktopAPI = {
   shellKind: "bayclaw-unified" as const,
   voice,
+  window: windowAttention,
   openTeamUrl: (url: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke("star:open-team-url", url),
   openTeamPath: (relativePath: string): Promise<{ ok: boolean }> =>

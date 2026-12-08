@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { StarDesktopVoiceAPI, StarOpenTodoPayload } from "../shared/types";
+import type { StarDesktopVoiceAPI, StarDesktopWindowAPI, StarOpenTodoPayload } from "../shared/types";
 
 const { exposeInMainWorld, getPathForFileMock, invoke, send } = vi.hoisted(() => ({
   exposeInMainWorld: vi.fn(),
@@ -31,6 +31,7 @@ let localAgents: LocalAgentsAPI;
 let onOpenTodo: (callback: (payload: StarOpenTodoPayload) => void) => () => void;
 let getPathForFile: (file: File) => string;
 let voice: StarDesktopVoiceAPI;
+let windowAPI: StarDesktopWindowAPI;
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -44,6 +45,7 @@ beforeEach(async () => {
   onOpenTodo = starDesktopAPI.onOpenTodo;
   getPathForFile = starDesktopAPI.getPathForFile;
   voice = starDesktopAPI.voice;
+  windowAPI = starDesktopAPI.window;
 });
 
 afterEach(() => {
@@ -88,6 +90,31 @@ describe("Star voice IPC", () => {
     unsubscribe();
     ipc.emit(channel, {}, event);
     expect(callback).toHaveBeenCalledExactlyOnceWith(event);
+  });
+});
+
+describe("Star window attention IPC", () => {
+  it("reads the attention snapshot through invoke and rejects malformed replies", async () => {
+    invoke.mockResolvedValueOnce({ attended: true });
+    await expect(windowAPI.getAttention()).resolves.toEqual({ attended: true });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("star:window-attention-get");
+
+    invoke.mockResolvedValueOnce({ attended: "true" });
+    await expect(windowAPI.getAttention()).rejects.toThrow(TypeError);
+  });
+
+  it("delivers boolean attention changes and removes the listener on unsubscribe", () => {
+    const channel = "star:window-attention-changed";
+    const callback = vi.fn();
+    const unsubscribe = windowAPI.onAttentionChanged(callback);
+    for (const malformed of [null, true, {}, [], { attended: "true" }, { attended: 0 }]) {
+      ipc.emit(channel, {}, malformed);
+    }
+    ipc.emit(channel, {}, { attended: true });
+    ipc.emit(channel, {}, { attended: false });
+    unsubscribe();
+    ipc.emit(channel, {}, { attended: true });
+    expect(callback.mock.calls).toEqual([[{ attended: true }], [{ attended: false }]]);
   });
 });
 
