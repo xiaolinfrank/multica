@@ -472,6 +472,7 @@ import type {
   CreateCommentSubIssueManualRequest,
   CreateCommentSubIssueAgentRequest,
   CreateCommentSubIssueRequest,
+  GalleryCatalogResponse,
 } from "../types";
 import type { OnboardingCompletionPath } from "../onboarding/types";
 import type {
@@ -482,7 +483,7 @@ import type {
 import { type Logger, noopLogger } from "../logger";
 import { createRequestId, createSafeId } from "../utils";
 import { getCurrentSlug } from "../platform/workspace-storage";
-import { parseWithFallback } from "./schema";
+import { parseGalleryCatalog, parseWithFallback } from "./schema";
 import { getApiRequestObserver } from "./request-observer";
 import {
   RuntimeProfileSchema,
@@ -4375,6 +4376,12 @@ export class ApiClient {
 
   async batchDeleteIssues(wsId: string, issueIds: string[], options: IssueBatchWriteOptions = {}): Promise<IssueBatchReceipt> {
     return this.writeIssueBatch(wsId, issueIds, "delete", options);
+  }
+
+  async getGallery(wsId: string): Promise<GalleryCatalogResponse> {
+    return parseGalleryCatalog(await this.fetch("/api/gallery", {
+      headers: workspaceHeader({ workspaceId: wsId }),
+    }));
   }
 
   // Team todos

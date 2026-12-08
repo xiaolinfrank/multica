@@ -155,6 +155,8 @@ type Config struct {
 	// against. Set via WORKSPACE_SEED_DIR; defaults to "presets" relative to the
 	// server's working directory.
 	DefaultWorkspaceSeedDir string
+	// GalleryRootDir is the external root for workspace galleries, set via GALLERY_ROOT_DIR.
+	GalleryRootDir string
 	// EnsureClusterGenericAgent, when true (the default), auto-provisions a
 	// workspace-visible generic agent ("通用智能体（主）" on the API host,
 	// "通用智能体 N" on numbered fleet nodes) for every built-in Claude

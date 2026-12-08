@@ -118,7 +118,59 @@ import {
   WorkspaceJoinRequestEnvelopeSchema,
   TransferWorkspaceOwnershipResponseSchema,
 } from "./schemas";
-import { parseWithFallback } from "./schema";
+import { parseGalleryCatalog, parseWithFallback } from "./schema";
+
+describe("parseGalleryCatalog", () => {
+  const screen = { id: "overview", name: "Overview", summary: "Prototype overview" };
+  const work = { id: "example", name: "Example", tagline: "Demo", summary: "Example work", screens: [screen] };
+
+  it("preserves signed URLs, credentials, and diagram metadata", () => {
+    const catalog = {
+      works: [{
+        ...work,
+        highlights: ["Preview"],
+        screens: [{
+          ...screen,
+          file: "overview.html",
+          asset_url: "/api/gallery/assets/acme/overview.html?exp=1796750000&sig=abc",
+          credentials: { account: "demo", password: "demo-password" },
+        }],
+        diagrams: [{
+          id: "integration",
+          file: "integration.jpg",
+          asset_url: "/api/gallery/assets/acme/integration.jpg?exp=1796750000&sig=def",
+          title: "Integration diagram",
+          short_title: "Integration",
+          caption: "Systems overview",
+          description: "Diagram showing how the systems connect.",
+        }],
+      }],
+    };
+    expect(parseGalleryCatalog(catalog)).toEqual(catalog);
+  });
+
+  it("defaults missing works and highlights and accepts omitted optional fields", () => {
+    expect(parseGalleryCatalog({})).toEqual({ works: [] });
+    expect(parseGalleryCatalog({ works: [] })).toEqual({ works: [] });
+    expect(parseGalleryCatalog({ works: [{ ...work, diagrams: [{
+      id: "diagram",
+      file: "diagram.jpg",
+      title: "Diagram",
+      short_title: "Diagram",
+      caption: "Caption",
+      description: "Description",
+    }] }] }).works[0]?.diagrams?.[0]?.asset_url).toBeUndefined();
+    expect(parseGalleryCatalog({ works: [work] })).toEqual({ works: [{ ...work, highlights: [] }] });
+  });
+
+  it.each([
+    null,
+    { works: "invalid" },
+    { works: [{ ...work, screens: [{ ...screen, credentials: { account: "demo" } }] }] },
+  ])("falls back to an empty catalog for %j", (value) => {
+    expect(parseGalleryCatalog(value)).toEqual({ works: [] });
+  });
+});
 
 describe("IssueUnreadPageSchema", () => {
   const endpoint = "GET /api/issues/unread";

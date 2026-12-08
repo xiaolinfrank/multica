@@ -2,7 +2,12 @@ export { GalleryPage } from "./gallery-page";
 export { GalleryHeroCarousel } from "./gallery-hero-carousel";
 export { PrototypeFrame, PrototypeThumbnail } from "./prototype-frame";
 export { PrototypeViewer } from "./prototype-viewer";
-export { galleryAssetSrc, galleryAssetUrl, GALLERY_ASSET_DIR } from "./gallery-asset-src";
+export {
+  galleryAssetSrc,
+  galleryAssetUrl,
+  resolveGalleryAssetUrl,
+  GALLERY_ASSET_DIR,
+} from "./gallery-asset-src";
 export {
   GALLERY_WORKS,
   GALLERY_DIAGRAM_WIDTH,

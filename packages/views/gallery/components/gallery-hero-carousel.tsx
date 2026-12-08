@@ -11,14 +11,14 @@
  * than a hover secret — the dialog caps at 1600px, which is where a 1536px
  * plate finally lands at native resolution.
  *
- * Titles and captions are committed content and stay untranslated, for the
- * same reason the works' own names do (see gallery-catalog.ts). Only the
- * chrome around them goes through i18n.
+ * Titles and captions come from the workspace catalog. The carousel controls
+ * use the app locale.
  */
 
 import { useId, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronLeft, ChevronRight, Maximize2 } from "lucide-react";
-import { useReducedMotion } from "motion/react";
+import { api } from "@multica/core/api";
+import { useReducedMotion } from "@multica/core/appearance";
+import { ChevronLeft, ChevronRight, Maximize2 } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import {
   Dialog,
@@ -29,7 +29,7 @@ import {
 import { UI_EASE_OUT, UI_MOTION_DURATION } from "@multica/ui/lib/motion";
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
-import { galleryAssetUrl } from "./gallery-asset-src";
+import { resolveGalleryAssetUrl } from "./gallery-asset-src";
 import {
   GALLERY_DIAGRAM_HEIGHT,
   GALLERY_DIAGRAM_WIDTH,
@@ -60,12 +60,12 @@ interface GalleryHeroCarouselProps {
 
 export function GalleryHeroCarousel({ work }: GalleryHeroCarouselProps) {
   const { t } = useT("gallery");
-  // Canonical repo idiom: the hook returns null until hydration.
-  const shouldReduceMotion = useReducedMotion() ?? false;
+  const shouldReduceMotion = useReducedMotion();
+  const apiBaseUrl = api.getBaseUrl?.();
   const panelId = useId();
   const descriptionId = useId();
   const zoomDescriptionId = useId();
-  const [index, setIndex] = useState(0);
+  const [selectedIndex, setIndex] = useState(0);
   const [zoomed, setZoomed] = useState(false);
   // Each plate fades in when its OWN bytes resolve, so paging during the first
   // load never lands on a blank stage. Gating all three on the lead looked
@@ -82,7 +82,8 @@ export function GalleryHeroCarousel({ work }: GalleryHeroCarouselProps) {
 
   const diagrams = work.diagrams ?? [];
   const total = diagrams.length;
-  const active = diagrams[index] ?? diagrams[0];
+  const index = Math.min(selectedIndex, total - 1);
+  const active = diagrams[index];
   if (!active) return null;
 
   /**
@@ -222,7 +223,7 @@ export function GalleryHeroCarousel({ work }: GalleryHeroCarouselProps) {
                 ref={(node) => {
                   if (node?.complete === true) markReady(diagram.id);
                 }}
-                src={galleryAssetUrl(diagram.file)}
+                src={resolveGalleryAssetUrl(diagram.asset_url, diagram.file, { apiBaseUrl })}
                 alt={diagram.title}
                 width={GALLERY_DIAGRAM_WIDTH}
                 height={GALLERY_DIAGRAM_HEIGHT}
@@ -325,7 +326,7 @@ export function GalleryHeroCarousel({ work }: GalleryHeroCarouselProps) {
                     "data-active:hover:bg-accent data-active:hover:text-foreground",
                   )}
                 >
-                  {diagram.shortTitle}
+                  {diagram.short_title}
                 </button>
               );
             })}
@@ -380,7 +381,7 @@ export function GalleryHeroCarousel({ work }: GalleryHeroCarouselProps) {
               No brightness knock here — the dark surround is the mat. */}
           <div className="min-h-0 flex-1 bg-surface p-3">
             <img
-              src={galleryAssetUrl(active.file)}
+              src={resolveGalleryAssetUrl(active.asset_url, active.file, { apiBaseUrl })}
               alt={active.title}
               aria-describedby={zoomDescriptionId}
               width={GALLERY_DIAGRAM_WIDTH}

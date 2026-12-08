@@ -1,158 +1,132 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { api } from "@multica/core/api";
 import { I18nProvider } from "@multica/core/i18n/react";
+import type { GalleryWork } from "@multica/core/types";
 import enGallery from "../../locales/en/gallery.json";
-import { GALLERY_WORKS } from "./gallery-catalog";
-
-// The generic distribution ships an empty catalogue; these tests exercise the
-// page machinery, so a two-work fixture stands in for the committed content.
-
-vi.mock("./gallery-catalog", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./gallery-catalog")>();
-  // Declared inside the factory: vi.mock is hoisted above every const.
-  const fixtureWorks: import("./gallery-catalog").GalleryWork[] = [] = [
-  {
-    id: "multi",
-    name: "Multi-screen work",
-    summary: "Fixture",
-    tagline: "Multi tagline",
-    highlights: ["Fixture highlight"],
-    screens: [
-      { id: "a", name: "Screen A", summary: "Fixture A", credentials: { account: "alice", password: "pw-a" } },
-      { id: "b", name: "Screen B", summary: "Fixture B", credentials: { account: "bob", password: "pw-b" } },
-      { id: "c", name: "Screen C", summary: "Fixture C" },
-    ],
-    diagrams: [
-      { id: "d1", file: "p1.jpg", title: "Plate one", shortTitle: "One", caption: "Cap one", description: "A longer description than the caption." },
-    ],
-  },
-  {
-    id: "single",
-    name: "Single-screen work",
-    summary: "Fixture",
-    tagline: "Single tagline",
-    highlights: [],
-    screens: [{ id: "s", name: "Screen S", summary: "Fixture S" }],
-  },
-];
-  return { ...actual, GALLERY_WORKS: fixtureWorks };
-});
 import { GalleryPage } from "./gallery-page";
 
-// The src-per-platform matrix is pinned in gallery-asset-src.test.ts (node
-// suite). This file keeps the happy path and the wiring: the catalogue renders,
-// a screen opens the viewer on the screen that was clicked, the frame is
-// pointed at that screen's document, and that screen's own sign-in is shown.
+vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
+vi.mock("@multica/core/api", () => ({
+  api: { getGallery: vi.fn(), getBaseUrl: () => "" },
+}));
 
-// isDesktopShell() probes window.desktopAPI; jsdom has none, so the whole
-// suite runs on the web branch. That is the branch the assertions below expect.
-vi.mock("../../platform/local-directory", () => ({ isDesktopShell: () => false }));
+const getGallery = vi.mocked(api.getGallery);
+const overviewUrl = "/api/gallery/assets/acme/overview.html?exp=1796750000&sig=abc";
+const adminUrl = "/api/gallery/assets/acme/admin.html?exp=1796750000&sig=def";
+const diagramUrl = "/api/gallery/assets/acme/diagram.jpg?exp=1796750000&sig=ghi";
+const work: GalleryWork = {
+  id: "multi",
+  name: "Multi-screen work",
+  summary: "Fixture",
+  tagline: "Multi tagline",
+  highlights: ["Fixture highlight"],
+  screens: [
+    { id: "a", name: "Overview", summary: "Fixture A", asset_url: overviewUrl, credentials: { account: "alice", password: "pw-a" } },
+    { id: "b", name: "Admin", summary: "Fixture B", asset_url: adminUrl, credentials: { account: "bob", password: "pw-b" } },
+  ],
+  diagrams: [{
+    id: "d1",
+    file: "diagram.jpg",
+    asset_url: diagramUrl,
+    title: "Plate one",
+    short_title: "One",
+    caption: "Cap one",
+    description: "A longer description than the caption.",
+  }],
+};
+const singleWork: GalleryWork = {
+  id: "single",
+  name: "Single-screen work",
+  summary: "Fixture",
+  tagline: "Single tagline",
+  highlights: [],
+  screens: [{ id: "s", name: "Screen S", summary: "Fixture S" }],
+};
 
 function renderPage() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
-    <I18nProvider locale="en" resources={{ en: { gallery: enGallery } }}>
-      <GalleryPage />
-    </I18nProvider>,
+    <QueryClientProvider client={client}>
+      <I18nProvider locale="en" resources={{ en: { gallery: enGallery } }}>
+        <GalleryPage />
+      </I18nProvider>
+    </QueryClientProvider>,
   );
 }
 
-// The work the switching assertions below drive, found by shape rather than by
-// index: they need more than two screens and two screens whose sign-ins
-// actually differ, and catalogue order is editorial — reordering it must not
-// fail this file with an "undefined" that reads as an unrelated bug.
-const work = GALLERY_WORKS.find((entry) => {
-  if (entry.screens.length <= 2) return false;
-  const accounts = entry.screens
-    .filter((item) => item.credentials)
-    .map((item) => item.credentials!.account);
-  return new Set(accounts).size > 1;
-})!;
+afterEach(() => {
+  getGallery.mockReset();
+  vi.restoreAllMocks();
+});
 
 describe("GalleryPage", () => {
-  it("renders the page chrome", () => {
+  it("renders fetched works, diagrams, and live covers and opens the selected screen", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 440, 275));
+    getGallery.mockResolvedValue({ works: [singleWork, work] });
     renderPage();
 
     expect(screen.getByRole("heading", { name: enGallery.page.title })).toBeInTheDocument();
-    // Upstream 1.0 dropped the header count badge ("the header never carries
-    // a count"), so the catalogue size is no longer asserted from the chrome.
-  });
-
-  it("renders every catalogued work with its tagline and screen entry points", () => {
-    renderPage();
-
-    for (const entry of GALLERY_WORKS) {
+    expect(await screen.findByRole("img", { name: "Plate one" })).toHaveAttribute("src", diagramUrl);
+    expect(getGallery).toHaveBeenCalledWith("ws-1");
+    for (const entry of [work, singleWork]) {
       expect(screen.getByRole("heading", { name: entry.name })).toBeInTheDocument();
       expect(screen.getByText(entry.tagline)).toBeInTheDocument();
       for (const item of entry.screens) {
         expect(screen.getByRole("button", { name: item.name })).toBeInTheDocument();
       }
     }
-  });
+    expect(screen.getByText("Fixture highlight")).toBeInTheDocument();
+    expect(screen.getByTitle(`${work.name} · Overview`)).toHaveAttribute("src", overviewUrl);
 
-  it("shows the opened screen's own sign-in, not one pair standing in for all of them", () => {
-    // The gated prototypes validate differently — the admin console rejects the
-    // portal's account outright — so the viewer has to follow the active screen.
-    // That the catalogue actually holds distinct pairs is asserted in
-    // gallery-asset-src.test.ts; this covers the viewer following the switch.
-    const gated = work.screens.filter((item) => item.credentials);
-    const odd = gated.find((item) => item.credentials!.account !== gated[0]!.credentials!.account)!;
-    renderPage();
-    fireEvent.click(screen.getByRole("button", { name: odd.name }));
-
-    const dialog = screen.getByRole("dialog");
-    expect(
-      within(dialog).getByText(
-        `Signed in as ${odd.credentials!.account} / ${odd.credentials!.password}`,
-      ),
-    ).toBeInTheDocument();
-    expect(
-      within(dialog).queryByText(new RegExp(gated[0]!.credentials!.account)),
-    ).not.toBeInTheDocument();
-  });
-
-  it("opens the viewer on the screen that was clicked and frames that document", () => {
-    renderPage();
-
-    const target = work.screens[2]!;
-    fireEvent.click(screen.getByRole("button", { name: target.name }));
-
-    const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText(`${work.name} · ${target.name}`)).toBeInTheDocument();
-
-    const frame = within(dialog).getByTitle(`${work.name} · ${target.name}`);
-    expect(frame).toHaveAttribute("src", `/gallery/${target.id}.html`);
-    // First-party, storage-using documents: the origin must stay real or the
-    // prototypes throw on sign-in. See prototype-frame.tsx.
+    fireEvent.click(screen.getByRole("button", { name: "Admin" }));
+    const dialog = within(screen.getByRole("dialog"));
+    const frame = dialog.getByTitle(`${work.name} · Admin`);
+    expect(frame).toHaveAttribute("src", adminUrl);
+    expect(frame).toHaveAttribute("allow", "fullscreen");
     expect(frame.getAttribute("sandbox")).toContain("allow-same-origin");
     expect(frame.getAttribute("sandbox")).not.toContain("allow-top-navigation");
-  });
+    expect(dialog.getByText("Signed in as bob / pw-b")).toBeInTheDocument();
+    expect(dialog.getByRole("tab", { name: "Admin" })).toHaveAttribute("aria-selected", "true");
 
-  it("switches the framed document when another screen tab is selected", () => {
-    renderPage();
-
-    fireEvent.click(screen.getByRole("button", { name: work.screens[0]!.name }));
-    const dialog = screen.getByRole("dialog");
-
-    const other = work.screens[1]!;
-    fireEvent.click(within(dialog).getByRole("tab", { name: other.name }));
-
-    const frame = within(dialog).getByTitle(`${work.name} · ${other.name}`);
-    expect(frame).toHaveAttribute("src", `/gallery/${other.id}.html`);
-    expect(within(dialog).getByRole("tab", { name: other.name })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-  });
-
-  it("closes the viewer without leaving the page", () => {
-    renderPage();
-
-    fireEvent.click(screen.getByRole("button", { name: work.screens[0]!.name }));
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("tab", { name: "Overview" }));
+    expect(dialog.getByTitle(`${work.name} · Overview`)).toHaveAttribute("src", overviewUrl);
+    expect(dialog.getByText("Signed in as alice / pw-a")).toBeInTheDocument();
+    expect(dialog.queryByText("Signed in as bob / pw-b")).not.toBeInTheDocument();
 
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: enGallery.page.title })).toBeInTheDocument();
+  });
+
+  it("shows the empty state for an empty workspace catalog", async () => {
+    getGallery.mockResolvedValue({ works: [] });
+    renderPage();
+
+    expect(await screen.findByText(enGallery.empty.title)).toBeInTheDocument();
+    expect(screen.getByText(enGallery.empty.description)).toBeInTheDocument();
+  });
+
+  it("shows a load error and recovers when retried", async () => {
+    getGallery.mockRejectedValueOnce(new Error("Network error")).mockResolvedValueOnce({ works: [work] });
+    renderPage();
+
+    expect(await screen.findByText(enGallery.error.title)).toBeInTheDocument();
+    expect(screen.getByText(enGallery.error.description)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: enGallery.error.retry }));
+
+    expect(await screen.findByRole("heading", { name: work.name })).toBeInTheDocument();
+    expect(getGallery).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(enGallery.error.title)).not.toBeInTheDocument();
+  });
+
+  it("keeps the skeleton visible while the first request is pending", async () => {
+    getGallery.mockReturnValue(new Promise(() => {}));
+    const { container } = renderPage();
+
+    await waitFor(() => expect(getGallery).toHaveBeenCalledOnce());
+    expect(container.querySelector('[aria-busy="true"] [data-slot="skeleton"]')).toBeInTheDocument();
+    expect(screen.queryByText(enGallery.empty.title)).not.toBeInTheDocument();
   });
 });

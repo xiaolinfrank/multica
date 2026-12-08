@@ -19,6 +19,11 @@
     "title": "Nothing on show yet",
     "description": "Delivered work will appear here once it is added to the gallery."
   },
+  "error": {
+    "title": "Could not load gallery",
+    "description": "Something went wrong while loading this workspace's gallery.",
+    "retry": "Retry"
+  },
   "work": {
     "open": "Open prototype",
     "open_screen": "Open the {{screen}} prototype"

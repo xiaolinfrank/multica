@@ -83,6 +83,8 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"themes/{themeId}":               {why: "a theme store entry"},
 	"screenshots/{mode}":             {why: "a theme screenshot variant"},
 	"avatars/{sig}":                  {why: "a signed avatar URL"},
+	"assets/{slug}":                  {why: "a workspace gallery slug, authenticated by a signed capability URL"},
+	"assets/{file}":                  {why: "a workspace gallery asset filename, authenticated by a signed capability URL"},
 	"plugin-surfaces/{token}":        {why: "a signed plugin surface URL"},
 	"runtimes/{runtimeId}":           {why: "a workspace runtime; its runs are listed, not fetched through it"},
 	"update/{updateId}":              {why: "a runtime update request"},

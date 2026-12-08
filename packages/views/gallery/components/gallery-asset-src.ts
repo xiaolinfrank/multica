@@ -1,12 +1,6 @@
 /**
- * Where the gallery's static assets live, per platform.
- *
- * The prototypes are large self-contained HTML files — ~10 MB together, most of
- * it the overview's nine embedded photographs and the JIA deck's three 4K
- * slides — and the hero diagrams are full-width JPEGs, so both ship as static
- * files the browser streams on demand
- * rather than as strings bundled into JS. That puts one copy under each
- * platform's own static root:
+ * Static gallery fallback paths for fixtures and catalogs without signed URLs.
+ * These paths resolve against each platform's static root:
  *
  *   apps/web/public/gallery/                 -> served at /gallery/<file>
  *   apps/desktop/src/renderer/public/gallery -> copied to out/renderer/gallery
@@ -51,6 +45,19 @@ export const GALLERY_ASSET_DIR = "gallery";
 export function galleryAssetUrl(fileName: string, desktop = isDesktopShell()): string {
   const prefix = desktop ? `./${GALLERY_ASSET_DIR}/` : `/${GALLERY_ASSET_DIR}/`;
   return `${prefix}${fileName}`;
+}
+
+export function resolveGalleryAssetUrl(
+  assetUrl: string | undefined,
+  fallbackFileName: string,
+  options?: { apiBaseUrl?: string; desktop?: boolean },
+): string {
+  if (!assetUrl) return galleryAssetUrl(fallbackFileName, options?.desktop);
+  if (/^https?:\/\//i.test(assetUrl)) return assetUrl;
+
+  const baseUrl = (options?.apiBaseUrl ?? "").replace(/\/+$/, "");
+  if (!baseUrl) return assetUrl;
+  return `${baseUrl}${assetUrl.startsWith("/") ? "" : "/"}${assetUrl}`;
 }
 
 /** Resolve a prototype's iframe `src`. Its id is also its file stem. */

@@ -1,69 +1,85 @@
 "use client";
 
 import { useState } from "react";
-import { Images, Play } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { galleryCatalogOptions } from "@multica/core/gallery";
+import { useWorkspaceId } from "@multica/core/hooks";
 import { Button } from "@multica/ui/components/ui/button";
+import { Skeleton } from "@multica/ui/components/ui/skeleton";
+import { AlertCircle, Image as Images, Play } from "@multica/ui/icons";
 import { cn } from "@multica/ui/lib/utils";
 import { CollectionPageHeader, CollectionPageState } from "../../layout";
 import { PAGE_GUTTER } from "../../layout/page-header";
 import { useT } from "../../i18n";
-import { GALLERY_WORKS, type GalleryWork } from "./gallery-catalog";
+import type { GalleryWork } from "./gallery-catalog";
 import { GalleryHeroCarousel } from "./gallery-hero-carousel";
 import { PrototypeThumbnail } from "./prototype-frame";
 import { PrototypeViewer } from "./prototype-viewer";
 
 interface OpenTarget {
-  work: GalleryWork;
+  workId: string;
   screenId: string;
 }
 
-/**
- * 成果画廊 — what this workspace has shipped, shown as the running thing
- * rather than a screenshot of it.
- *
- * The catalogue is committed content (see gallery-catalog.ts), so the page has
- * no server state and no loading path: it renders the same on web, desktop and
- * offline.
- */
 export function GalleryPage() {
+  const wsId = useWorkspaceId();
+  return <WorkspaceGallery key={wsId} wsId={wsId} />;
+}
+
+function WorkspaceGallery({ wsId }: { wsId: string }) {
   const { t } = useT("gallery");
   const [target, setTarget] = useState<OpenTarget | null>(null);
-  const works = GALLERY_WORKS;
-  // The page opens on whichever work was delivered with plates. Found rather
-  // than pinned to an index so reordering the catalogue cannot silently empty
-  // the spread.
+  const { data, isPending, isError, isFetching, refetch } = useQuery(galleryCatalogOptions(wsId));
+  const works = data?.works ?? [];
   const plated = works.find((work) => (work.diagrams?.length ?? 0) > 0);
+  const activeWork = works.find((work) => work.id === target?.workId);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <CollectionPageHeader
-        icon={Images}
-        title={t(($) => $.page.title)}
-      />
+      <CollectionPageHeader icon={Images} title={t(($) => $.page.title)} />
 
-      {works.length === 0 ? (
-        <CollectionPageState
-          icon={Images}
-          title={t(($) => $.empty.title)}
-          description={t(($) => $.empty.description)}
-        />
-      ) : (
-        <div className={cn("min-h-0 flex-1 overflow-y-auto py-4", PAGE_GUTTER)}>
+      <div
+        className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto py-4", PAGE_GUTTER)}
+        aria-busy={isFetching && !data}
+      >
+        {isPending && !data ? (
+          <div className="flex flex-col gap-4" aria-hidden="true">
+            <Skeleton className="aspect-video max-h-[62svh] w-full rounded-xl" />
+            <Skeleton className="h-48 w-full rounded-xl" />
+          </div>
+        ) : isError && !data ? (
+          <CollectionPageState
+            icon={AlertCircle}
+            title={t(($) => $.error.title)}
+            description={t(($) => $.error.description)}
+            actions={
+              <Button variant="outline" onClick={() => void refetch()} disabled={isFetching}>
+                {t(($) => $.error.retry)}
+              </Button>
+            }
+          />
+        ) : works.length === 0 ? (
+          <CollectionPageState
+            icon={Images}
+            title={t(($) => $.empty.title)}
+            description={t(($) => $.empty.description)}
+          />
+        ) : (
           <div className="flex flex-col gap-4">
-            {plated ? <GalleryHeroCarousel work={plated} /> : null}
+            {plated ? <GalleryHeroCarousel key={plated.id} work={plated} /> : null}
             {works.map((work) => (
               <WorkCard
                 key={work.id}
                 work={work}
-                onOpen={(screenId) => setTarget({ work, screenId })}
+                onOpen={(screenId) => setTarget({ workId: work.id, screenId })}
               />
             ))}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       <PrototypeViewer
-        work={target?.work ?? null}
+        work={activeWork ?? null}
         initialScreenId={target?.screenId}
         onClose={() => setTarget(null)}
       />

@@ -11,18 +11,15 @@
  * opaque origin that throws a SecurityError and the demo dies at the login
  * screen. They are also served from a URL rather than as a `srcDoc` string.
  *
- * These documents are first-party: committed to this repo, reviewed, entirely
- * self-contained (no network calls, no external URLs) and carrying no `target=`
- * attribute — every anchor in them is either `javascript:;` or an in-page
- * fragment — so they cannot navigate the shell away. That is the same
- * posture plugins/plugin-surface-frame.tsx takes for its host-authored
- * wrapper, and the sandbox still buys us blocked top-level navigation.
+ * The workspace catalog is a trusted source of first-party prototypes.
+ * Keep untrusted HTML in the opaque-origin preview components above.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "@multica/core/api";
 import { cn } from "@multica/ui/lib/utils";
 import type { GalleryScreen } from "./gallery-catalog";
-import { galleryAssetSrc } from "./gallery-asset-src";
+import { resolveGalleryAssetUrl } from "./gallery-asset-src";
 
 /**
  * Kept in step with the trust note above: scripts and a real origin (so
@@ -46,7 +43,7 @@ export function PrototypeFrame({ screen, title, className, reloadToken = 0 }: Pr
       // Remounting on reload is the point: a prototype keeps all its state in
       // the document, so a new document is the only honest "start over".
       key={`${screen.id}-${reloadToken}`}
-      src={galleryAssetSrc(screen.id)}
+      src={resolveGalleryAssetUrl(screen.asset_url, `${screen.id}.html`, { apiBaseUrl: api.getBaseUrl?.() })}
       title={title}
       sandbox={PROTOTYPE_SANDBOX}
       // The slide deck letters "F 全屏" into its own footer, and a sandboxed
@@ -107,7 +104,7 @@ export function PrototypeThumbnail({ screen, title, className }: PrototypeThumbn
     <div ref={hostRef} className={cn("relative overflow-hidden bg-surface", className)}>
       {scale > 0 ? (
         <iframe
-          src={galleryAssetSrc(screen.id)}
+          src={resolveGalleryAssetUrl(screen.asset_url, `${screen.id}.html`, { apiBaseUrl: api.getBaseUrl?.() })}
           title={title}
           aria-hidden="true"
           tabIndex={-1}

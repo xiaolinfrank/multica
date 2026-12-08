@@ -1,5 +1,50 @@
-import type { ZodType } from "zod";
+import { z, type ZodType } from "zod";
 import { type Logger, noopLogger } from "../logger";
+import type { GalleryCatalogResponse } from "../types/gallery";
+
+const galleryCredentialsSchema = z.object({
+  account: z.string(),
+  password: z.string(),
+});
+
+const galleryScreenSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  summary: z.string(),
+  file: z.string().optional(),
+  asset_url: z.string().optional(),
+  credentials: galleryCredentialsSchema.optional(),
+});
+
+const galleryDiagramSchema = z.object({
+  id: z.string(),
+  file: z.string(),
+  asset_url: z.string().optional(),
+  title: z.string(),
+  short_title: z.string(),
+  caption: z.string(),
+  description: z.string(),
+});
+
+const galleryWorkSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  tagline: z.string(),
+  summary: z.string(),
+  highlights: z.array(z.string()).default([]),
+  screens: z.array(galleryScreenSchema),
+  diagrams: z.array(galleryDiagramSchema).optional(),
+});
+
+const galleryCatalogResponseSchema = z.object({
+  works: z.array(galleryWorkSchema).default([]),
+});
+
+export function parseGalleryCatalog(data: unknown): GalleryCatalogResponse {
+  return parseWithFallback(data, galleryCatalogResponseSchema, { works: [] }, {
+    endpoint: "GET /api/gallery",
+  });
+}
 
 // Module-level logger for schema warnings. Defaults to no-op so test
 // runs don't spam stderr; the platform layer wires a real logger via

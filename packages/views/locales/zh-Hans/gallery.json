@@ -19,6 +19,11 @@
     "title": "还没有可展示的成果",
     "description": "成果加入画廊后会显示在这里。"
   },
+  "error": {
+    "title": "无法加载成果画廊",
+    "description": "加载当前工作区的成果画廊时出错，请稍后重试。",
+    "retry": "重试"
+  },
   "work": {
     "open": "打开原型",
     "open_screen": "打开\"{{screen}}\"原型"

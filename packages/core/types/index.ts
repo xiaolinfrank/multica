@@ -606,3 +606,10 @@ export { EMPTY_TODO, EMPTY_TODO_LIST, EMPTY_TODO_SUMMARY } from "./todo";
 export type { WeixinInstallation, ListWeixinInstallationsResponse, WeixinLogin } from "./weixin";
 
 export * from "./doc";
+export type {
+  PrototypeCredentials,
+  GalleryScreen,
+  GalleryDiagram,
+  GalleryWork,
+  GalleryCatalogResponse,
+} from "./gallery";

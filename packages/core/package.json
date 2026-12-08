@@ -39,6 +39,7 @@
     "./issues": "./issues/index.ts",
     "./graph": "./graph/index.ts",
     "./todos": "./todos/index.ts",
+    "./gallery": "./gallery/index.ts",
     "./cockpit": "./cockpit/index.ts",
     "./directory": "./directory/index.ts",
     "./cockpit/queries": "./cockpit/queries.ts",

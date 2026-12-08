@@ -12,9 +12,11 @@ import { GalleryHeroCarousel } from "./gallery-hero-carousel";
 // isDesktopShell() probes window.desktopAPI; jsdom has none, so the whole suite
 // runs on the web branch — the branch the src assertions below expect.
 vi.mock("../../platform/local-directory", () => ({ isDesktopShell: () => false }));
+vi.mock("@multica/core/api", () => ({ api: { getBaseUrl: () => "https://api.example.com/" } }));
 
 // The generic distribution ships an empty catalogue, so the carousel is
 // exercised against a local fixture instead of GALLERY_WORKS.
+const signedPath = "/api/gallery/assets/acme/p3.jpg?exp=1796750000&sig=abc";
 const work: GalleryWork = {
   id: "fixture",
   name: "Fixture work",
@@ -23,9 +25,9 @@ const work: GalleryWork = {
   highlights: [],
   screens: [{ id: "s", name: "s", summary: "s" }],
   diagrams: [
-    { id: "d1", file: "p1.jpg", title: "Plate one", shortTitle: "One", caption: "Cap one", description: "Longer than the caption." },
-    { id: "d2", file: "p2.jpg", title: "Plate two", shortTitle: "Two", caption: "Cap two", description: "Longer than the caption." },
-    { id: "d3", file: "p3.jpg", title: "Plate three", shortTitle: "Three", caption: "Cap three", description: "Longer than the caption." },
+    { id: "d1", file: "p1.jpg", title: "Plate one", short_title: "One", caption: "Cap one", description: "Longer than the caption." },
+    { id: "d2", file: "p2.jpg", title: "Plate two", short_title: "Two", caption: "Cap two", description: "Longer than the caption." },
+    { id: "d3", file: "p3.jpg", asset_url: signedPath, title: "Plate three", short_title: "Three", caption: "Cap three", description: "Longer than the caption." },
   ],
 };
 const diagrams = work.diagrams!;
@@ -51,14 +53,14 @@ function plate(title: string): HTMLElement {
 }
 
 describe("GalleryHeroCarousel", () => {
-  it("mounts every plate, pointed at its own file under the shared asset root", () => {
+  it("mounts every plate with its signed URL or static fallback", () => {
     renderCarousel();
 
     // All of them stay mounted so paging back and forth never re-fetches: see
     // the component's note on comparing two diagrams.
-    for (const diagram of diagrams) {
-      expect(plate(diagram.title)).toHaveAttribute("src", `/gallery/${diagram.file}`);
-    }
+    expect(plate(diagrams[0]!.title)).toHaveAttribute("src", "/gallery/p1.jpg");
+    expect(plate(diagrams[1]!.title)).toHaveAttribute("src", "/gallery/p2.jpg");
+    expect(plate(diagrams[2]!.title)).toHaveAttribute("src", `https://api.example.com${signedPath}`);
   });
 
   it("shows the first plate and hides the rest from assistive tech", () => {
@@ -82,9 +84,9 @@ describe("GalleryHeroCarousel", () => {
     renderCarousel();
 
     const target = diagrams[1]!;
-    fireEvent.click(screen.getByRole("tab", { name: target.shortTitle }));
+    fireEvent.click(screen.getByRole("tab", { name: target.short_title }));
 
-    expect(screen.getByRole("tab", { name: target.shortTitle })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: target.short_title })).toHaveAttribute(
       "aria-selected",
       "true",
     );
@@ -112,7 +114,7 @@ describe("GalleryHeroCarousel", () => {
     expect(prev()).toHaveAttribute("aria-disabled", "true");
     expect(next()).not.toHaveAttribute("aria-disabled");
 
-    fireEvent.click(screen.getByRole("tab", { name: diagrams[diagrams.length - 1]!.shortTitle }));
+    fireEvent.click(screen.getByRole("tab", { name: diagrams[diagrams.length - 1]!.short_title }));
 
     expect(next()).toHaveAttribute("aria-disabled", "true");
     expect(prev()).not.toHaveAttribute("aria-disabled");
@@ -196,7 +198,7 @@ describe("GalleryHeroCarousel", () => {
   it("carries focus with the selection only when the key came from the picker", () => {
     renderCarousel();
 
-    const chip = (i: number) => screen.getByRole("tab", { name: diagrams[i]!.shortTitle });
+    const chip = (i: number) => screen.getByRole("tab", { name: diagrams[i]!.short_title });
     chip(0).focus();
     fireEvent.keyDown(chip(0), { key: "ArrowRight" });
     expect(document.activeElement).toBe(chip(1));
@@ -255,7 +257,7 @@ describe("GalleryHeroCarousel", () => {
 
     const late = diagrams[1]!;
     fireEvent.load(plate(late.title));
-    fireEvent.click(screen.getByRole("tab", { name: late.shortTitle }));
+    fireEvent.click(screen.getByRole("tab", { name: late.short_title }));
 
     expect(plate(late.title)).toHaveClass("opacity-100");
     expect(plate(diagrams[0]!.title)).toHaveClass("opacity-0");
@@ -292,6 +294,12 @@ describe("GalleryHeroCarousel", () => {
     expect(within(dialog).getByRole("img", { name: diagrams[1]!.title })).toHaveAttribute(
       "src",
       `/gallery/${diagrams[1]!.file}`,
+    );
+
+    fireEvent.keyDown(dialog, { key: "End" });
+    expect(within(dialog).getByRole("img", { name: diagrams[2]!.title })).toHaveAttribute(
+      "src",
+      `https://api.example.com${signedPath}`,
     );
   });
 

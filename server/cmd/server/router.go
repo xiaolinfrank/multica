@@ -505,6 +505,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		SharedRunnerEmails:             splitAndTrim(os.Getenv("SHARED_RUNNER_EMAILS")),
 		DefaultWorkspaceSeedTemplate:   strings.TrimSpace(os.Getenv("DEFAULT_WORKSPACE_SEED_TEMPLATE")),
 		DefaultWorkspaceSeedDir:        seedDir(os.Getenv("WORKSPACE_SEED_DIR")),
+		GalleryRootDir:                 strings.TrimSpace(os.Getenv("GALLERY_ROOT_DIR")),
 		EnsureClusterGenericAgent:      envBool("ENSURE_CLUSTER_GENERIC_AGENT", true),
 		DefaultIssueAssigneeNode:       strings.TrimSpace(os.Getenv("DEFAULT_ISSUE_ASSIGNEE_NODE")),
 		AttachmentFrameAncestors:       origins,
@@ -1789,6 +1790,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// unchanged — this one is purely additive.
 	r.Get("/api/attachments/{id}/signed-download", h.DownloadAttachmentWithCapability)
 	r.Get("/api/cockpit/artifact-files/{versionId}/download", h.DownloadCockpitArtifactSignedFile)
+	r.Get("/api/gallery/assets/{slug}/{file}", h.ServeGalleryAsset)
 	r.Get("/api/cockpit/input-files/{versionId}/download", h.DownloadCockpitInputSignedFile)
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.InputClaimAuth(middleware.Auth(queries, patCache, cfSigner, h.ValidateLocalSession), middleware.DaemonAuth(queries, patCache, daemonTokenCache)))
@@ -2518,6 +2520,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/promote", h.PromoteTodo)
 				})
 			})
+
+			r.Get("/api/gallery", h.GetGallery)
 
 			// Compute pool (fleet) live status — global infra data, any member may view
 			r.Get("/api/fleet/status", h.GetFleetStatus)
