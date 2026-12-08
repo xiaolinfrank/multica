@@ -145,8 +145,46 @@ describe("useSidebarTreeStore", () => {
     it("save the kept value with the copy, so a later default leaves it alone", async () => {
       await open("saved", { state: { expanded: [] }, version: 0 });
       const saved = JSON.parse(localStorage.getItem("multica_sidebar_tree:saved")!);
-      expect(saved.version).toBe(3);
+      expect(saved.version).toBe(4);
       expect(saved.state.inboxSettings.compact).toBe(false);
+    });
+  });
+
+  describe("default Inbox collapse", () => {
+    async function open(slug: string, stored?: { state: unknown; version: number }) {
+      if (stored) localStorage.setItem(`multica_sidebar_tree:${slug}`, JSON.stringify(stored));
+      setCurrentWorkspace(slug, `ws-${slug}`);
+      await Promise.resolve();
+      return useSidebarTreeStore.getState().inboxCollapsed;
+    }
+
+    it("starts collapsed where nothing is stored yet", async () => {
+      expect(await open("fresh-inbox")).toBe(true);
+    });
+
+    it.each([0, 1, 2, 3])("collapses pre-v4 stored copy (version %i) once", async (version) => {
+      expect(await open(`legacy-v${version}`, {
+        state: { inboxCollapsed: false },
+        version,
+      })).toBe(true);
+      const saved = JSON.parse(localStorage.getItem(`multica_sidebar_tree:legacy-v${version}`)!);
+      expect(saved.version).toBe(4);
+      expect(saved.state.inboxCollapsed).toBe(true);
+    });
+
+    it("preserves an expanded preference saved at v4", async () => {
+      expect(await open("expanded-v4", {
+        state: { inboxCollapsed: false },
+        version: 4,
+      })).toBe(false);
+    });
+
+    it("persists expanding Inbox per workspace", async () => {
+      expect(await open("ws-open")).toBe(true);
+      useSidebarTreeStore.getState().setInboxCollapsed(false);
+
+      expect(await open("ws-closed")).toBe(true);
+      expect(await open("ws-open")).toBe(false);
     });
   });
 });

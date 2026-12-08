@@ -538,6 +538,25 @@ describe("InboxSection", () => {
     expect(screen.getByRole("tab", { name: /^Snoozed/ })).toHaveAttribute("aria-selected", "true");
   });
 
+  it("stays collapsed on other pages while showing unread count, and expands once when entering /inbox", async () => {
+    state.unread = 4;
+    useSidebarTreeStore.setState({ inboxCollapsed: true });
+    const { unmount } = renderSection([item({ id: "n1", issue_id: "issue-a", title: "Hidden while collapsed" })], null, "/acme/issues");
+    expect(useSidebarTreeStore.getState().inboxCollapsed).toBe(true);
+    expect(screen.getByRole("tab", { name: /^Inbox/ })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("tab", { name: /^Inbox/ })).toHaveTextContent("4");
+    expect(rows()).toHaveLength(0);
+    unmount();
+
+    renderSection([item({ id: "n1", issue_id: "issue-a", title: "Visible on inbox route" })], null, "/acme/inbox");
+    await waitFor(() => expect(useSidebarTreeStore.getState().inboxCollapsed).toBe(false));
+    expect(rows()).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("tab", { name: /^Inbox/ }));
+    expect(useSidebarTreeStore.getState().inboxCollapsed).toBe(true);
+    await waitFor(() => expect(rows()).toHaveLength(0));
+  });
+
   it("names only the open tab on screen, and keeps focus on the tab the arrow keys move to", () => {
     renderSection([item({ id: "n1", issue_id: "issue-a" })]);
     const tablist = screen.getByRole("tablist");

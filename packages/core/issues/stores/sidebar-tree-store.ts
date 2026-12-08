@@ -57,8 +57,12 @@ export const DEFAULT_SIDEBAR_PROJECT_SETTINGS: SidebarProjectSettings = {
  * planned/paused keeps working.
  *
  * Versions 1-3 also carry upstream's Inbox-section migration (see `migrate`).
+ * v4: the Work panel's Inbox section starts collapsed by default. Migrate
+ * existing copies once so devices that saved the old `false` default on any
+ * unrelated sidebar click pick up the new default; expanding it afterwards
+ * persists under v4 and is preserved.
  */
-const SIDEBAR_TREE_STORAGE_VERSION = 3;
+const SIDEBAR_TREE_STORAGE_VERSION = 4;
 const LEGACY_DEFAULT_PROJECT_STATUSES: ProjectStatus[] = ["planned", "in_progress", "paused"];
 
 function isUntouchedLegacyProjectFilter(statuses: readonly string[] | undefined): boolean {
@@ -161,7 +165,7 @@ const INITIAL: PersistedSidebarTree = {
   inboxSettings: DEFAULT_SIDEBAR_INBOX_SETTINGS,
   pinnedLimit: 5,
   viewsShowCount: false,
-  inboxCollapsed: false,
+  inboxCollapsed: true,
   projectsCollapsed: false,
   viewsCollapsed: false,
   pinnedCollapsed: false,
@@ -202,6 +206,9 @@ export const useSidebarTreeStore = create<SidebarTreeState>()(
       // 3: compact is on by default, for devices with nothing stored yet. A
       // stored copy belongs to someone who already used the Inbox section, so
       // it keeps its value, and one without a value keeps the two-line rows.
+      // 4: the Inbox section starts collapsed by default; fold pre-v4 copies
+      // once so saved copies of the old default adopt it while later expands
+      // stay open.
       version: SIDEBAR_TREE_STORAGE_VERSION,
       migrate: (persisted, version) => {
         const p = (persisted ?? {}) as Partial<PersistedSidebarTree>;
@@ -221,6 +228,12 @@ export const useSidebarTreeStore = create<SidebarTreeState>()(
           next = {
             ...next,
             inboxSettings: { ...DEFAULT_SIDEBAR_INBOX_SETTINGS, ...p.inboxSettings, compact },
+          };
+        }
+        if (version < 4) {
+          next = {
+            ...next,
+            inboxCollapsed: true,
           };
         }
         return next;

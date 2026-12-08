@@ -195,11 +195,17 @@ export function InboxSection({
   const tab = onInboxPage && syncedUrl !== inboxUrl ? pageTab : storedTab;
   useEffect(() => {
     if (onInboxPage && inboxUrl !== null) {
+      // Desktop `/inbox` relies on this sidebar section for its list, so
+      // entering `/inbox` expands a collapsed section once while still letting
+      // the user collapse it afterwards on the same route.
+      if (syncedUrl === undefined && useSidebarTreeStore.getState().inboxCollapsed) {
+        setCollapsed(false);
+      }
       if (syncedUrl !== inboxUrl) setSectionTab(wsId, pageTab, inboxUrl);
     } else if (syncedUrl !== undefined) {
       clearSectionTabSync(wsId);
     }
-  }, [onInboxPage, inboxUrl, syncedUrl, pageTab, setSectionTab, clearSectionTabSync, wsId]);
+  }, [onInboxPage, inboxUrl, syncedUrl, pageTab, setCollapsed, setSectionTab, clearSectionTabSync, wsId]);
   const selectTab = (next: InboxTab) => {
     // The open tab is the section's title: selecting it again folds the
     // section, as a click on another section's title does.
