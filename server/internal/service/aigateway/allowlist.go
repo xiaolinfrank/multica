@@ -95,6 +95,7 @@ func ToManagedModels(models []ModelDescriptor) []ManagedModel {
 			Name:          m.Name,
 			API:           m.API,
 			ContextWindow: m.ContextWindow,
+			ContextTokens: m.ContextTokens,
 			Reasoning:     m.Reasoning,
 			Input:         inputs,
 		})

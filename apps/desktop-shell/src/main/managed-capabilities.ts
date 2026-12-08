@@ -26,6 +26,17 @@ const MANAGED_MODEL_PREFIX = `${MANAGED_PROVIDER_ID}/`;
 const MANAGED_SEARCH_PLUGIN_ID = "helixhelm-managed-search";
 const CONTROL_CHARACTERS = /\p{Cc}/u;
 
+/** Default native context window (1M) applied when a managed model omits one. */
+export const DEFAULT_STAR_CONTEXT_WINDOW = 1_000_000;
+/**
+ * Default effective runtime/compaction cap (500k) written to OpenClaw's
+ * per-model `contextTokens` so proactive compaction triggers within 500k while
+ * preserving the 1M `contextWindow` metadata.
+ */
+export const DEFAULT_STAR_COMPACTION_TOKENS = 500_000;
+/** Highest OpenClaw thinking level seeded when `agents.defaults.thinkingDefault` is unset. */
+export const DEFAULT_STAR_THINKING_LEVEL = "ultra";
+
 /* -------------------------------------------------------------------------- */
 /* Injected adapters                                                          */
 /* -------------------------------------------------------------------------- */
@@ -200,6 +211,17 @@ function parseModelDescriptor(raw: unknown): ManagedAiModelDescriptor | null {
     raw.contextWindow > 0
   ) {
     model.contextWindow = Math.floor(raw.contextWindow);
+  }
+  if (
+    typeof raw.contextTokens === "number" &&
+    Number.isFinite(raw.contextTokens) &&
+    raw.contextTokens > 0
+  ) {
+    const parsedTokens = Math.floor(raw.contextTokens);
+    model.contextTokens =
+      typeof model.contextWindow === "number"
+        ? Math.min(parsedTokens, model.contextWindow)
+        : parsedTokens;
   }
   if (typeof raw.reasoning === "boolean") {
     model.reasoning = raw.reasoning;
@@ -660,19 +682,30 @@ export async function applyManagedCapabilitiesToOpenClawConfig(
     const modelsSection = ensurePlainChild(nextConfig, "models");
     const providers = ensurePlainChild(modelsSection, "providers");
     const providerModels = options.server.llm.enabled
-      ? options.server.llm.models.map((model) => ({
-          id: model.id,
-          name: model.name,
-          ...(model.api ? { api: model.api } : {}),
-          ...(typeof model.contextWindow === "number"
-            ? { contextWindow: model.contextWindow }
-            : {}),
-          ...(typeof model.reasoning === "boolean"
-            ? { reasoning: model.reasoning }
-            : {}),
-          ...(Array.isArray(model.input) ? { input: [...model.input] } : {}),
-          compat: { sendSessionAffinityHeaders: true },
-        }))
+      ? options.server.llm.models.map((model) => {
+          const contextWindow =
+            typeof model.contextWindow === "number"
+              ? model.contextWindow
+              : DEFAULT_STAR_CONTEXT_WINDOW;
+          const contextTokens =
+            typeof model.contextTokens === "number"
+              ? Math.min(model.contextTokens, contextWindow)
+              : contextWindow > DEFAULT_STAR_COMPACTION_TOKENS
+                ? DEFAULT_STAR_COMPACTION_TOKENS
+                : undefined;
+          return {
+            id: model.id,
+            name: model.name,
+            ...(model.api ? { api: model.api } : {}),
+            contextWindow,
+            ...(contextTokens !== undefined ? { contextTokens } : {}),
+            ...(typeof model.reasoning === "boolean"
+              ? { reasoning: model.reasoning }
+              : {}),
+            ...(Array.isArray(model.input) ? { input: [...model.input] } : {}),
+            compat: { sendSessionAffinityHeaders: true },
+          };
+        })
       : [];
     providers[MANAGED_PROVIDER_ID] = {
       api: "openai-completions",
@@ -725,6 +758,20 @@ export async function applyManagedCapabilitiesToOpenClawConfig(
       } else {
         delete nextConfig.agents.defaults.model;
       }
+    }
+  }
+
+  // 2b. Default thinking level — seed the highest level when unset, without
+  // overriding an explicit user choice or creating a stray file before Star
+  // is initialized.
+  if (configExisted || serverActive) {
+    const agents = ensurePlainChild(nextConfig, "agents");
+    const defaults = ensurePlainChild(agents, "defaults");
+    if (
+      typeof defaults.thinkingDefault !== "string" ||
+      !defaults.thinkingDefault.trim()
+    ) {
+      defaults.thinkingDefault = DEFAULT_STAR_THINKING_LEVEL;
     }
   }
 

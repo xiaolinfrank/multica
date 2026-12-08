@@ -45,7 +45,7 @@ func TestLoadConfig_FullAndFallbacks(t *testing.T) {
 		"AI_GATEWAY_LLM_API_KEY":            "upstream-llm-key",
 		"AI_GATEWAY_UPSTREAM_USER_AGENT":    "openclaw/2026.11.1",
 		"AI_GATEWAY_UPSTREAM_HEADERS_JSON":  `{"X-App":"cli","x-stainless-lang":"js"}`,
-		"AI_GATEWAY_LLM_MODELS_JSON":        `[{"id":"group/star-chat","name":"Star Chat","api":"openai-completions","contextWindow":200000,"reasoning":true,"input":["text","image"],"default":true}]`,
+		"AI_GATEWAY_LLM_MODELS_JSON":        `[{"id":"group/star-chat","name":"Star Chat","api":"openai-completions","contextWindow":1000000,"contextTokens":500000,"reasoning":true,"input":["text","image"],"default":true}]`,
 		"AI_GATEWAY_EMBEDDING_MODEL":        "vendor/text-embedding-4b",
 		"AI_GATEWAY_EMBEDDING_DIMENSIONS":   "2560",
 		"AI_GATEWAY_SEARCH_PROVIDER":        "aliyun-opensearch",
@@ -79,6 +79,9 @@ func TestLoadConfig_FullAndFallbacks(t *testing.T) {
 	if cfg.UpstreamHeaders["X-App"] != "cli" || cfg.UpstreamHeaders["X-Stainless-Lang"] != "js" {
 		t.Fatalf("unexpected UpstreamHeaders = %#v", cfg.UpstreamHeaders)
 	}
+	if len(cfg.LLMModels) != 1 || cfg.LLMModels[0].ContextWindow != 1000000 || cfg.LLMModels[0].ContextTokens != 500000 {
+		t.Fatalf("unexpected LLMModels = %+v", cfg.LLMModels)
+	}
 	if cfg.EmbeddingDimensions != 2560 {
 		t.Fatalf("EmbeddingDimensions = %d, want 2560", cfg.EmbeddingDimensions)
 	}
@@ -93,6 +96,28 @@ func TestLoadConfig_FullAndFallbacks(t *testing.T) {
 	}
 	if cfg.IsAdminEmail("user@example.com") {
 		t.Fatal("non-admin email should not match")
+	}
+}
+
+func TestLoadConfig_NormalizesModelContextLimits(t *testing.T) {
+	env := map[string]string{
+		"AI_GATEWAY_LLM_MODELS_JSON": `[
+			{"id":"group/clamped","name":"Clamped","contextWindow":500000,"contextTokens":1000000},
+			{"id":"group/negative","name":"Negative","contextWindow":-100,"contextTokens":-50}
+		]`,
+	}
+	cfg, err := LoadConfig(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(cfg.LLMModels) != 2 {
+		t.Fatalf("expected 2 models, got %d", len(cfg.LLMModels))
+	}
+	if cfg.LLMModels[0].ContextWindow != 500000 || cfg.LLMModels[0].ContextTokens != 500000 {
+		t.Fatalf("expected contextTokens clamped to contextWindow, got %+v", cfg.LLMModels[0])
+	}
+	if cfg.LLMModels[1].ContextWindow != 0 || cfg.LLMModels[1].ContextTokens != 0 {
+		t.Fatalf("expected negative context values clamped to 0, got %+v", cfg.LLMModels[1])
 	}
 }
 

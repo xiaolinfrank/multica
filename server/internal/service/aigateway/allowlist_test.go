@@ -7,14 +7,18 @@ import (
 
 func TestAllowlistNormalizationAndResolution(t *testing.T) {
 	global := []ModelDescriptor{
-		{ID: "group/star-chat", Name: "Star Chat", Default: true},
-		{ID: "group/star-code", Name: "Star Code"},
+		{ID: "group/star-chat", Name: "Star Chat", ContextWindow: 1000000, ContextTokens: 500000, Default: true},
+		{ID: "group/star-code", Name: "Star Code", ContextWindow: 1000000, ContextTokens: 500000},
 	}
 
 	// nil userAllowed inherits entire global list.
 	all := EffectiveModels(global, nil)
 	if len(all) != 2 {
 		t.Fatalf("expected 2 models, got %d", len(all))
+	}
+	managed := ToManagedModels(all)
+	if len(managed) != 2 || managed[0].ContextWindow != 1000000 || managed[0].ContextTokens != 500000 {
+		t.Fatalf("ToManagedModels did not preserve contextWindow/contextTokens: %+v", managed)
 	}
 	if got := DefaultModelID(all); got != "group/star-chat" {
 		t.Fatalf("DefaultModelID = %q, want group/star-chat", got)
