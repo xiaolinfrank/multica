@@ -1199,6 +1199,47 @@ async function migrateLegacyDefaultSessionCookies(
   }
 }
 
+/**
+ * Copies BayClaw session cookies from the previous direct LAN origin onto the
+ * canonical tunnel origin during a one-time bundled tunnel rollout so already
+ * signed-in users stay logged in and enroll into the tunnel without re-auth.
+ */
+async function migrateBayClawOriginCookies(
+  fromServerUrl: string,
+  toServerUrl: string,
+): Promise<void> {
+  if (!fromServerUrl || !toServerUrl || fromServerUrl === toServerUrl) return;
+  try {
+    const targetSession = session.fromPartition(BAYCLAW_SESSION_PARTITION);
+    const existing = await targetSession.cookies.get({ url: toServerUrl });
+    if (hasBayClawAuthCookie(existing)) return;
+    let source = await targetSession.cookies.get({ url: fromServerUrl });
+    if (!hasBayClawAuthCookie(source)) {
+      source = await session.defaultSession.cookies.get({ url: fromServerUrl });
+    }
+    if (!hasBayClawAuthCookie(source)) return;
+    for (const cookie of source) {
+      const details: Electron.CookiesSetDetails = {
+        url: toServerUrl,
+        name: cookie.name,
+        value: cookie.value,
+        path: cookie.path ?? "/",
+        secure: Boolean(cookie.secure),
+        httpOnly: Boolean(cookie.httpOnly),
+        ...(typeof cookie.expirationDate === "number"
+          ? { expirationDate: cookie.expirationDate }
+          : {}),
+        ...(cookie.sameSite && cookie.sameSite !== "unspecified"
+          ? { sameSite: cookie.sameSite }
+          : {}),
+      };
+      await targetSession.cookies.set(details).catch(() => undefined);
+    }
+  } catch {
+    // Best effort: never block startup if cookies cannot be copied.
+  }
+}
+
 function emptyUnifiedAuthSnapshot(): UnifiedAuthSnapshot {
   return {
     status: "signed_out",
@@ -7598,6 +7639,19 @@ async function start(): Promise<void> {
     env: process.env,
     argv: process.argv,
   });
+
+  if (loaded.config && loaded.tunnelMigratedFrom) {
+    await saveShellConfig(configPath(), loaded.config).catch((error) => {
+      console.warn(
+        "[desktop-shell] Could not persist bundled tunnel rollout config:",
+        error,
+      );
+    });
+    await migrateBayClawOriginCookies(
+      loaded.tunnelMigratedFrom,
+      loaded.config.serverUrl,
+    );
+  }
 
   // Windows delivers a cold-start deep link through argv; capture it even
   // before first-run setup so it runs automatically once settings are saved.

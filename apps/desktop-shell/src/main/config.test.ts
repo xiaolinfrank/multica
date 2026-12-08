@@ -813,6 +813,82 @@ describe("ShellConfig v2 — star and herdr", () => {
       bootstrapAuthUrl: "https://auth.example.com",
     });
   });
+
+  it("auto-migrates existing LAN-IP user configs to bundled tunnel defaults while preserving opt-outs and custom servers", async () => {
+    const bundledPath = bundledConfigPath();
+    await writeJson(bundledPath, {
+      serverUrl: "https://bayclaw.helixhelm.me",
+      allowSelfSignedCert: false,
+      collabSpaceHostOverride: "10.35.182.50",
+      tunnel: {
+        enabled: true,
+        canonicalHost: "bayclaw.helixhelm.me",
+        lanAddr: "10.35.178.181:13000",
+        bootstrapAuthUrl: "https://auth.helixhelm.me:9443",
+      },
+    });
+
+    // 1. Existing user on direct LAN IP with no explicit tunnel setting -> migrates seamlessly.
+    await saveShellConfig(userConfigPath(), {
+      serverUrl: "https://10.35.178.181:13000",
+      allowSelfSignedCert: true,
+      collabSpaceHostOverride: "10.35.182.50",
+      star: { enabled: true, mode: "local", defaultLanding: "star", autoUpdate: true },
+    });
+
+    const migrated = await loadShellConfig({
+      userConfigPath: userConfigPath(),
+      bundledDefaultsPath: bundledPath,
+      env: {},
+      argv: [],
+    });
+    expect(migrated.source).toBe("user");
+    expect(migrated.tunnelMigratedFrom).toBe("https://10.35.178.181:13000");
+    expect(migrated.config).toMatchObject({
+      serverUrl: "https://bayclaw.helixhelm.me",
+      allowSelfSignedCert: false,
+      collabSpaceHostOverride: "10.35.182.50",
+      schemaVersion: 2,
+      star: { enabled: true, mode: "local", defaultLanding: "star", autoUpdate: true },
+      tunnel: {
+        enabled: true,
+        canonicalHost: "bayclaw.helixhelm.me",
+        lanAddr: "10.35.178.181:13000",
+        bootstrapAuthUrl: "https://auth.helixhelm.me:9443",
+      },
+    });
+
+    // 2. Explicit user opt-out (`tunnel.enabled: false`) -> MUST NOT be overridden.
+    await saveShellConfig(userConfigPath(), {
+      serverUrl: "https://10.35.178.181:13000",
+      allowSelfSignedCert: true,
+      tunnel: { enabled: false },
+    });
+    const optedOut = await loadShellConfig({
+      userConfigPath: userConfigPath(),
+      bundledDefaultsPath: bundledPath,
+      env: {},
+      argv: [],
+    });
+    expect(optedOut.tunnelMigratedFrom).toBeUndefined();
+    expect(optedOut.config?.serverUrl).toBe("https://10.35.178.181:13000");
+    expect(optedOut.config?.tunnel).toEqual({ enabled: false });
+
+    // 3. Custom unrelated server URL -> MUST NOT be touched.
+    await saveShellConfig(userConfigPath(), {
+      serverUrl: "https://dev.internal:13000",
+      allowSelfSignedCert: true,
+    });
+    const customServer = await loadShellConfig({
+      userConfigPath: userConfigPath(),
+      bundledDefaultsPath: bundledPath,
+      env: {},
+      argv: [],
+    });
+    expect(customServer.tunnelMigratedFrom).toBeUndefined();
+    expect(customServer.config?.serverUrl).toBe("https://dev.internal:13000");
+    expect(customServer.config?.tunnel).toBeUndefined();
+  });
 });
 
 function baseConfigForV1(): ShellConfig {

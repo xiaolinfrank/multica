@@ -45,6 +45,11 @@ export type ShellConfigSource = "cli" | "user" | "bundled" | "none";
 export interface LoadedShellConfig {
   config: ShellConfig | null;
   source: ShellConfigSource;
+  /**
+   * Set when an existing user config pointing at the bundled tunnel's direct
+   * LAN address was automatically upgraded to the bundled canonical tunnel URL.
+   */
+  tunnelMigratedFrom?: string;
 }
 
 const CONTROL_CHARACTERS = /\p{Cc}/u;
@@ -654,6 +659,64 @@ function readCliTunnelConfig(
   return tunnel;
 }
 
+export interface BundledTunnelRolloutResult {
+  migrated: boolean;
+  previousServerUrl: string | null;
+  config: ShellConfig;
+}
+
+/**
+ * Upgrades an existing persisted config that still points directly at the
+ * bundled tunnel's LAN address (`https://<lanAddr>`) and has never explicitly
+ * configured `tunnel` (preserving explicit `tunnel.enabled: false` opt-outs
+ * and custom non-matching servers).
+ */
+export function applyBundledTunnelRollout(
+  userConfig: ShellConfig,
+  bundledDefaults: ShellConfig | null | undefined,
+): BundledTunnelRolloutResult {
+  const bundledTunnel = bundledDefaults?.tunnel;
+  if (
+    !bundledDefaults ||
+    !bundledTunnel ||
+    bundledTunnel.enabled !== true ||
+    !bundledTunnel.canonicalHost ||
+    !bundledTunnel.lanAddr ||
+    userConfig.tunnel !== undefined
+  ) {
+    return { migrated: false, previousServerUrl: null, config: userConfig };
+  }
+
+  let parsedUser: URL;
+  try {
+    parsedUser = new URL(userConfig.serverUrl);
+  } catch {
+    return { migrated: false, previousServerUrl: null, config: userConfig };
+  }
+  if (parsedUser.protocol !== "https:") {
+    return { migrated: false, previousServerUrl: null, config: userConfig };
+  }
+  if (parsedUser.host.toLowerCase() !== bundledTunnel.lanAddr.toLowerCase()) {
+    return { migrated: false, previousServerUrl: null, config: userConfig };
+  }
+  if (userConfig.serverUrl === bundledDefaults.serverUrl) {
+    return { migrated: false, previousServerUrl: null, config: userConfig };
+  }
+
+  const nextConfig: ShellConfig = {
+    ...userConfig,
+    serverUrl: bundledDefaults.serverUrl,
+    allowSelfSignedCert: bundledDefaults.allowSelfSignedCert,
+    tunnel: { ...bundledTunnel },
+    schemaVersion: 2,
+  };
+  return {
+    migrated: true,
+    previousServerUrl: userConfig.serverUrl,
+    config: nextConfig,
+  };
+}
+
 /**
  * Resolution priority: CLI flag / environment, then the user's persisted
  * config, then an IT-provided bundled default, then first-run setup.
@@ -691,7 +754,20 @@ export async function loadShellConfig(
   }
 
   const userConfig = await readConfigFile(options.userConfigPath, io);
-  if (userConfig) return { config: userConfig, source: "user" };
+  if (userConfig) {
+    if (userConfig.tunnel === undefined && options.bundledDefaultsPath) {
+      const bundled = await readConfigFile(options.bundledDefaultsPath, io);
+      const rollout = applyBundledTunnelRollout(userConfig, bundled);
+      if (rollout.migrated && rollout.previousServerUrl) {
+        return {
+          config: rollout.config,
+          source: "user",
+          tunnelMigratedFrom: rollout.previousServerUrl,
+        };
+      }
+    }
+    return { config: userConfig, source: "user" };
+  }
 
   if (options.bundledDefaultsPath) {
     const bundled = await readConfigFile(options.bundledDefaultsPath, io);
