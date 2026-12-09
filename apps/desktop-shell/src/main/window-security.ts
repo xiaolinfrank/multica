@@ -4,6 +4,28 @@ import { isSameServerOrigin } from "../shared/url-protocol";
 export type NavigationDecision = "allow" | "external" | "block";
 
 /**
+ * Keep background throttling enabled so hidden tabs, inactive WebContentsViews,
+ * occluded windows (including those on other Spaces), and views hidden to the
+ * tray pause animations and GPU compositing while open WebSockets continue
+ * receiving realtime events.
+ */
+export function buildSecureWebPreferences(
+  preloadPath: string,
+  extra: Partial<Electron.WebPreferences> = {},
+): Electron.WebPreferences {
+  return {
+    ...extra,
+    preload: preloadPath,
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: true,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    backgroundThrottling: true,
+  };
+}
+
+/**
  * Only ordinary web URLs may reach the OS default browser. Everything the OS
  * might hand to an application (file:, smb:) or execute (javascript:, data:,
  * vbscript:) is refused, as is a recursive bayclaw-open: handoff.

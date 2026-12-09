@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildSecureWebPreferences,
   decideNavigation,
   isSafeExternalUrl,
   isTrustedWebOrigin,
@@ -9,6 +10,45 @@ import {
 } from "./window-security";
 
 const serverUrl = "https://bayclaw.example.com/bayclaw";
+
+describe("buildSecureWebPreferences", () => {
+  const preloadPath = "/app/preload/index.js";
+  const secureDefaults = {
+    preload: preloadPath,
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: true,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    backgroundThrottling: true,
+  };
+
+  it("enforces the preload, security settings, and background throttling by default", () => {
+    expect(buildSecureWebPreferences(preloadPath)).toEqual(secureDefaults);
+  });
+
+  it("rejects attempts to override the enforced preferences", () => {
+    const disabled = false;
+    expect(
+      buildSecureWebPreferences(preloadPath, {
+        preload: "/other/preload.js",
+        contextIsolation: disabled,
+        nodeIntegration: true,
+        sandbox: disabled,
+        webSecurity: disabled,
+        allowRunningInsecureContent: true,
+        backgroundThrottling: disabled,
+      }),
+    ).toEqual(secureDefaults);
+  });
+
+  it("preserves allowed options such as the session partition", () => {
+    expect(buildSecureWebPreferences(preloadPath, { partition: "persist:star" })).toEqual({
+      ...secureDefaults,
+      partition: "persist:star",
+    });
+  });
+});
 
 describe("isSafeExternalUrl", () => {
   it("allows http and https", () => {

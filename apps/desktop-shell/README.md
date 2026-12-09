@@ -196,8 +196,9 @@ native focus state, so the web UI never treats a hidden or backgrounded window
 as reading incoming messages.
 
 **Hide to tray.** Closing the main window (X, red button, `Cmd+W`/`Ctrl+W`)
-saves its geometry, hides it, and keeps `backgroundThrottling` disabled so
-WebSocket reconnects and realtime events keep flowing. On macOS a native
+saves its geometry and hides it with `backgroundThrottling` enabled. Hidden
+or occluded views pause GPU rendering and animations while open WebSockets
+continue receiving realtime events. On macOS a native
 fullscreen window leaves fullscreen before hiding. Child and settings windows
 close normally. The tray (`assets/tray/`) offers Open BayClaw, Open Inbox,
 Check for Updates, Server Settings, and Quit; Quit, updates, and quitting the

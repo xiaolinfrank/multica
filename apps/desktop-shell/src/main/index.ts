@@ -250,6 +250,7 @@ import {
   windowStateFilePath,
 } from "./window-state";
 import {
+  buildSecureWebPreferences,
   decideNavigation,
   isTrustedWebOrigin,
   openExternalSafely,
@@ -788,25 +789,12 @@ function serverHostOf(serverUrl: string): string {
   }
 }
 
-/**
- * Every window that can reach IPC or the network uses the same locked-down
- * web preferences: no Node, an isolated context, a Chromium sandbox, and no
- * insecure-content tolerance. `extra` may add non-security options such as
- * `backgroundThrottling`, but cannot relax those invariants.
- */
+/** Resolves the bundled preload and applies the shared security and throttling preferences. */
 function secureWebPreferences(
   preloadFile: string,
   extra: Partial<Electron.WebPreferences> = {},
 ): Electron.WebPreferences {
-  return {
-    ...extra,
-    preload: preloadPath(preloadFile),
-    contextIsolation: true,
-    nodeIntegration: false,
-    sandbox: true,
-    webSecurity: true,
-    allowRunningInsecureContent: false,
-  };
+  return buildSecureWebPreferences(preloadPath(preloadFile), extra);
 }
 
 function effectiveCollabSpaceHost(): string {
@@ -2807,7 +2795,6 @@ function createBayClawTabView(
   const view = new WebContentsView({
     webPreferences: secureWebPreferences("index.js", {
       partition: BAYCLAW_SESSION_PARTITION,
-      backgroundThrottling: false,
     }),
   });
   win.contentView.addChildView(view);
@@ -3721,7 +3708,6 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
   starView = new WebContentsView({
     webPreferences: secureWebPreferences("star.js", {
       partition: "persist:star",
-      backgroundThrottling: false,
     }),
   });
   win.contentView.addChildView(starView);
