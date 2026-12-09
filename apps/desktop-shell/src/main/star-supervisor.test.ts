@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
+import { spawn as nodeSpawn } from "node:child_process";
 import type { StarConfig } from "../shared/types";
 import {
   DEFAULT_GATEWAY_PORT,
@@ -617,6 +618,60 @@ describe("forceKillProcessTree", () => {
       forceKillProcessTree(9_999_999, { platform: "darwin" }),
     ).resolves.toBeUndefined();
   });
+
+  it("kills the process group on POSIX and falls back to the process", async () => {
+    const esrch = Object.assign(new Error("no such process"), { code: "ESRCH" });
+    const groupKill = vi.fn();
+    await forceKillProcessTree(1234, { platform: "darwin", killImpl: groupKill });
+    expect(groupKill.mock.calls).toEqual([[-1234, "SIGKILL"]]);
+
+    const fallbackKill = vi.fn((target: number) => {
+      if (target < 0) throw esrch;
+    });
+    await forceKillProcessTree(1234, { platform: "darwin", killImpl: fallbackKill });
+    expect(fallbackKill.mock.calls).toEqual([[-1234, "SIGKILL"], [1234, "SIGKILL"]]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "reaches the grandchild a launcher started, like the gateway behind its launcher",
+    async () => {
+      const launcherSource = [
+        "const { spawn } = require('node:child_process');",
+        "const gateway = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
+        "process.stdout.write(String(gateway.pid) + '\\n');",
+        "process.on('SIGTERM', () => {});",
+        "setInterval(() => {}, 1000);",
+      ].join("\n");
+      const launcher = nodeSpawn(process.execPath, ["-e", launcherSource], {
+        stdio: ["ignore", "pipe", "ignore"],
+        detached: true,
+      });
+      const gatewayPid = await new Promise<number>((resolve, reject) => {
+        launcher.stdout?.once("data", (chunk: Buffer) => resolve(Number.parseInt(chunk.toString(), 10)));
+        launcher.once("error", reject);
+      });
+      const alive = (pid: number) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      try {
+        expect(alive(gatewayPid)).toBe(true);
+        await forceKillProcessTree(launcher.pid ?? -1, { platform: process.platform });
+        const deadline = Date.now() + 5_000;
+        while (alive(gatewayPid) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        expect(alive(gatewayPid)).toBe(false);
+      } finally {
+        if (alive(gatewayPid)) process.kill(gatewayPid, "SIGKILL");
+        if (launcher.exitCode === null) launcher.kill("SIGKILL");
+      }
+    },
+  );
 });
 
 describe("StarSupervisor", () => {
@@ -772,8 +827,9 @@ describe("StarSupervisor", () => {
     });
     const killOrder: string[] = [];
     const children: StarChildProcess[] = [];
-    const spawn = vi.fn((command: string, _args: string[], options: { env?: NodeJS.ProcessEnv }) => {
+    const spawn = vi.fn((command: string, _args: string[], options: { env?: NodeJS.ProcessEnv; detached?: boolean }) => {
       killOrder.push(command.endsWith("openclaw") ? "gateway" : "workbench");
+      expect(options.detached).toBe(true);
       const child = fakeChild(1000 + children.length, (signal) => {
         expect(signal).toBe("SIGTERM");
         child.exitCode = 0;

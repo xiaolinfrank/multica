@@ -1176,6 +1176,7 @@ export type StarSpawn = (
     env?: NodeJS.ProcessEnv;
     stdio?: "ignore" | "pipe";
     windowsHide?: boolean;
+    detached?: boolean;
   },
 ) => StarChildProcess;
 
@@ -1197,13 +1198,18 @@ const defaultExecFile: StarExecFile = (file, args, callback) => {
 const defaultSpawn: StarSpawn = (command, args, options) =>
   nodeSpawn(command, args, options) as unknown as StarChildProcess;
 
-/** Force-kills a process tree: SIGKILL on POSIX, `taskkill /T /F` on Windows. */
+/**
+ * Force-kills a process tree: the process group led by `pid` on POSIX (Star
+ * children are spawned as group leaders, so this reaches the OpenClaw gateway
+ * behind its launcher), `taskkill /T /F` on Windows.
+ */
 export async function forceKillProcessTree(
   pid: number,
   options: {
     platform: NodeJS.Platform;
     signal?: NodeJS.Signals;
     execFileImpl?: StarExecFile;
+    killImpl?: (pid: number, signal: NodeJS.Signals) => void;
   },
 ): Promise<void> {
   if (!Number.isInteger(pid) || pid <= 0) return;
@@ -1217,8 +1223,17 @@ export async function forceKillProcessTree(
     });
     return;
   }
+  const kill = options.killImpl ?? ((target: number, signal: NodeJS.Signals) => process.kill(target, signal));
+  const signal = options.signal ?? "SIGKILL";
   try {
-    process.kill(pid, options.signal ?? "SIGKILL");
+    kill(-pid, signal);
+    return;
+  } catch (error) {
+    if (errorCode(error) !== "ESRCH") throw error;
+  }
+  // Not a group leader (or the group is already gone): kill the process itself.
+  try {
+    kill(pid, signal);
   } catch (error) {
     if (errorCode(error) !== "ESRCH") throw error;
   }
@@ -1616,6 +1631,10 @@ export class StarSupervisor {
         env: plan.env,
         stdio: "ignore",
         windowsHide: true,
+        // A process group per child lets a forced stop reach the gateway the
+        // launcher starts; otherwise it outlives the launcher, keeps the port
+        // and state directory, and the next start reports a dead runtime.
+        detached: this.platform !== "win32",
       });
       this.owned.push({ role, child });
       return child;
