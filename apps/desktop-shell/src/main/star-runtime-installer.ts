@@ -156,13 +156,18 @@ export type StarInstallerExecFile = (
 ) => void;
 
 const defaultExecFile: StarInstallerExecFile = (file, args, callback) => {
-  nodeExecFile(file, args, { maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
-    callback(
-      error ?? null,
-      typeof stdout === "string" ? stdout : "",
-      typeof stderr === "string" ? stderr : "",
-    );
-  });
+  nodeExecFile(
+    file,
+    args,
+    { maxBuffer: 64 * 1024 * 1024, windowsHide: true },
+    (error, stdout, stderr) => {
+      callback(
+        error ?? null,
+        typeof stdout === "string" ? stdout : "",
+        typeof stderr === "string" ? stderr : "",
+      );
+    },
+  );
 };
 
 function runExecFile(
@@ -899,11 +904,26 @@ async function readReleaseManifest(
   return validated;
 }
 
+/**
+ * Resolves Windows' built-in bsdtar (`%SystemRoot%\System32\tar.exe`), which
+ * handles `.zip` archives natively even when Git Bash's GNU `tar.exe` precedes
+ * System32 on PATH.
+ */
+export function resolveTarExecutable(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (platform !== "win32") return "tar";
+  const systemRoot = (env.SystemRoot || env.WINDIR || "C:\\Windows").replace(/[\\/]+$/, "");
+  return `${systemRoot}\\System32\\tar.exe`;
+}
+
 export interface ExtractStarRuntimeArchiveOptions {
   platform?: NodeJS.Platform;
   kind?: "tar.gz" | "zip";
   execFileImpl?: StarInstallerExecFile;
   fs?: Partial<StarInstallerFs>;
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface ExtractedStarRuntime {
@@ -925,11 +945,12 @@ export async function extractStarRuntimeArchive(
   const io = resolveFs(options.fs);
   const platform = options.platform ?? process.platform;
   const execFileImpl = options.execFileImpl ?? defaultExecFile;
+  const tarCommand = resolveTarExecutable(platform, options.env);
   const kind = options.kind ?? (archivePath.toLowerCase().endsWith(".zip") ? "zip" : "tar.gz");
 
   const listing = await runExecFile(
     execFileImpl,
-    "tar",
+    tarCommand,
     kind === "tar.gz" ? ["-tzf", archivePath] : ["-tf", archivePath],
   );
   const inspection = inspectArchiveEntries(listing);
@@ -937,11 +958,11 @@ export async function extractStarRuntimeArchive(
 
   await io.mkdir(destDir, { recursive: true, mode: 0o700 });
   if (kind === "tar.gz") {
-    await runExecFile(execFileImpl, "tar", ["-xzf", archivePath, "-C", destDir]);
+    await runExecFile(execFileImpl, tarCommand, ["-xzf", archivePath, "-C", destDir]);
   } else if (platform === "darwin") {
     await runExecFile(execFileImpl, "/usr/bin/ditto", ["-x", "-k", archivePath, destDir]);
   } else {
-    await runExecFile(execFileImpl, "tar", ["-xf", archivePath, "-C", destDir]);
+    await runExecFile(execFileImpl, tarCommand, ["-xf", archivePath, "-C", destDir]);
   }
 
   await assertNoSymlinks(io, destDir);
@@ -999,6 +1020,12 @@ export type InstallStarRuntimeResult =
   | { ok: true; pointer: StarRuntimeCurrentPointer }
   | { ok: false; error: string };
 
+function resolveArchiveKind(target: Pick<StarRuntimeTarget, "kind" | "url">): "tar.gz" | "zip" {
+  if (target.kind) return target.kind;
+  const pathname = target.url.toLowerCase().split(/[?#]/)[0] ?? "";
+  return pathname.endsWith(".zip") ? "zip" : "tar.gz";
+}
+
 /**
  * Downloads, verifies, extracts, and switches `<runtimeRoot>/current.json` to
  * the new release. The previous release stays on disk so `rollbackStarRuntime`
@@ -1022,8 +1049,8 @@ export async function installStarRuntime(
   const releaseDir = join(releasesDir, options.version);
   const tmpDir = join(options.runtimeRoot, "tmp");
   const suffix = randomSuffix();
-  const extension = options.target.kind === "zip" ? "zip" : "tar.gz";
-  const archivePath = join(tmpDir, `star-runtime-${options.version}-${suffix}.${extension}`);
+  const archiveKind = resolveArchiveKind(options.target);
+  const archivePath = join(tmpDir, `star-runtime-${options.version}-${suffix}.${archiveKind}`);
   const extractDir = join(tmpDir, `star-runtime-${options.version}-${suffix}`);
 
   try {
@@ -1075,7 +1102,7 @@ export async function installStarRuntime(
     });
     const extracted = await extractStarRuntimeArchive(archivePath, extractDir, {
       platform,
-      ...(options.target.kind ? { kind: options.target.kind } : {}),
+      kind: archiveKind,
       ...(options.execFileImpl ? { execFileImpl: options.execFileImpl } : {}),
       fs: io,
     });

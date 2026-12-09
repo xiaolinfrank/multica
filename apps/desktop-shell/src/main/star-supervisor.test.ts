@@ -1044,6 +1044,68 @@ describe("StarSupervisor", () => {
     });
   });
 
+  it("gives Windows cold starts the extended 180s health budget while aborting immediately if the gateway crashes", async () => {
+    const instanceDir = "/tmp/star-win-budget";
+    const io = fakeFs({
+      paths: runtimePaths(instanceDir),
+    });
+    let nowMs = 0;
+    const gatewayReadyAt = 60_000;
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes(":19889") && nowMs < gatewayReadyAt) {
+        throw new Error("ECONNREFUSED");
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, starUiUrl: "http://127.0.0.1:4317/star/" }),
+      };
+    });
+    const supervisor = new StarSupervisor({
+      spawn: vi.fn(() => fakeChild(3100)),
+      fetchImpl,
+      detectInstance: vi.fn(async () => notRunning),
+      fs: io,
+      platform: "win32",
+      homeDir: "C:/Users/example",
+      localAppDataDir: "C:/AppData",
+      now: () => nowMs,
+      sleep: async (ms) => {
+        nowMs += ms;
+      },
+    });
+    const status = await supervisor.start(baseStar({ instanceDir }), {
+      serverUrl: "https://bayclaw.example.com",
+    });
+    expect(status.state).toBe("running");
+    expect(nowMs).toBeGreaterThanOrEqual(60_000);
+
+    // When the gateway child exits immediately, fail fast without burning the 180s budget.
+    let crashNow = 0;
+    const crashingChild = fakeChild(3200);
+    crashingChild.exitCode = 1;
+    const crashSupervisor = new StarSupervisor({
+      spawn: vi.fn(() => crashingChild),
+      fetchImpl: vi.fn(async () => {
+        throw new Error("ECONNREFUSED");
+      }),
+      detectInstance: vi.fn(async () => notRunning),
+      fs: io,
+      platform: "win32",
+      homeDir: "C:/Users/example",
+      localAppDataDir: "C:/AppData",
+      now: () => crashNow,
+      sleep: async (ms) => {
+        crashNow += ms;
+      },
+    });
+    const failed = await crashSupervisor.start(baseStar({ instanceDir }), {
+      serverUrl: "https://bayclaw.example.com",
+    });
+    expect(failed.state).toBe("error");
+    expect(crashNow).toBe(0);
+  });
+
   it("awaits beforeStartManagedRuntime before spawning the gateway child process", async () => {
     const instanceDir = "/tmp/star-hook";
     const io = fakeFs({ paths: runtimePaths(instanceDir) });
@@ -1377,5 +1439,95 @@ describe("ensureManagedOpenClawBootstrapConfig", () => {
       }),
     ).toEqual({ repaired: false });
     expect(symTok.writes).toHaveLength(0);
+  });
+});
+
+describe("StarSupervisor Windows teardown", () => {
+  it("uses killTree directly on win32 so launcher grandchildren are not orphaned", async () => {
+    const instanceDir = "/tmp/bayclaw-win-star";
+    const releaseDir = `${instanceDir}/releases/0.2.20`;
+    const directKills: Array<{ pid: number; signal?: string }> = [];
+    const killedTrees: Array<{ pid: number; platform: NodeJS.Platform; force: boolean }> = [];
+    let nextPid = 2000;
+
+    const supervisor = new StarSupervisor({
+      platform: "win32",
+      homeDir: "/tmp/tester",
+      localAppDataDir: "/tmp/tester/AppData/Local",
+      fs: fakeFs({
+        files: {
+          [`${instanceDir}/current.json`]: JSON.stringify({
+            schemaVersion: 1,
+            version: "0.2.20",
+            runtimeDir: releaseDir,
+            sha256: "a".repeat(64),
+            installedAt: "2026-12-09T00:00:00Z",
+          }),
+          [`${releaseDir}/runtime-manifest.json`]: JSON.stringify({
+            schemaVersion: 1,
+            version: "0.2.20",
+            target: "win32-x64",
+            entry: {
+              node: "node/node.exe",
+              gateway: "bin/openclaw-gateway.mjs",
+              workbench: "bin/workbench.mjs",
+            },
+          }),
+          [`${releaseDir}/node/node.exe`]: "pe",
+          [`${releaseDir}/bin/openclaw-gateway.mjs`]: "export {};\n",
+          [`${releaseDir}/bin/workbench.mjs`]: "export {};\n",
+        },
+      }),
+      spawn: () => {
+        const pid = nextPid++;
+        return fakeChild(pid, (signal) => {
+          directKills.push({ pid, ...(signal ? { signal } : {}) });
+        });
+      },
+      fetchImpl: async (url) => {
+        if (url.endsWith("/api/local-auth/host-handshake")) {
+          return {
+            status: 200,
+            headers: { get: () => null, getSetCookie: () => [] },
+            json: async () => ({ ok: true, browser_url: "http://127.0.0.1:4317/" }),
+            text: async () => JSON.stringify({ ok: true, browser_url: "http://127.0.0.1:4317/" }),
+          };
+        }
+        return {
+          status: 200,
+          headers: { get: () => null, getSetCookie: () => [] },
+          json: async () => ({}),
+          text: async () => "{}",
+        };
+      },
+      killTree: async (pid, options) => {
+        killedTrees.push({ pid, platform: options.platform, force: options.force });
+      },
+      sleep: async () => undefined,
+      detectInstance: async () => ({
+        found: false,
+        instanceDir,
+        instanceId: null,
+        version: null,
+        workbenchPort: null,
+        gatewayPort: null,
+        running: false,
+        entryUrl: null,
+      }),
+    });
+
+    const started = await supervisor.start(
+      { enabled: true, mode: "local", defaultLanding: "bayclaw", instanceDir },
+      { serverUrl: "https://bayclaw.example.com" },
+    );
+    expect(started.state).toBe("running");
+
+    const stopped = await supervisor.stop();
+    expect(stopped.state).toBe("stopped");
+    expect(directKills).toEqual([]);
+    expect(killedTrees).toEqual([
+      { pid: 2001, platform: "win32", force: true },
+      { pid: 2000, platform: "win32", force: true },
+    ]);
   });
 });

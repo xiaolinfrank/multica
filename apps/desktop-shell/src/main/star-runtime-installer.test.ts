@@ -548,6 +548,56 @@ describe("extractStarRuntimeArchive", () => {
       extractStarRuntimeArchive(archivePath, join(root, "out"), { execFileImpl }),
     ).rejects.toThrow(/path traversal/);
   });
+
+  it("uses Windows System32 bsdtar for .zip inspection and extraction to avoid Git Bash GNU tar", async () => {
+    const root = await makeTempDir();
+    const archivePath = join(root, "star-runtime-0.2.20-win32-x64.zip");
+    const dest = join(root, "out");
+    await writeFile(archivePath, "zip-bytes");
+    const calls: Array<{ file: string; args: string[] }> = [];
+    const execFileImpl = (
+      file: string,
+      args: string[],
+      callback: (error: Error | null, stdout?: string, stderr?: string) => void,
+    ): void => {
+      calls.push({ file, args });
+      if (args[0] === "-tf") {
+        callback(null, "runtime-manifest.json\nnode/node.exe\nbin/openclaw-gateway.mjs\nbin/workbench.mjs\n");
+        return;
+      }
+      void (async () => {
+        await mkdir(join(dest, "node"), { recursive: true });
+        await mkdir(join(dest, "bin"), { recursive: true });
+        await writeFile(join(dest, "node", "node.exe"), "pe");
+        await writeFile(join(dest, "bin", "openclaw-gateway.mjs"), "export {};\n");
+        await writeFile(join(dest, "bin", "workbench.mjs"), "export {};\n");
+        await writeFile(
+          join(dest, "runtime-manifest.json"),
+          JSON.stringify({
+            schemaVersion: 1,
+            version: "0.2.20",
+            target: "win32-x64",
+            entry: {
+              node: "node/node.exe",
+              gateway: "bin/openclaw-gateway.mjs",
+              workbench: "bin/workbench.mjs",
+            },
+          }),
+        );
+        callback(null, "");
+      })();
+    };
+    const extracted = await extractStarRuntimeArchive(archivePath, dest, {
+      platform: "win32",
+      env: { SystemRoot: "C:\\Windows" },
+      execFileImpl,
+    });
+    expect(extracted.manifest.version).toBe("0.2.20");
+    expect(calls).toEqual([
+      { file: "C:\\Windows\\System32\\tar.exe", args: ["-tf", archivePath] },
+      { file: "C:\\Windows\\System32\\tar.exe", args: ["-xf", archivePath, "-C", dest] },
+    ]);
+  });
 });
 
 describe("installStarRuntime and rollback", () => {
@@ -651,6 +701,64 @@ describe("installStarRuntime and rollback", () => {
     });
     expect(result.ok).toBe(false);
     expect(await readdir(join(runtimeRoot, "tmp"))).toEqual([]);
+  });
+
+  it("infers .zip archive kind from target URL when latest.json omits target.kind", async () => {
+    const runtimeRoot = await makeTempDir();
+    const fakeZipPath = join(runtimeRoot, "star-runtime-0.2.20-win32-x64.zip");
+    const zipBytes = Buffer.from("PK\x03\x04win32-zip-fixture");
+    await writeFile(fakeZipPath, zipBytes);
+    const calls: Array<{ file: string; args: string[] }> = [];
+
+    const result = await installStarRuntime({
+      runtimeRoot,
+      serverUrl: SERVER,
+      allowSelfSignedCert: false,
+      version: "0.2.20",
+      platform: "win32",
+      target: {
+        url: "/downloads/star-runtime/star-runtime-0.2.20-win32-x64.zip",
+        sha256: createHash("sha256").update(zipBytes).digest("hex"),
+        size: zipBytes.length,
+      },
+      openStreamImpl: streamFromFile(fakeZipPath),
+      execFileImpl: (file, args, callback) => {
+        calls.push({ file, args });
+        if (args[0] === "-tf") {
+          callback(null, "runtime-manifest.json\nnode/node.exe\nbin/openclaw-gateway.mjs\nbin/workbench.mjs\n");
+          return;
+        }
+        const dest = args[3]!;
+        void (async () => {
+          await mkdir(join(dest, "node"), { recursive: true });
+          await mkdir(join(dest, "bin"), { recursive: true });
+          await writeFile(join(dest, "node", "node.exe"), "pe");
+          await writeFile(join(dest, "bin", "openclaw-gateway.mjs"), "export {};\n");
+          await writeFile(join(dest, "bin", "workbench.mjs"), "export {};\n");
+          await writeFile(
+            join(dest, "runtime-manifest.json"),
+            JSON.stringify({
+              schemaVersion: 1,
+              version: "0.2.20",
+              target: "win32-x64",
+              entry: {
+                node: "node/node.exe",
+                gateway: "bin/openclaw-gateway.mjs",
+                workbench: "bin/workbench.mjs",
+              },
+            }),
+          );
+          callback(null, "");
+        })();
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.args[0]).toBe("-tf");
+    expect(calls[0]?.args[1]).toMatch(/\.zip$/);
+    expect(calls[1]?.args[0]).toBe("-xf");
+    expect(calls[1]?.args[1]).toMatch(/\.zip$/);
   });
 });
 

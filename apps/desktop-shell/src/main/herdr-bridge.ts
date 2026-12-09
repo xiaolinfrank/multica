@@ -118,6 +118,7 @@ export function resolveHcBinary(options: HerdrBinaryOptions = {}): string | null
   const candidates: string[] = [];
   if (platform === "win32") {
     candidates.push(join(localAppData, "BayClaw", "bin", "hc.exe"));
+    candidates.push(join(localAppData, "Programs", "herdr-core", "hc.exe"));
     candidates.push(join(home, ".local", "bin", "hc.exe"));
   } else {
     candidates.push(join(home, ".local", "bin", "hc"));

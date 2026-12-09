@@ -199,6 +199,20 @@ describe("resolveHcBinary", () => {
       }),
     ).toBe("C:/AppData/BayClaw/bin/hc.exe");
   });
+
+  it("discovers hc.exe installed by the official Windows herdr-core installer", () => {
+    const isFile = (target: string): boolean =>
+      target === "C:/AppData/Programs/herdr-core/hc.exe";
+    expect(
+      resolveHcBinary({
+        platform: "win32",
+        homeDir: "C:/Users/example",
+        localAppDataDir: "C:/AppData",
+        isFile,
+        env: {},
+      }),
+    ).toBe("C:/AppData/Programs/herdr-core/hc.exe");
+  });
 });
 
 describe("resolveHerdrAppBinary", () => {

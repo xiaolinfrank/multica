@@ -19,6 +19,7 @@ export const DEFAULT_WORKBENCH_PORT = 4317;
 export const DEFAULT_GATEWAY_PORT = 19889;
 export const DEFAULT_PROBE_TIMEOUT_MS = 2500;
 export const DEFAULT_HEALTH_TIMEOUT_MS = 20_000;
+export const DEFAULT_WIN32_HEALTH_TIMEOUT_MS = 180_000;
 export const DEFAULT_HEALTH_POLL_INTERVAL_MS = 250;
 export const DEFAULT_STOP_TIMEOUT_MS = 8_000;
 
@@ -1166,16 +1167,19 @@ export interface StarHealthOptions {
   pollIntervalMs: number;
   sleep: (ms: number) => Promise<void>;
   now?: () => number;
+  shouldAbort?: () => boolean;
 }
 
-/** Polls each candidate URL until one answers or the deadline passes. */
+/** Polls each candidate URL until one answers, the child exits, or the deadline passes. */
 export async function waitForStarHealth(
   options: StarHealthOptions,
 ): Promise<boolean> {
   const now = options.now ?? (() => Date.now());
   const deadline = now() + Math.max(0, options.timeoutMs);
   for (let attempt = 0; attempt < 10_000; attempt += 1) {
+    if (options.shouldAbort?.()) return false;
     for (const url of options.urls) {
+      if (options.shouldAbort?.()) return false;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), DEFAULT_PROBE_TIMEOUT_MS);
       try {
@@ -1190,7 +1194,7 @@ export async function waitForStarHealth(
         clearTimeout(timer);
       }
     }
-    if (now() >= deadline) return false;
+    if (options.shouldAbort?.() || now() >= deadline) return false;
     await options.sleep(Math.min(options.pollIntervalMs, deadline - now()));
   }
   return false;
@@ -1232,7 +1236,7 @@ export type StarExecFile = (
 ) => void;
 
 const defaultExecFile: StarExecFile = (file, args, callback) => {
-  nodeExecFile(file, args, (error) => callback(error ?? null));
+  nodeExecFile(file, args, { windowsHide: true }, (error) => callback(error ?? null));
 };
 
 const defaultSpawn: StarSpawn = (command, args, options) =>
@@ -1399,7 +1403,11 @@ export class StarSupervisor {
     this.now = options.now ?? (() => Date.now());
     this.randomBytes = options.randomBytes ?? nodeRandomBytes;
     this.detectInstance = options.detectInstance ?? detectExistingHelixHelm;
-    this.healthTimeoutMs = options.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
+    this.healthTimeoutMs =
+      options.healthTimeoutMs ??
+      (this.platform === "win32"
+        ? DEFAULT_WIN32_HEALTH_TIMEOUT_MS
+        : DEFAULT_HEALTH_TIMEOUT_MS);
     this.healthPollIntervalMs =
       options.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
     this.stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
@@ -1691,10 +1699,15 @@ export class StarSupervisor {
       randomBytes: this.randomBytes,
     });
 
-    spawnChild(plans.gateway, "gateway");
+    const gatewayChild = spawnChild(plans.gateway, "gateway");
+    let gatewayExited = gatewayChild.exitCode !== null;
+    gatewayChild.once("exit", () => {
+      gatewayExited = true;
+    });
     const gatewayHealthy = await waitForStarHealth({
       fetchImpl: this.fetchImpl,
       urls: [
+        `http://127.0.0.1:${ports.gatewayPort}/healthz`,
         `http://127.0.0.1:${ports.gatewayPort}/`,
         `http://127.0.0.1:${ports.gatewayPort}/health`,
       ],
@@ -1702,12 +1715,17 @@ export class StarSupervisor {
       pollIntervalMs: this.healthPollIntervalMs,
       sleep: this.sleep,
       now: this.now,
+      shouldAbort: () => gatewayExited || gatewayChild.exitCode !== null,
     });
     if (!gatewayHealthy) {
       throw new Error("Star gateway did not become healthy.");
     }
 
-    spawnChild(plans.workbench, "workbench");
+    const workbenchChild = spawnChild(plans.workbench, "workbench");
+    let workbenchExited = workbenchChild.exitCode !== null;
+    workbenchChild.once("exit", () => {
+      workbenchExited = true;
+    });
     const workbenchOrigin = `http://127.0.0.1:${ports.workbenchPort}`;
     const workbenchHealthy = await waitForStarHealth({
       fetchImpl: this.fetchImpl,
@@ -1719,6 +1737,7 @@ export class StarSupervisor {
       pollIntervalMs: this.healthPollIntervalMs,
       sleep: this.sleep,
       now: this.now,
+      shouldAbort: () => workbenchExited || workbenchChild.exitCode !== null,
     });
     if (!workbenchHealthy) {
       throw new Error("Star workbench did not become healthy.");
@@ -1769,33 +1788,56 @@ export class StarSupervisor {
     this.stopping = true;
     this.setStatus({ state: "stopping", error: undefined });
 
-    for (const { child } of children) {
-      if (child.exitCode !== null) continue;
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Already gone.
-      }
-    }
-
-    const deadline = this.now() + Math.max(0, timeoutMs);
-    for (;;) {
-      if (children.every(({ child }) => child.exitCode !== null)) break;
-      if (this.now() >= deadline) break;
-      await this.sleep(Math.min(50, Math.max(1, deadline - this.now())));
-    }
-
-    for (const { child } of children) {
-      if (child.exitCode !== null) continue;
-      if (typeof child.pid === "number") {
+    if (this.platform === "win32") {
+      // On Windows, child.kill("SIGTERM") terminates only the direct launcher
+      // via TerminateProcess, skipping its SIGTERM handler and leaving
+      // grandchildren (such as the OpenClaw gateway) orphaned on the port.
+      // Tear down the full process tree directly while the parent link exists.
+      for (const { child } of children) {
+        if (child.exitCode !== null) continue;
         try {
-          await this.killTree(child.pid, {
-            platform: this.platform,
-            force: true,
-            signal: "SIGKILL",
-          });
+          if (typeof child.pid === "number") {
+            await this.killTree(child.pid, {
+              platform: this.platform,
+              force: true,
+              signal: "SIGKILL",
+            });
+          } else {
+            child.kill("SIGKILL");
+          }
         } catch {
           // The process may have exited between the check and the kill.
+        }
+      }
+    } else {
+      for (const { child } of children) {
+        if (child.exitCode !== null) continue;
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // Already gone.
+        }
+      }
+
+      const deadline = this.now() + Math.max(0, timeoutMs);
+      for (;;) {
+        if (children.every(({ child }) => child.exitCode !== null)) break;
+        if (this.now() >= deadline) break;
+        await this.sleep(Math.min(50, Math.max(1, deadline - this.now())));
+      }
+
+      for (const { child } of children) {
+        if (child.exitCode !== null) continue;
+        if (typeof child.pid === "number") {
+          try {
+            await this.killTree(child.pid, {
+              platform: this.platform,
+              force: true,
+              signal: "SIGKILL",
+            });
+          } catch {
+            // The process may have exited between the check and the kill.
+          }
         }
       }
     }
