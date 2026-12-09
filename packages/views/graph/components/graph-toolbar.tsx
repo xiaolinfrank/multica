@@ -136,7 +136,7 @@ export function GraphToolbar(props: GraphToolbarProps) {
           aria-label={t(($) => $.toolbar.search_placeholder)}
         />
         {searchOpen && query !== "" ? (
-          <div className="absolute z-20 mt-1 w-full overflow-hidden rounded-md border bg-popover shadow-[var(--floating-shadow)]">
+          <div className="absolute z-20 mt-1 w-full overflow-hidden rounded-md border bg-popover shadow-floating">
             {props.searchResults.length === 0 ? (
               <div className="px-3 py-2 text-caption text-muted-foreground">
                 {t(($) => $.toolbar.no_results)}

@@ -36,11 +36,7 @@
     "./styles/theme-variables.css": "./styles/theme-variables.css",
     "./styles/appearance.css": "./styles/appearance.css",
     "./styles/base.css": "./styles/base.css",
-    "./styles/cockpit.css": "./styles/cockpit.css",
-    "./docs/button.md": "./docs/button.md",
-    "./docs/button.zh.md": "./docs/button.zh.md",
-    "./docs/dialog.md": "./docs/dialog.md",
-    "./docs/dialog.zh.md": "./docs/dialog.zh.md"
+    "./styles/cockpit.css": "./styles/cockpit.css"
   },
   "dependencies": {
     "@base-ui/react": "catalog:",

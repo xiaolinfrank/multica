@@ -53,7 +53,7 @@ export function CockpitArtifactCreate({ wsId, nodeId, nodeLabel, projectId, modu
   const locked = disabled || Boolean(draft.pending) || create.isPending;
   return <Dialog open={open} onOpenChange={(next) => { if (!lock.current) setOpen(next); }}>
     <DialogTrigger render={<Button type="button" size="sm" disabled={disabled} />}><FilePlus2 className="size-3.5" />{t(($) => $.artifacts.register)}</DialogTrigger>
-    <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-xl"><DialogHeader>
+    <DialogContent className="flex max-h-[calc(100%-2rem)] flex-col overflow-hidden sm:max-w-xl"><DialogHeader>
       <DialogTitle>{t(($) => $.artifacts.register)}</DialogTitle><DialogDescription>{t(($) => $.artifacts.register_hint)}</DialogDescription>
     </DialogHeader><div className="min-h-0 space-y-4 overflow-y-auto pr-1">
       <p className="break-words rounded-lg bg-muted p-3 text-caption">{nodeLabel}</p>

@@ -6,7 +6,10 @@ import type { IssueOperationBasis } from "@multica/core/types";
 import enIssues from "../../locales/en/issues.json";
 import { IssueOperationRestriction, type IssueOperationObservation } from "./issue-operation-restriction";
 
-vi.mock("@multica/core/paths", () => ({ useWorkspacePaths: () => ({ issueDetail: (id: string) => `/ws/issues/${id}`, cockpit: () => "/ws/cockpit" }) }));
+vi.mock("@multica/core/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multica/core/paths")>();
+  return { ...actual, useWorkspacePaths: () => actual.paths.workspace("ws") };
+});
 vi.mock("../../navigation", () => ({ AppLink: ({ children, ...props }: React.ComponentProps<"a">) => <a {...props}>{children}</a> }));
 
 function basis(): IssueOperationBasis {

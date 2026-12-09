@@ -985,7 +985,7 @@ const reserved: BlockedRect[] = zoneTags.map((g) => ({
                   no room for, and a longer one is clamped to the two it
                   measured. */}
               <div
-                className="flex size-full items-center justify-center overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-sm"
+                className="flex size-full items-center justify-center overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-surface"
                 style={{ fontSize: BUBBLE_FONT, lineHeight: 1.25, paddingInline: 6 }}
                 title={b.text}
               >

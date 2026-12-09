@@ -26,7 +26,10 @@ vi.mock("@multica/core/issues", async (original) => ({
     };
   },
 }));
-vi.mock("@multica/core/paths", () => ({ useWorkspacePaths: () => ({ issueDetail: (id: string) => `/${policyState.wsId}/issues/${id}` }) }));
+vi.mock("@multica/core/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multica/core/paths")>();
+  return { ...actual, useWorkspacePaths: () => actual.paths.workspace(policyState.wsId) };
+});
 vi.mock("../navigation", () => ({ AppLink: ({ children, ...props }: React.ComponentProps<"a">) => <a {...props}>{children}</a> }));
 vi.mock("../issues/components/issue-operation-restriction", () => ({
   IssueOperationRestriction: ({ operation, observation }: { operation: string; observation: { basis?: IssueOperationBasis; pending: boolean; error: boolean } }) =>

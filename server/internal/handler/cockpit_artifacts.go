@@ -85,6 +85,9 @@ func (h *Handler) cockpitArtifactRead(w http.ResponseWriter, r *http.Request, hu
 			}
 		}
 	}
+	if out.ArtifactID.Valid && !h.requireCockpitArtifactVisible(w, r, out.WorkspaceID, out.ArtifactID) {
+		return out, false
+	}
 	out.PageSize, ok = cockpitActionPageSize(w, r)
 	if !ok {
 		return out, false

@@ -6,6 +6,7 @@ import { I18nProvider } from "@multica/core/i18n/react";
 import type { Agent, ChatSession } from "@multica/core/types";
 import enChat from "../../locales/en/chat.json";
 import enIssues from "../../locales/en/issues.json";
+import enLayout from "../../locales/en/layout.json";
 
 // --- Mocks ------------------------------------------------------------------
 // The list no longer owns the archive-advance behavior — the parent (ChatPage)
@@ -70,7 +71,7 @@ import { ChatThreadList } from "./chat-thread-list";
 import { NavigationProvider, type NavigationAdapter } from "../../navigation";
 import { SESSION_LIST_VIRTUALIZE_AFTER } from "./session-history-list";
 
-const TEST_RESOURCES = { en: { chat: enChat, issues: enIssues } };
+const TEST_RESOURCES = { en: { chat: enChat, issues: enIssues, layout: enLayout } };
 
 // Web shape: a shareable URL but no native new-tab handling, so the row's own
 // modifier-click path runs (the cockpit href flows through it).
@@ -427,7 +428,7 @@ describe("ChatThreadList right-click menu", () => {
     const menu = await screen.findByRole("menu");
     expect(
       Array.from(menu.querySelectorAll('[role="menuitem"]'), (el) => el.textContent?.trim()),
-    ).toEqual([enChat.list.pin, ARCHIVE_LABEL, enChat.header.rename]);
+    ).toEqual([enChat.list.pin, ARCHIVE_LABEL, enChat.header.rename, enLayout.rail.copy_link]);
 
     fireEvent.mouseLeave(menu.parentElement!, { relatedTarget: document.body });
     expect(screen.getByRole("menu")).toBeVisible();

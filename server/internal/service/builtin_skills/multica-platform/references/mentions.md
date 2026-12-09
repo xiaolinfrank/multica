@@ -84,7 +84,7 @@ match, or the link resolves to the wrong entity (or to nothing).
 | -------------------- | -------- | --------------- | -------------------------------------------------------- |
 | trigger an agent     | `agent`  | agent.id        | enqueues a run for that agent                            |
 | hand work to a squad | `squad`  | squad.id        | resolves the squad's `leader_id` and enqueues a run for the LEADER agent |
-| link a person        | `member` | member.user_id  | renders a link; enqueues NOTHING — no agent run          |
+| notify a person      | `member` | member.user_id  | sends that person a `mentioned` inbox notification; enqueues NOTHING — no agent run |
 | reference an issue   | `issue`  | issue.id        | renders a link; enqueues NOTHING — always safe           |
 | attach a file        | `file`   | attachment id   | renders a link to an uploaded attachment; enqueues no run |
 
@@ -93,10 +93,9 @@ resolves the squad and adds its leader to the set; everything that is not
 `agent` after that is skipped, then the `agent` branch adds that agent. A
 `member` or `issue` mention reaches neither branch, so it enqueues no task.
 
-A `member` mention therefore does NOT make a person "run": it enqueues NO agent
-run and no task. Any human inbox notification is a separate server path, not
-part of agent-execution enqueueing. What IS guaranteed is the contract above:
-only `agent` and `squad` mentions enqueue work, and `file` enqueues nothing.
+A `member` mention therefore does NOT make a person "run": it only notifies
+them (never the comment's author; their notification preferences apply). Only
+`agent` and `squad` mentions enqueue work.
 
 ## Member mentions and team todos
 
@@ -187,7 +186,10 @@ mention in the same comment still fires normally: a comment reading
 `[@all](mention://all/all) heads up — [@Preflight](mention://agent/<uuid>)
 please take this` enqueues Preflight and nobody else. The explicit-mention
 branch is evaluated BEFORE the member-only suppression, so explicit mentions
-win and there is no additional squad leader fallback.
+win and there is no additional squad leader fallback. If an agent authors the
+comment and every `@agent` / `@squad` in it comes back `blocked`, the comment
+is routed as if it had none of those mentions, following the agent-author rule
+above.
 
 ## What does NOT happen
 
@@ -197,7 +199,7 @@ never parsed is a truly silent no-op. One that parsed and was refused comes back
 in `trigger_outcomes` as `status: "blocked"` with a `reason_code`. One whose
 target has a queued task in the same comment thread can come back `coalesced`.
 A claim race can return `deferred`: the input is recorded for a follow-up run,
-not injected into an already running prompt. Different threads queue independently. Read that array after posting — it is the only place any of this shows up.
+not injected into an already running prompt. Different threads queue independently. Read that array after posting; `multica issue comment add` also prints `Mention not triggered: …` on stderr for each blocked mention.
 
 - **A name where a UUID belongs.** `mention://member/Alice` is dead. The id
   group accepts only hex+dashes or `all`; the non-hex letters in a typical name

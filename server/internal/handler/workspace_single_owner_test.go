@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 func singleOwnerDeleteWorkspace(t *testing.T) (string, *testutil.Fixture) {
@@ -133,25 +134,29 @@ func TestDeleteWorkspace_SingleOwnerLookupTimeoutPreservesWorkspace(t *testing.T
 	}
 }
 
-// The gates pause real database transactions immediately before commit. No
-// handler SQL is mocked: the competing handler must wait on PostgreSQL's
-// advisory lock before it can observe the first transaction's outcome.
+// The gate observes the first transaction, which owns the advisory lock, and
+// can pause it just before commit. Bulk purge pages use later transactions and
+// must be free to commit while the first transaction still holds the lock.
 type singleOwnerTxGate struct {
 	txStarter
+	first   sync.Once
 	started chan uint32
 	ready   chan struct{}
 	release chan struct{}
 }
 
-func (g singleOwnerTxGate) Begin(ctx context.Context) (pgx.Tx, error) {
+func (g *singleOwnerTxGate) Begin(ctx context.Context) (pgx.Tx, error) {
 	tx, err := g.txStarter.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if g.started != nil {
-		g.started <- tx.Conn().PgConn().PID()
-	}
-	return singleOwnerGatedTx{Tx: tx, ready: g.ready, release: g.release}, nil
+	g.first.Do(func() {
+		if g.started != nil {
+			g.started <- tx.Conn().PgConn().PID()
+		}
+		tx = singleOwnerGatedTx{Tx: tx, ready: g.ready, release: g.release}
+	})
+	return tx, nil
 }
 
 type singleOwnerGatedTx struct {
@@ -201,9 +206,21 @@ func waitSingleOwnerAdvisoryLock(t *testing.T, pid uint32) {
 func TestDeleteWorkspace_SerializesWithSingleOwnerAdoption(t *testing.T) {
 	for _, first := range []string{"adopt", "delete"} {
 		t.Run(first+"_first", func(t *testing.T) {
-			wsID, _ := singleOwnerDeleteWorkspace(t)
+			// Local setup requires exactly one native user to adopt. Isolate its
+			// user and account tables while exercising teardown on the migrated
+			// workspace tables, including their triggers and foreign keys.
+			pool := newLocalAccountTestPool(t, "public", "user", "single_owner_account")
+			ownerID := dbfx.User(t, "Adopted owner", "adopt-"+uuid.NewString()+"@example.invalid")
+			wsID := dbfx.Workspace(t, "Adoptable workspace", "adopt-"+uuid.NewString())
+			dbfx.Member(t, wsID, ownerID, "owner")
+			dbfx.Cleanup(t, `DELETE FROM issue_status WHERE workspace_id=$1`, wsID)
+			dbfx.Cleanup(t, `DELETE FROM workspace_object_purge WHERE workspace_id=$1`, wsID)
+			fixture := testutil.New(pool, wsID, ownerID)
+			fixture.Exec(t, `INSERT INTO "user" SELECT * FROM public."user" WHERE id=$1`, ownerID)
+			agentID := fixture.Agent(t, "Purge fixture", "")
+			taskID := fixture.Task(t, agentID, testutil.Cols{"status": "completed", "completed_at": time.Now()})
 			t.Setenv("MULTICA_SINGLE_OWNER", "true")
-			t.Setenv("MULTICA_ADOPT_OWNER_ID", testUserID)
+			t.Setenv("MULTICA_ADOPT_OWNER_ID", ownerID)
 			t.Setenv("MULTICA_ADOPT_WORKSPACE_ID", wsID)
 			setupToken := strings.Repeat("a", 64)
 			setupPath := filepath.Join(t.TempDir(), "setup-token")
@@ -211,9 +228,10 @@ func TestDeleteWorkspace_SerializesWithSingleOwnerAdoption(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("MULTICA_SETUP_TOKEN_FILE", setupPath)
-			dbfx.Cleanup(t, `DELETE FROM single_owner_account WHERE workspace_id=$1`, wsID)
-			setupHandler, deleteHandler := *testHandler, *testHandler
+			setupHandler := *testHandler
+			setupHandler.DB, setupHandler.Queries = pool, db.New(pool)
 			setupHandler.cfg.AppURL = "http://127.0.0.1:23127"
+			deleteHandler := setupHandler
 			setupReq := testutil.JSONRequest(http.MethodPost, setupHandler.cfg.AppURL+"/auth/local/setup", map[string]string{
 				"login_name": "owner", "display_name": "Owner", "password": "test-owner-password-2026",
 			})
@@ -221,6 +239,7 @@ func TestDeleteWorkspace_SerializesWithSingleOwnerAdoption(t *testing.T) {
 			setupReq.Header.Set("Origin", setupHandler.cfg.AppURL)
 			setupReq.Header.Set("X-Setup-Token", setupToken)
 			deleteReq := singleOwnerDeleteRequest(wsID)
+			deleteReq.Header.Set("X-User-ID", ownerID)
 			ctx, cancel := context.WithTimeout(deleteReq.Context(), 20*time.Second)
 			defer cancel()
 			setupReq, deleteReq = setupReq.WithContext(ctx), deleteReq.WithContext(ctx)
@@ -230,8 +249,8 @@ func TestDeleteWorkspace_SerializesWithSingleOwnerAdoption(t *testing.T) {
 			var workers sync.WaitGroup
 			defer func() { releaseFirst(); cancel(); workers.Wait() }()
 			started := make(chan uint32, 1)
-			firstGate := singleOwnerTxGate{txStarter: testPool, ready: ready, release: release}
-			secondGate := singleOwnerTxGate{txStarter: testPool, started: started}
+			firstGate := &singleOwnerTxGate{txStarter: pool, ready: ready, release: release}
+			secondGate := &singleOwnerTxGate{txStarter: pool, started: started}
 			if first == "adopt" {
 				setupHandler.TxStarter, deleteHandler.TxStarter = firstGate, secondGate
 			} else {
@@ -248,6 +267,9 @@ func TestDeleteWorkspace_SerializesWithSingleOwnerAdoption(t *testing.T) {
 				go runDelete()
 			}
 			waitSingleOwnerSignal(t, ready, first+" commit gate")
+			if first == "delete" && fixture.Count(t, `SELECT count(*) FROM agent_task_queue WHERE id=$1`, taskID) != 0 {
+				t.Fatal("bulk purge did not commit before teardown")
+			}
 			workers.Add(1)
 			if first == "adopt" {
 				go runDelete()
@@ -263,19 +285,22 @@ func TestDeleteWorkspace_SerializesWithSingleOwnerAdoption(t *testing.T) {
 				if setupOut.Code != http.StatusOK || deleteOut.Code != http.StatusConflict {
 					t.Fatalf("adoption first: setup=%d delete=%d: %s / %s", setupOut.Code, deleteOut.Code, setupOut.Body, deleteOut.Body)
 				}
-				if got := dbfx.Count(t, `SELECT count(*) FROM single_owner_account a JOIN workspace w ON w.id=a.workspace_id JOIN member m ON m.workspace_id=w.id AND m.user_id=a.user_id WHERE a.workspace_id=$1`, wsID); got != 1 {
+				if got := fixture.Count(t, `SELECT count(*) FROM single_owner_account a JOIN workspace w ON w.id=a.workspace_id JOIN member m ON m.workspace_id=w.id AND m.user_id=a.user_id WHERE a.workspace_id=$1`, wsID); got != 1 {
 					t.Fatal("completed adoption lost its workspace or owner membership")
+				}
+				if fixture.Count(t, `SELECT count(*) FROM agent_task_queue WHERE id=$1`, taskID) != 1 {
+					t.Fatal("bulk purge removed a task from the adopted workspace")
 				}
 			} else {
 				if deleteOut.Code != http.StatusNoContent || setupOut.Code != http.StatusInternalServerError {
 					t.Fatalf("deletion first: setup=%d delete=%d: %s / %s", setupOut.Code, deleteOut.Code, setupOut.Body, deleteOut.Body)
 				}
-				if got := dbfx.Count(t, `SELECT count(*) FROM single_owner_account WHERE workspace_id=$1`, wsID); got != 0 {
-					t.Fatal("adoption bound the deleted workspace")
+				if fixture.Count(t, `SELECT count(*) FROM workspace WHERE id=$1`, wsID) != 0 {
+					t.Fatal("workspace survived deletion")
 				}
-			}
-			if got := dbfx.Count(t, `SELECT count(*) FROM single_owner_account a LEFT JOIN workspace w ON w.id=a.workspace_id WHERE w.id IS NULL`); got != 0 {
-				t.Fatalf("race left %d dangling single owner bindings", got)
+				if fixture.Count(t, `SELECT count(*) FROM single_owner_account`) != 0 {
+					t.Fatal("failed adoption left a single owner binding")
+				}
 			}
 		})
 	}

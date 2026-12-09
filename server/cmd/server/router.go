@@ -438,9 +438,10 @@ func strictPositiveDurationEnv(name string, fallback time.Duration) (time.Durati
 	return value, nil
 }
 
-func seatCapacityExecutor(cloudURL string) seatcapacity.Executor {
+func seatCapacityExecutor(cloudURL, serviceToken string) seatcapacity.Executor {
 	executor, err := seatcapacity.New(seatcapacity.Config{
-		BaseURL: cloudURL,
+		BaseURL:      cloudURL,
+		ServiceToken: serviceToken,
 	})
 	if err == nil {
 		return executor
@@ -498,6 +499,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		AppURL:                         appURLFromEnv(),
 		TrustedProxies:                 parseTrustedProxies(os.Getenv("MULTICA_TRUSTED_PROXIES")),
 		CloudURL:                       strings.TrimSpace(os.Getenv("MULTICA_CLOUD_URL")),
+		CloudServiceToken:              strings.TrimSpace(os.Getenv("MULTICA_CLOUD_SERVICE_TOKEN")),
 		CloudTimeout:                   35 * time.Second,
 		AttachmentDownloadMode:         os.Getenv("ATTACHMENT_DOWNLOAD_MODE"),
 		AttachmentDownloadURLTTL:       envDuration("ATTACHMENT_DOWNLOAD_URL_TTL", 30*time.Minute),
@@ -590,9 +592,15 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	h.TaskService.FeatureFlags = opts.FeatureFlags
 	h.TaskService.Metrics = opts.BusinessMetrics
 	h.IssueService.Metrics = opts.BusinessMetrics
+	if signupConfig.CloudURL != "" && signupConfig.CloudServiceToken == "" {
+		// Cloud rejects unauthenticated calls, so Billing, entitlement policy
+		// and seat capacity would all fail.
+		slog.Warn("MULTICA_CLOUD_URL is set but MULTICA_CLOUD_SERVICE_TOKEN is empty; Cloud will reject these requests")
+	}
 	entitlementClient, entitlementErr := entitlement.New(entitlement.Config{
-		BaseURL:  signupConfig.CloudURL,
-		Observer: opts.BusinessMetrics,
+		BaseURL:      signupConfig.CloudURL,
+		ServiceToken: signupConfig.CloudServiceToken,
+		Observer:     opts.BusinessMetrics,
 	})
 	if entitlementErr != nil {
 		slog.Error("entitlement policy client disabled by malformed Multica Cloud URL", "error", entitlementErr)
@@ -617,7 +625,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// Multica Cloud billing and strict seat capacity are one managed deployment. Reuse
 	// the same base URL so Billing cannot be readable while invitation writes
 	// silently skip Cloud's authoritative seat policy.
-	h.SeatCapacity = seatCapacityExecutor(signupConfig.CloudURL)
+	h.SeatCapacity = seatCapacityExecutor(signupConfig.CloudURL, signupConfig.CloudServiceToken)
 	capacityLocker := seatcapacity.NewWorkspaceLocker(pool)
 	h.SeatCapacityLocker = capacityLocker
 	if seatcapacity.CanRunWorker(h.SeatCapacity) {
@@ -695,6 +703,14 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		h.ChannelMediaReconciler = &service.ChannelMediaReconciler{
 			Queries: queries,
 			Storage: store,
+			Logger:  slog.Default(),
+		}
+	}
+	// Both bundled backends delete by prefix; started from main.go.
+	if prefixStore, ok := store.(storage.PrefixStorage); ok {
+		h.WorkspaceObjectPurger = &service.WorkspaceObjectPurger{
+			Queries: queries,
+			Storage: prefixStore,
 			Logger:  slog.Default(),
 		}
 	}
@@ -1747,35 +1763,22 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		realtime.HandleWebSocket(hub, mc, pr, slugResolver, w, r)
 	})
 
-	// Default agent avatars (embedded). Registered unconditionally and ahead of
-	// the generic LocalStorage handler so the curated team portraits resolve on
-	// every storage backend; the more specific chi pattern wins automatically.
+	// Default agent avatars are embedded and independent of the storage backend.
 	r.Get(seed.AvatarRoutePrefix+"*", seed.ServeAvatar)
 
-	// Local file serving (when using local storage). Served through the
-	// handler so /uploads/* carries the same preview security headers as the
-	// /api/attachments download endpoint; self-hosted split-origin/same-origin
-	// clients can then iframe-preview PDFs/HTML fetched straight from the
-	// static route instead of hitting the global frame-ancestors 'none' CSP.
-	// See MUL-3821 / #4477.
-	if _, ok := store.(*storage.LocalStorage); ok {
-		r.Get("/uploads/*", h.ServeLocalUpload)
-	}
-
 	// Live doc editing. Editors authenticate with a ticket from
-	// POST /api/docs/{id}/collab-ticket; the service calls back with the
-	// shared secret.
+	// POST /api/docs/{id}/collab-ticket. The service calls back on its own
+	// listener (collabCallbackRouter), not this one.
 	if h.Collab != nil {
-		r.Get("/collab", h.Collab.Proxy().ServeHTTP)
-		r.Route("/internal/collab/docs/{id}", func(r chi.Router) {
-			r.Use(h.RequireCollabSecret)
-			r.Get("/", h.GetCollabDoc)
-			r.Post("/store", h.StoreCollabDoc)
-		})
-		r.Route("/internal/collab/issues/{id}", func(r chi.Router) {
-			r.Use(h.RequireCollabSecret)
-			r.Get("/", h.GetCollabIssue)
-			r.Post("/store", h.StoreCollabIssue)
+		collabProxyTrust := middleware.ParseTrustedProxies(os.Getenv("RATE_LIMIT_TRUSTED_PROXIES"))
+		r.Get("/collab", h.Collab.Proxy(
+			envPositiveInt("COLLAB_MAX_SOCKETS_PER_CLIENT", defaultCollabMaxSocketsPerClient),
+			func(r *http.Request) string { return middleware.ClientIP(r, collabProxyTrust) },
+		).ServeHTTP)
+		// A service still pointed at this listener hears why, instead of a
+		// 404 it would take for a deleted doc.
+		r.HandleFunc("/internal/collab/*", func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "collab callbacks are served on COLLAB_CALLBACK_ADDR, not the public listener", http.StatusForbidden)
 		})
 	}
 
@@ -2028,6 +2031,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.With(h.RequireTrigger).Post("/api/me/whats-new/seen", h.MarkWhatsNewSeen)
 		r.With(handler.RequireHumanActor).Post("/api/me/star-prompt/claim", h.ClaimStarPromptShowing)
 		r.With(handler.RequireHumanActor).Post("/api/me/star-prompt/starred", h.MarkStarPromptStarred)
+		// Account deletion (MUL-10578) is for the person themselves, signed in
+		// through a session: the handlers also refuse personal access tokens.
+		r.With(handler.RequireHumanActor).Get("/api/me/deletion/preflight", h.GetAccountDeletionPreflight)
+		r.With(handler.RequireHumanActor).Post("/api/me/deletion/code", h.SendAccountDeletionCode)
+		r.With(handler.RequireHumanActor).Post("/api/me/deletion", h.DeleteAccount)
 		// Credential minting is human-only (MUL-8154): an agent task token
 		// (mat_) authenticates as its owner, so
 		// without this guard a prompt-injected agent could trade its scoped,
@@ -2089,9 +2097,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					// Paid-feature states for read-only and upgrade UI; the
 					// server enforces on every write regardless.
 					r.Get("/features", h.GetWorkspaceFeatures)
-					// The plan's member limit for upgrade UI; every admission
+					// The plan's member and guest limits for upgrade UI; every admission
 					// is checked on the server regardless.
 					r.Get("/member-limit", h.GetMemberLimit)
+					r.Get("/guest-limit", h.GetGuestLimit)
 					r.Get("/storage-usage", h.GetStorageUsage)
 					r.Get("/app-call-usage", h.GetAppCallUsage)
 					r.With(handler.RequireHumanActor).Post("/leave", h.LeaveWorkspace)
@@ -2494,6 +2503,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Post("/plan-changes/preview", h.PreviewCloudWorkspaceSubscriptionPlanChange)
 				r.Post("/plan-changes", h.ChangeCloudWorkspaceSubscriptionPlan)
 				r.Post("/portal-sessions", h.CreateCloudWorkspaceSubscriptionPortal)
+				r.Post("/trial", h.StartCloudWorkspaceSubscriptionTrial)
 				r.Post("/autopilot-addon/checkout-sessions", h.CreateCloudWorkspaceAutopilotAddonCheckout)
 				r.Get("/autopilot-addon/checkout-sessions/{sessionId}", h.GetCloudWorkspaceAutopilotAddonCheckout)
 			})
@@ -2579,6 +2589,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/comments", h.CreateComment)
 					r.Get("/comments/idempotent", h.LookupIdempotentComment)
 					r.Get("/comments", h.ListComments)
+					r.Get("/pinned-comments", h.ListPinnedComments)
 					r.Get("/timeline", h.ListTimeline)
 					r.Get("/workflow-handoff", h.PreviewWorkflowHandoff)
 					r.Get("/subscribers", h.ListIssueSubscribers)
@@ -2787,10 +2798,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/issues/{issueId}/artifacts", h.ListCockpitIssueArtifactContexts)
 				r.Get("/issues/{issueId}/nodes", h.ListCockpitIssueNodeReferences)
 				r.Get("/issues/{issueId}/meetings", h.ListCockpitIssueMeetingReferences)
-				r.Delete("/issues/{issueId}/nodes/{nodeId}", h.RemoveCockpitIssueNodeReference)
+				r.With(h.CockpitNodeProjectAccess("nodeId")).Delete("/issues/{issueId}/nodes/{nodeId}", h.RemoveCockpitIssueNodeReference)
 				r.Delete("/issues/{issueId}/meetings/{meetingId}", h.RemoveCockpitIssueMeetingReference)
 				r.With(handler.RequireHumanActor).Put("/issues/{issueId}/primary-node", h.SetCockpitIssuePrimaryNode)
 				r.Route("/nodes/{id}", func(r chi.Router) {
+					r.Use(h.CockpitNodeProjectAccess("id"))
 					r.Get("/acceptance", h.GetCockpitAcceptance)
 					r.Get("/acceptance/criteria", h.GetCockpitAcceptanceCriteria)
 					r.With(handler.RequireHumanActor).Put("/acceptance/criteria", h.SaveCockpitAcceptanceCriteria)
@@ -2813,17 +2825,19 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Delete("/", h.DeleteCockpitNode)
 					r.Put("/issues", h.SetCockpitNodeIssues)
 					r.Post("/issues", h.AppendCockpitNodeIssue)
-					r.Delete("/issues/{issueId}", h.DeleteCockpitNodeIssue)
+					r.With(h.CockpitIssueProjectAccess).Delete("/issues/{issueId}", h.DeleteCockpitNodeIssue)
 					r.Post("/payments", h.CreateCockpitPayment)
 					r.Get("/tasks", h.ListCockpitNodeTasks)
 					r.With(handler.RequireHumanActor).Post("/tasks", h.CreateCockpitNodeTask)
 				})
 				r.Route("/payments/{paymentId}", func(r chi.Router) {
+					r.Use(h.CockpitFinanceProjectAccess("payment"))
 					r.Patch("/", h.UpdateCockpitPayment)
 					r.Delete("/", h.DeleteCockpitPayment)
 				})
 				r.Post("/milestones", h.CreateCockpitMilestone)
 				r.Route("/milestones/{milestoneId}", func(r chi.Router) {
+					r.Use(h.CockpitFinanceProjectAccess("milestone"))
 					r.Patch("/", h.UpdateCockpitMilestone)
 					r.Delete("/", h.DeleteCockpitMilestone)
 				})
@@ -2869,7 +2883,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 						r.With(handler.RequireHumanActor).Post("/control", h.ControlCockpitPreparationOperation)
 					})
 					r.Get("/cancellation-impact", h.ListCockpitCancellationImpact)
-					r.Get("/cancellation-impact/{issueId}/runs", h.ListCockpitDispositionRuns)
+					r.With(h.CockpitIssueProjectAccess).Get("/cancellation-impact/{issueId}/runs", h.ListCockpitDispositionRuns)
 					r.Post("/cancellation/preview", h.PreviewCockpitMeetingCancellation)
 					r.With(handler.RequireHumanActor).Post("/cancellation", h.CancelCockpitMeeting)
 					r.With(handler.RequireHumanActor).Post("/cancellation/dispositions", h.AppendCockpitMeetingDisposition)
@@ -2885,11 +2899,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/provision", h.ProvisionCockpitMeeting)
 					r.Put("/issues", h.SetCockpitMeetingIssues)
 					r.Post("/issues", h.AppendCockpitMeetingIssue)
-					r.Put("/issues/{issueId}/roles", h.SetCockpitMeetingIssueRoles)
-					r.Delete("/issues/{issueId}", h.DeleteCockpitMeetingIssue)
+					r.With(h.CockpitIssueProjectAccess).Put("/issues/{issueId}/roles", h.SetCockpitMeetingIssueRoles)
+					r.With(h.CockpitIssueProjectAccess).Delete("/issues/{issueId}", h.DeleteCockpitMeetingIssue)
 					r.Put("/nodes", h.SetCockpitMeetingNodes)
 					r.Post("/nodes", h.AppendCockpitMeetingNode)
-					r.Delete("/nodes/{nodeId}", h.DeleteCockpitMeetingNode)
+					r.With(h.CockpitNodeProjectAccess("nodeId")).Delete("/nodes/{nodeId}", h.DeleteCockpitMeetingNode)
 					r.Get("/lifecycle", h.GetCockpitMeetingLifecycle)
 					r.Get("/lifecycle/commands", h.ListCockpitMeetingLifecycleCommands)
 					r.Get("/lifecycle/commands/{commandKey}", h.GetCockpitMeetingLifecycleCommand)
@@ -2904,7 +2918,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Get("/workflow/exports/{exportId}/attempts", h.ListCockpitNASExportAttempts)
 					r.With(handler.RequireHumanActor).Post("/workflow", h.EnableCockpitMeetingWorkflow)
 					r.With(handler.RequireHumanActor).Post("/workflow/bindings", h.BindCockpitMeetingMinutesIssue)
-					r.With(handler.RequireHumanActor).Delete("/workflow/bindings/{issueId}", h.UnbindCockpitMeetingMinutesIssue)
+					r.With(handler.RequireHumanActor, h.CockpitIssueProjectAccess).Delete("/workflow/bindings/{issueId}", h.UnbindCockpitMeetingMinutesIssue)
 					r.With(handler.RequireHumanActor).Post("/workflow/focus", h.FocusCockpitMeetingMinutesIssue)
 					r.With(handler.RequireHumanActor).Patch("/workflow", h.UpdateCockpitMeetingReadiness)
 					r.With(handler.RequireHumanActor).Post("/workflow/release", h.ReleaseCockpitMeetingMinutes)
@@ -2927,12 +2941,12 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			// Commercial (server/ee) workspace routes; none in an open-source build.
 			extension.MountWorkspaceRoutes(r, h)
 
-			// Docs, behind the docs_v1 flag until launch.
+			// Docs
 			r.Route("/api/docs", func(r chi.Router) {
-				r.Use(h.RequireDocsV1)
 				r.Get("/", h.ListDocTree)
 				r.Post("/", h.CreateDoc)
 				r.Get("/search", h.SearchDocs)
+				r.Post("/reorder", h.ReorderDocTree)
 				r.Route("/{id}", func(r chi.Router) {
 					r.Get("/", h.GetDoc)
 					r.Patch("/", h.UpdateDoc)
@@ -2957,7 +2971,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				})
 			})
 			r.Route("/api/doc-folders", func(r chi.Router) {
-				r.Use(h.RequireDocsV1)
 				r.Post("/", h.CreateDocFolder)
 				r.Route("/{id}", func(r chi.Router) {
 					r.Patch("/", h.UpdateDocFolder)
@@ -3007,6 +3020,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Post("/", h.CreateModule)
 				r.Put("/reorder", h.ReorderModules)
 				r.Route("/{id}", func(r chi.Router) {
+					r.Use(h.ModuleProjectAccess)
 					r.Get("/operation-basis", h.GetModuleOperationBasis)
 					r.Get("/", h.GetModule)
 					r.Put("/", h.UpdateModule)
@@ -3116,6 +3130,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Delete("/keep-replies", h.DeleteComment)
 				r.Post("/resolve", h.ResolveComment)
 				r.Delete("/resolve", h.UnresolveComment)
+				r.Post("/pin", h.PinComment)
+				r.Delete("/pin", h.UnpinComment)
 				r.Post("/reactions", h.AddReaction)
 				r.Delete("/reactions", h.RemoveReaction)
 			})
@@ -3129,6 +3145,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// cannot mint an agent carrying `system_key` and thereby claim
 				// the system instruction layer. Idempotent per workspace.
 				r.Post("/mika", h.CreateMikaAgent)
+				// Set or remove env keys on many agents at once from the
+				// agents list. Same access rule as /{id}/env below, applied
+				// per agent; never returns values. See
+				// internal/handler/agent_env_batch.go (GH #8765).
+				r.Post("/env/batch", h.BatchUpdateAgentEnv)
 				r.Route("/{id}", func(r chi.Router) {
 					r.Get("/", h.GetAgent)
 					r.Put("/", h.UpdateAgent)
@@ -3273,6 +3294,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			// Tasks (user-facing, with ownership check)
 			r.Post("/api/tasks/{taskId}/cancel", h.CancelTaskByUser)
 			r.Post("/api/tasks/{taskId}/rerun", h.RerunTaskByUser)
+			r.Post("/api/tasks/{taskId}/reassign", h.ReassignTaskByUser)
 
 			// Workspace-wide agent task snapshot for presence derivation:
 			// every active task + each agent's most recent terminal task.

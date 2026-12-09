@@ -70,7 +70,7 @@ function ChangeReviewSession({ wsId, scope, contextKey, ids, canApplyField, fiel
     if (lock.current) return; setError(""); setStale(false); setConfirmedOverwrite(false);
     preview.mutate(requestedIds.filter((id) => !done.includes(id)));
   };
-  return <Dialog open onOpenChange={(open) => { if (!open && !lock.current) onClose(); }}><DialogContent className="cockpit-skin cockpit-review-dialog @container/change-review flex max-h-[85vh] flex-col overflow-hidden sm:max-w-5xl" showCloseButton={!working}>
+  return <Dialog open onOpenChange={(open) => { if (!open && !lock.current) onClose(); }}><DialogContent className="cockpit-skin cockpit-review-dialog @container/change-review flex max-h-[85%] flex-col overflow-hidden sm:max-w-5xl" showCloseButton={!working}>
     <DialogHeader><DialogTitle>{t(($) => $.governance.review_title)}</DialogTitle></DialogHeader>
     {preview.isPending ? <div role="status" className="flex items-center gap-2 text-caption"><Spinner />{t(($) => $.governance.loading_preview)}</div>
       : preview.isError ? <div role="alert" className="space-y-2 text-caption text-destructive"><p>{t(($) => $.errors.load_failed)}</p><Button type="button" variant="outline" size="sm" onClick={refresh}>{t(($) => $.binding.retry)}</Button></div>

@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/testutil"
@@ -25,7 +26,7 @@ import (
 // dispatchRunOnly directly, which skips admission entirely; these drive
 // DispatchAutopilot so the gate actually runs.
 
-// principalSeq keeps generated names and emails unique across parallel subtests.
+// principalSeq keeps generated resource names unique across parallel subtests.
 var principalSeq atomic.Int64
 
 // principalFixture is the service-package equivalent of the handler suite's dbfx:
@@ -34,7 +35,7 @@ var principalSeq atomic.Int64
 //
 // It deliberately does NOT reuse this package's seedAttributionFixture: that
 // helper raw-inserts its user / workspace / member / runtime / agent with matching
-// hand-written cleanups, which is the pattern CLAUDE.md prohibits for new tests,
+// hand-written cleanups rather than dbfx fixtures,
 // and it builds an agent and issue these tests do not use.
 type principalFixture struct {
 	*testutil.Fixture
@@ -51,10 +52,10 @@ func newPrincipalFixture(t *testing.T) (principalFixture, string) {
 	// WorkspaceID / UserID, so an unbound fixture can create the base identity and
 	// then adopt it. Cleanup runs in reverse creation order, so the member row goes
 	// before the workspace and user it references.
-	n := principalSeq.Add(1)
+	key := uuid.NewString()
 	fx := testutil.New(pool, "", "")
-	ownerUserID := fx.User(t, "principal owner", fmt.Sprintf("principal-owner-%d@multica.test", n))
-	workspaceID := fx.Workspace(t, "principal ws", fmt.Sprintf("principal-ws-%d", n))
+	ownerUserID := fx.User(t, "principal owner", "principal-owner-"+key+"@multica.test")
+	workspaceID := fx.Workspace(t, "principal ws", "principal-ws-"+key)
 	fx.Cleanup(t, "DELETE FROM search_index_change WHERE workspace_id=$1", workspaceID)
 	fx.Member(t, workspaceID, ownerUserID, "owner")
 	fx.WorkspaceID = workspaceID
@@ -73,8 +74,7 @@ func newPrincipalFixture(t *testing.T) (principalFixture, string) {
 // member adds a fresh workspace member and returns their user id.
 func (f principalFixture) member(t *testing.T, label string) string {
 	t.Helper()
-	n := principalSeq.Add(1)
-	userID := f.User(t, label, fmt.Sprintf("%s-%d@multica.test", label, n))
+	userID := f.User(t, label, label+"-"+uuid.NewString()+"@multica.test")
 	f.Member(t, f.WorkspaceID, userID, "member")
 	return userID
 }

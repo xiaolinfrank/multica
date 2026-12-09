@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useRef, useState, type ReactNode } from "react";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Archive, ArchiveRestore, ExternalLink, Link2, Pencil, Pin, PinOff, Trash2, Type } from "@multica/ui/icons";
 import { copyText, copyTextAndHtml } from "@multica/ui/lib/clipboard";
@@ -21,6 +21,7 @@ import {
 } from "@multica/ui/components/ui/dropdown-menu";
 import { useAuthStore } from "@multica/core/auth";
 import { useWorkspaceId } from "@multica/core/hooks";
+import { containerOperationAllowed, containerOperationBasisOptions } from "@multica/core/issues";
 import { useModalStore } from "@multica/core/modals";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { pinListOptions, useCreatePin, useDeletePin } from "@multica/core/pins";
@@ -28,7 +29,9 @@ import { ProjectDeletionOfflineError, useDeleteProject } from "@multica/core/pro
 import { canDeleteProject } from "@multica/core/projects/deletion-permissions";
 import type { Project } from "@multica/core/types";
 import { agentListOptions, memberListOptions } from "@multica/core/workspace/queries";
+import { useCockpitCommandContext } from "../../cockpit/components/use-cockpit-command-context";
 import { useT } from "../../i18n";
+import { ContainerOperationRestriction } from "../../issues/components/issue-operation-restriction";
 import { useIntentNavigate, useNavigation } from "../../navigation";
 import { CollectionRowMenu } from "../../layout/collection-list";
 import { titleLinkPayload } from "../../common/title-link";
@@ -39,48 +42,68 @@ export function DeleteProjectsDialog({
   rows,
   open,
   onOpenChange,
+  onOpenChangeComplete,
   onDeleted,
+  onApplied,
   onArchiveInstead,
 }: {
   rows: Project[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onOpenChangeComplete: (open: boolean) => void;
   onDeleted?: () => void;
+  onApplied?: (id: string) => void;
   /** Offers archiving as the reversible alternative; omitted when every row is already archived. */
   onArchiveInstead?: () => void;
 }) {
   const { t } = useT("projects");
+  const wsId = useWorkspaceId();
+  const capture = useCockpitCommandContext(JSON.stringify([wsId, open]));
   const canArchiveInstead = !!onArchiveInstead && rows.some((p) => !p.archived_at);
   const deleteProject = useDeleteProject();
+  const lock = useRef(false);
   const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState("");
+  const queries = useQueries({
+    queries: rows.map((row) => containerOperationBasisOptions(wsId, "project", row.id)),
+  });
+  const allowed = rows.length > 0 && queries.every((query) =>
+    !query.isError && containerOperationAllowed(query.data, "delete"),
+  );
+
+  const changeOpen = (nextOpen: boolean) => {
+    if (lock.current) return;
+    onOpenChange(nextOpen);
+  };
 
   const handleDelete = async () => {
-    if (deleting) return;
+    if (!open || lock.current || !allowed) return;
+    const isCurrent = capture();
+    lock.current = true;
     setDeleting(true);
+    setError("");
     try {
       for (const project of rows) {
         await deleteProject.mutateAsync(project.id);
+        if (!isCurrent()) return;
+        onApplied?.(project.id);
       }
       onOpenChange(false);
       onDeleted?.();
     } catch (err) {
-      toast.error(
-        err instanceof ProjectDeletionOfflineError
-          ? t(($) => $.delete_dialog.offline_error)
-          : err instanceof Error ? err.message : String(err),
-      );
+      const message = err instanceof ProjectDeletionOfflineError
+        ? t(($) => $.delete_dialog.offline_error)
+        : err instanceof Error ? err.message : String(err);
+      toast.error(message);
+      if (isCurrent()) setError(message);
     } finally {
+      lock.current = false;
       setDeleting(false);
     }
   };
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!deleting) onOpenChange(nextOpen);
-      }}
-    >
+    <Dialog open={open} onOpenChange={changeOpen} onOpenChangeComplete={onOpenChangeComplete}>
       <DialogContent className="sm:max-w-md" showCloseButton={!deleting}>
         <DialogHeader>
           <DialogTitle>{t(($) => $.delete_dialog.title)}</DialogTitle>
@@ -88,6 +111,24 @@ export function DeleteProjectsDialog({
             {t(($) => $.delete_dialog.description)}
           </DialogDescription>
         </DialogHeader>
+        <div className="max-h-[45%] overflow-y-auto">
+          {rows.map((row, index) => {
+            const query = queries[index]!;
+            return (
+              <section key={row.id} className="space-y-1">
+                {onApplied && <p className="break-words text-caption font-medium">{row.title}</p>}
+                <ContainerOperationRestriction
+                  basis={query.isError ? undefined : query.data}
+                  operation="delete"
+                  pending={query.isPending}
+                  error={query.isError}
+                  retry={() => void query.refetch()}
+                />
+              </section>
+            );
+          })}
+        </div>
+        {error && <p role="alert" className="text-caption text-destructive">{error}</p>}
         {canArchiveInstead && (
           <div className="flex items-start gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-caption text-muted-foreground">
             <Archive className="mt-0.5 size-3.5 shrink-0" />
@@ -103,7 +144,7 @@ export function DeleteProjectsDialog({
               className="sm:mr-auto"
               disabled={deleting}
               onClick={() => {
-                onOpenChange(false);
+                changeOpen(false);
                 onArchiveInstead?.();
               }}
             >
@@ -116,7 +157,7 @@ export function DeleteProjectsDialog({
             variant="outline"
             size="sm"
             disabled={deleting}
-            onClick={() => onOpenChange(false)}
+            onClick={() => changeOpen(false)}
           >
             {t(($) => $.delete_dialog.cancel)}
           </Button>
@@ -124,7 +165,7 @@ export function DeleteProjectsDialog({
             type="button"
             variant="destructive"
             size="sm"
-            disabled={deleting}
+            disabled={deleting || !allowed}
             aria-busy={deleting}
             onClick={handleDelete}
           >
@@ -170,7 +211,7 @@ export function ProjectRowActions({
   const { getShareableUrl } = useNavigation();
   const createPin = useCreatePin();
   const deletePin = useDeletePin();
-  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteDialog, setDeleteDialog] = useState<"closed" | "open" | "closing">("closed");
   const { requestArchive, dialog: archiveDialog } = useArchiveProjects();
   const restore = useRestoreProjects();
 
@@ -264,7 +305,7 @@ export function ProjectRowActions({
         {canDelete && (
           <DropdownMenuItem
             variant="destructive"
-            onClick={() => setDeleteOpen(true)}
+            onClick={() => setDeleteDialog("open")}
           >
             <Trash2 className="size-3.5" />
             {t(($) => $.page.delete)}
@@ -273,12 +314,15 @@ export function ProjectRowActions({
         {trailing}
       </CollectionRowMenu>
 
-      <DeleteProjectsDialog
-        rows={[project]}
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
-        onArchiveInstead={() => requestArchive([project], { immediate: true })}
-      />
+      {deleteDialog !== "closed" && (
+        <DeleteProjectsDialog
+          rows={[project]}
+          open={deleteDialog === "open"}
+          onOpenChange={(open) => setDeleteDialog(open ? "open" : "closing")}
+          onOpenChangeComplete={(open) => { if (!open) setDeleteDialog("closed"); }}
+          onArchiveInstead={() => requestArchive([project], { immediate: true })}
+        />
+      )}
       {archiveDialog}
     </>
   );

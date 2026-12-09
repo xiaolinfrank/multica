@@ -30,6 +30,7 @@ case "${1:-}" in
     fi
     printf '%s\n' \
       github.com/multica-ai/multica/server \
+      github.com/multica-ai/multica/server/cmd/migrate \
       github.com/multica-ai/multica/server/internal/daemon \
       github.com/multica-ai/multica/server/pkg/agent \
       github.com/multica-ai/multica/server/pkg/agent/internal/testutil
@@ -39,6 +40,11 @@ case "${1:-}" in
     printf 'SMTP_HOST=%s|SMTP_USERNAME=%s|SMTP_PASSWORD=%s|SMTP_FROM_EMAIL=%s|RESEND_API_KEY=%s|RESEND_FROM_EMAIL=%s\n' \
       "${SMTP_HOST-}" "${SMTP_USERNAME-}" "${SMTP_PASSWORD-}" "${SMTP_FROM_EMAIL-}" \
       "${RESEND_API_KEY-}" "${RESEND_FROM_EMAIL-}" >>"$MULTICA_TEST_GO_ENV"
+    for argument in "$@"; do
+      if [ "$argument" = "${MULTICA_TEST_GO_FAIL_PACKAGE:-}" ]; then
+        exit 23
+      fi
+    done
     ;;
   *)
     echo "unexpected go command: $*" >&2
@@ -58,6 +64,7 @@ export RESEND_API_KEY=re_test
 export RESEND_FROM_EMAIL=noreply@example.com
 
 regular_call='test -race github.com/multica-ai/multica/server github.com/multica-ai/multica/server/internal/daemon'
+migration_call='test -race -parallel 2 ./cmd/migrate'
 agent_call='test -race -p 2 -parallel 2 ./pkg/agent/...'
 
 # $1: case label; $2: expected go calls, one per line. Clears the log after.
@@ -100,26 +107,41 @@ expect_usage_failure() {
 
 PATH="$BIN_DIR:$PATH" bash "$SCRIPT_DIR/test-go.sh" --race
 expect_calls "--race" "$regular_call
+$migration_call
 $agent_call"
 
-# Both halves must run with mail credentials cleared: a live relay inherited
-# from .env would mail fixture addresses and burn the shared daily quota.
-expected_env='SMTP_HOST=|SMTP_USERNAME=|SMTP_PASSWORD=|SMTP_FROM_EMAIL=|RESEND_API_KEY=|RESEND_FROM_EMAIL=
-SMTP_HOST=|SMTP_USERNAME=|SMTP_PASSWORD=|SMTP_FROM_EMAIL=|RESEND_API_KEY=|RESEND_FROM_EMAIL='
-actual_env=$(cat "$ENV_FILE")
-if [ "$actual_env" != "$expected_env" ]; then
-  echo "go test inherited mail credentials (it would send real email):" >&2
-  printf '%s\n' "$actual_env" >&2
+# Every batch must run with mail credentials cleared so fixture addresses
+# cannot receive email through a relay configured in .env.
+empty_mail_env='SMTP_HOST=|SMTP_USERNAME=|SMTP_PASSWORD=|SMTP_FROM_EMAIL=|RESEND_API_KEY=|RESEND_FROM_EMAIL='
+expected_env=$(printf '%s\n' "$empty_mail_env" "$empty_mail_env" "$empty_mail_env")
+if [ "$(cat "$ENV_FILE")" != "$expected_env" ]; then
+  echo "expected empty mail settings in all three go test batches" >&2
   exit 1
 fi
 : >"$ENV_FILE"
 
 PATH="$BIN_DIR:$PATH" bash "$SCRIPT_DIR/test-go.sh" --race --only regular
-expect_calls "--only regular" "$regular_call"
+expect_calls "--only regular" "$regular_call
+$migration_call"
+
+PATH="$BIN_DIR:$PATH" bash "$SCRIPT_DIR/test-go.sh" --only regular
+expect_calls "--only regular without race" "${regular_call/ -race/}
+${migration_call/ -race/}"
 
 # Option order must not matter: CI spells it one way, humans another.
 PATH="$BIN_DIR:$PATH" bash "$SCRIPT_DIR/test-go.sh" --only agent --race
 expect_calls "--only agent" "$agent_call"
+
+set +e
+MULTICA_TEST_GO_FAIL_PACKAGE=./cmd/migrate PATH="$BIN_DIR:$PATH" bash "$SCRIPT_DIR/test-go.sh" --race
+status=$?
+set -e
+if [ "$status" -ne 23 ]; then
+  echo "migration failure returned status $status, want 23" >&2
+  exit 1
+fi
+expect_calls "migration failure stops the suite" "$regular_call
+$migration_call"
 
 expect_usage_failure "unknown option" --unknown
 expect_usage_failure "unknown --only scope" --only everything

@@ -178,7 +178,7 @@ export function IssueAgentProcessFold({
       triggerSuffix={
         isLive ? (
           <span
-            className="ml-1 h-1.5 w-1.5 shrink-0 rounded-full bg-info animate-pulse"
+            className="ml-1 h-1.5 w-1.5 shrink-0 rounded-full bg-info animate-pulse motion-reduce:animate-none"
             aria-hidden="true"
           />
         ) : null
@@ -210,7 +210,7 @@ export function IssueAgentProcessFold({
 function ProcessHint({ label }: { label: string }) {
   return (
     <div className="flex items-center gap-1.5 py-0.5 text-caption text-muted-foreground">
-      <Loader2 className="h-3 w-3 animate-spin" />
+      <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
       <span>{label}</span>
     </div>
   );

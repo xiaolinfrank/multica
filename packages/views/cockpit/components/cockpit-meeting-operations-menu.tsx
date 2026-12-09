@@ -38,7 +38,7 @@ export function CockpitMeetingOperationsMenu({ wsId, meeting, open, onOpenChange
   const close = () => { setAction(null); onOpenChange(false); };
   return <Dialog open={open} onOpenChange={(next) => { if (!busyRef.current) { if (!next) setAction(null); onOpenChange(next); } }}>
     <DialogTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t(($) => $.meeting_disposition.actions)} />}><Ellipsis /></DialogTrigger>
-    {open && <DialogContent className="flex max-h-[88dvh] flex-col overflow-hidden sm:max-w-3xl"><DialogHeader><DialogTitle>{action ? t(($) => $.meeting_disposition[action]) : t(($) => $.meeting_disposition.actions)}</DialogTitle></DialogHeader>
+    {open && <DialogContent className="flex max-h-[88%] flex-col overflow-hidden sm:max-w-3xl"><DialogHeader><DialogTitle>{action ? t(($) => $.meeting_disposition[action]) : t(($) => $.meeting_disposition.actions)}</DialogTitle></DialogHeader>
       <div className="min-h-0 space-y-3 overflow-y-auto overscroll-contain">
         {action && <Button variant="outline" size="sm" disabled={busy} onClick={() => setAction(null)}>{t(($) => $.meeting_disposition.back_actions)}</Button>}
         {available && (basis.isPending ? <Spinner /> : basis.isError || !data ? <CockpitFlowError onRetry={() => void basis.refetch()} /> : null)}

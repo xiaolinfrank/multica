@@ -69,7 +69,7 @@ export function OfficeStatusEditor({ anchor, current, t, onSave, onClose }: Offi
   return (
     <div
       ref={rootRef}
-      className="absolute z-10 w-60 -translate-x-1/2 -translate-y-full rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg"
+      className="absolute z-10 w-60 -translate-x-1/2 -translate-y-full rounded-xl border bg-popover p-3 text-popover-foreground shadow-floating"
       style={{ left: `${anchor.x}px`, top: `${anchor.y}px` }}
       role="dialog"
       aria-label={t("status.title")}

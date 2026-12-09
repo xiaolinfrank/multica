@@ -156,8 +156,8 @@ export function CockpitMeetings({ wsId, scope, today, selectedId, onSelect, onCr
             {days.slice(0, 7).map((date) => <div key={`head-${date}`} className="bg-card py-2 text-center text-caption text-muted-foreground">{dayName.format(new Date(`${date}T00:00:00Z`))}</div>)}
             {days.map((date) => <Button key={date} type="button" variant="ghost" aria-label={t(($) => $.meeting_center.open_day, { date, count: dayCounts.get(date) ?? 0 })} aria-pressed={selectedDay === date}
               onClick={() => update({ selectedDay: date })} className={cn("cockpit-calendar-day h-auto min-h-20 min-w-0 flex-col items-start justify-start gap-2 rounded-none p-2 text-left", date === selectedDay ? "bg-accent ring-1 ring-inset ring-brand hover:bg-accent" : "bg-card hover:bg-muted", view === "month" && !date.startsWith(month) && "text-muted-foreground")}>
-              <span className={cn("text-caption tabular-nums", date === today && "rounded bg-brand px-1.5 text-brand-foreground")}>{date.slice(8)}</span>
-              {(dayCounts.get(date) ?? 0) > 0 && <span className="max-w-full whitespace-normal break-words rounded bg-brand/10 px-1.5 py-0.5 text-micro text-brand">{t(($) => $.meetings.count, { n: dayCounts.get(date) ?? 0 })}</span>}
+              <span className={cn("text-caption tabular-nums", date === today && "rounded-sm bg-brand px-1.5 text-brand-foreground")}>{date.slice(8)}</span>
+              {(dayCounts.get(date) ?? 0) > 0 && <span className="max-w-full whitespace-normal break-words rounded-sm bg-brand/10 px-1.5 py-0.5 text-micro text-brand">{t(($) => $.meetings.count, { n: dayCounts.get(date) ?? 0 })}</span>}
             </Button>)}
           </div></div>}
           <div className={cn("flex min-h-0 min-w-0 flex-col gap-3", !calendar && "flex-1")}>

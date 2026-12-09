@@ -111,6 +111,14 @@ func (h *Handler) cockpitInputScopedRequest(w http.ResponseWriter, r *http.Reque
 	if !parseCockpitInputQuery(w, r, &q, keys...) {
 		return nil, q, false
 	}
+	if q.ActorSource == "human" || q.ActorSource == "task_token" {
+		if q.InputID.Valid || q.IssueID.Valid {
+			hidden, ok := h.requestHiddenProjects(w, r, uuidToString(q.WorkspaceID))
+			if !ok || writeCockpitInputError(w, r, h.IssueService.CheckCockpitInputProjectAccess(r.Context(), q, hidden)) {
+				return nil, q, false
+			}
+		}
+	}
 	return api, q, true
 }
 func parseCockpitInputQuery(w http.ResponseWriter, r *http.Request, q *service.CockpitInputQuery, keys ...string) bool {

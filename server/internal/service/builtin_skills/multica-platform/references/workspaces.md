@@ -7,8 +7,8 @@ human-only; read first, then report what a person needs to change.
 
 ```bash
 multica workspace list --output json
-multica workspace get [workspace-id|slug|prefix] --output json
-multica workspace member list [workspace-id|slug|prefix] --output json
+multica workspace get [<workspace-id|slug|prefix>] --output json
+multica workspace member list [<workspace-id|slug|prefix>] --output json
 ```
 
 `workspace get` returns `discoverable` and the `settings` object. `settings.nas_enabled` decides whether the
@@ -26,7 +26,7 @@ These commands change who belongs to the workspace or what it allows, and are re
 credentials. Do not retry, substitute credentials or emulate them over HTTP — report the needed human action.
 
 ```bash
-multica workspace update [workspace-id|slug|prefix] --discoverable true|false --nas-enabled true|false
+multica workspace update [<workspace-id|slug|prefix>] --discoverable true|false --nas-enabled true|false
 multica workspace leave
 multica workspace transfer-ownership <member-id-or-email> [--demote-to admin|member]
 multica workspace member role <member-id-or-email> --role owner|admin|member

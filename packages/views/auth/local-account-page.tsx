@@ -11,6 +11,7 @@ import { Label } from "@multica/ui/components/ui/label";
 import { Card, CardHeader, CardTitle, CardContent } from "@multica/ui/components/ui/card";
 import { BayClawBrand } from "@multica/ui/components/common/bayclaw-brand";
 import { useT } from "../i18n";
+import { redirectToCliCallback } from "./cli-callback";
 
 export function LocalAccountPage({ onSuccess, onTokenObtained, cliCallback }: {
   onSuccess: () => void;
@@ -44,9 +45,7 @@ export function LocalAccountPage({ onSuccess, onTokenObtained, cliCallback }: {
       onTokenObtained?.();
       await qc.ensureQueryData(workspaceListOptions());
       if (cliCallback) {
-        const target = new URL(cliCallback.url);
-        target.searchParams.set("token", token); target.searchParams.set("state", cliCallback.state);
-        window.location.assign(target.href);
+        redirectToCliCallback(cliCallback.url, token, cliCallback.state);
       } else onSuccess();
     } catch { setError(true); } finally { setBusy(false); }
   };
@@ -68,7 +67,7 @@ export function LocalAccountPage({ onSuccess, onTokenObtained, cliCallback }: {
       {error && <p role="alert" className="text-destructive">{t(($) => $.local_account.failed)}</p>}
       {session ? <>
         <p>{t(($) => $.local_account.recovery_help)}</p>
-        <code className="block break-all rounded bg-muted p-4 select-all">{session.recovery_code}</code>
+        <code className="block break-all rounded-sm bg-muted p-4 select-all">{session.recovery_code}</code>
         <Button className="w-full" disabled={busy} onClick={() => void finish(session.token)}>{t(($) => $.local_account.saved)}</Button>
       </> : initialized === null ? <Button onClick={() => void refresh()}>{t(($) => $.local_account.retry)}</Button> : <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         {!recovering && <div><Label htmlFor="local-login">{t(($) => $.local_account.login)}</Label><Input id="local-login" autoComplete="username" value={login} onChange={(e) => setLogin(e.target.value)} pattern="[a-z0-9][a-z0-9_.-]{0,63}" required /></div>}

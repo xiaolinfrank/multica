@@ -351,7 +351,7 @@ export function GalleryHeroCarousel({ work }: GalleryHeroCarouselProps) {
         <DialogContent
           showCloseButton
           onKeyDown={handleKeyDown}
-          className="flex h-[min(92vh,calc(100dvh-2rem))] w-[calc(100vw-2rem)] max-w-[1600px] flex-col gap-0 overflow-hidden p-0 sm:max-w-[1600px]"
+          className="flex h-[min(92%,calc(100%-2rem))] w-[calc(100%-2rem)] max-w-[1600px] flex-col gap-0 overflow-hidden p-0 sm:max-w-[1600px]"
         >
           <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-3 pr-12">
             <div className="min-w-0">

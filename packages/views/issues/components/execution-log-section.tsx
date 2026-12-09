@@ -33,6 +33,7 @@ import {
   summarizeTaskUsageAcross,
 } from "../../runtimes/utils";
 import { CancelTaskButton } from "./cancel-task-button";
+import { SwitchQueuedAgentPicker } from "./switch-queued-agent-picker";
 import { IssueRunsDialog } from "./issue-runs-dialog";
 import { buildRunTimeline } from "./issue-run-timeline";
 import { canRetryRun, RetryRunButton } from "./retry-run-button";
@@ -157,7 +158,7 @@ export function ExecutionLogSection({
   // Open, the active rows speak for themselves; collapsed, the header says it.
   const status = !open && activeTasks.length > 0 ? (
     <span className="inline-flex shrink-0 items-center gap-1 text-caption text-info tabular-nums">
-      <span aria-hidden="true" className="size-1.5 rounded-full bg-info motion-safe:animate-pulse" />
+      <span aria-hidden="true" className="size-1.5 rounded-full bg-info motion-safe:animate-pulse motion-reduce:animate-none" />
       {t(($) => $.runs_timeline.count_active, { count: activeTasks.length })}
     </span>
   ) : timeline.pricedCount > 0 ? (
@@ -427,6 +428,9 @@ export function ActiveTaskRow({
             onOpenChange={onTranscriptOpenChange}
           />
         )}
+        {task.status === "queued" && (
+          <SwitchQueuedAgentPicker task={task} issueId={issueId} variant="icon" />
+        )}
         <CancelTaskButton task={task} issueId={issueId} />
       </RowActions>
     </RowShell>
@@ -483,11 +487,17 @@ function PastRow({ task, issueId, showIssue = false }: { task: AgentTask; issueI
   // A failed run always explains itself. A cancelled one only when the SERVER
   // cancelled it for a persisted reason (worktree claim gate, preserved-work
   // delivery). Actor provenance is rendered independently below.
+  const reassignedLabel =
+    task.status === "cancelled" && task.reassigned_to_agent_id
+      ? t(($) => $.inline_run.reassigned_to_agent, {
+          name: getActorName("agent", task.reassigned_to_agent_id),
+        })
+      : null;
   const failureLabel =
     task.status === "failed"
       ? failureReasonLabel(task.failure_reason, tAgents)
-      : cancelReasonLabel(task, tAgents);
-  const cancellationLabel = cancellationActorLabel(task, tAgents);
+      : reassignedLabel ?? cancelReasonLabel(task, tAgents);
+  const cancellationLabel = reassignedLabel ? null : cancellationActorLabel(task, tAgents);
   // Hovering the status mark reveals the localized reason, never the raw
   // `task.error`. That field is operator-facing English prose the daemon and
   // server write for classification and logs (#7411) — pasting it into a
@@ -676,7 +686,7 @@ function RowStatus({
     <div
       title={title}
       className={cn(
-        "flex shrink-0 items-center justify-end gap-1 text-caption [@media(hover:hover)]:group-hover/execution-log-row:hidden",
+        "flex shrink-0 items-center justify-end gap-1 text-caption [@media(hover:hover)]:group-hover/execution-log-row:hidden [@media(hover:hover)]:group-has-[[aria-expanded=true]]/execution-log-row:hidden [@media(hover:hover)]:group-has-[[data-popup-open]]/execution-log-row:hidden",
         wrap ? "min-h-6 max-w-[60%] break-words text-right" : "h-6 overflow-hidden whitespace-nowrap",
       )}
     >
@@ -689,7 +699,7 @@ function RowStatus({
 // surfaces, it replaces the status column in place on row hover.
 function RowActions({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex h-6 items-center gap-0.5 [@media(hover:hover)]:hidden [@media(hover:hover)]:group-hover/execution-log-row:flex">
+    <div className="flex h-6 items-center gap-0.5 [@media(hover:hover)]:hidden [@media(hover:hover)]:group-hover/execution-log-row:flex [@media(hover:hover)]:group-has-[[aria-expanded=true]]/execution-log-row:flex [@media(hover:hover)]:group-has-[[data-popup-open]]/execution-log-row:flex">
       {children}
     </div>
   );

@@ -303,7 +303,7 @@ func (h *Handler) authenticateLocalAccount(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if recovering {
-		h.Hub.DisconnectUser(userID)
+		h.Hub.DisconnectUser(userID, nil)
 		h.DaemonHub.DisconnectAll()
 	}
 	user, e := h.Queries.GetUser(r.Context(), parseUUID(userID))

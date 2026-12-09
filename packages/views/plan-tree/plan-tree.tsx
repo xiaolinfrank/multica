@@ -469,7 +469,7 @@ export function PlanTree({
                   </div>
                   <div className="flex w-28 shrink-0 justify-end whitespace-nowrap">
                     {row.counts && row.counts.primary_total + row.counts.reference_total > 0 ? (
-                      <button type="button" onClick={() => onSelect(row.node.id)} className="rounded text-micro text-primary hover:underline">
+                      <button type="button" onClick={() => onSelect(row.node.id)} className="rounded-sm text-micro text-primary hover:underline">
                         {t(($) => $.plan_views.task_counts, { primary: row.counts.primary_total, reference: row.counts.reference_total })}
                       </button>
                     ) : <span className="text-micro text-faint-foreground">—</span>}

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen } from "@testing-library/react";
-import type { Issue, IssueProperty } from "@multica/core/types";
+import type { Issue, IssueBatchReceipt, IssueProperty } from "@multica/core/types";
 import { renderWithI18n } from "../../test/i18n";
 import { BatchActionToolbar } from "./batch-action-toolbar";
 
@@ -79,6 +79,7 @@ function issue(id: string): Issue {
 
 beforeEach(() => {
   batchUpdate.mockReset();
+  toast.warning.mockClear();
 });
 
 async function openNotesEditor() {
@@ -111,30 +112,41 @@ describe("BatchActionToolbar multi-value property editor", () => {
     expect(sentNotes()).toEqual([["alpha"]]);
   });
 
-  it("keeps the draft and shows the failure when the write does not apply", async () => {
+  it("keeps the draft and reports the skipped issue on a partial write", async () => {
     batchUpdate.mockResolvedValue({
+      workspace_id: "ws-1",
+      requested_ids: ["a", "b"],
+      transaction_mode: "per_item",
+      transaction_outcome: "partial",
+      unconfirmed_ids: [],
       updated: 1,
       results: [
-        { issue_id: "a", outcome: "updated" },
-        { issue_id: "b", outcome: "skipped", code: "properties_too_large" },
+        { issue_id: "a", outcome: "applied", changed: true },
+        { issue_id: "b", outcome: "rejected", code: "properties_too_large" },
       ],
-    });
+    } satisfies IssueBatchReceipt);
     const input = await openNotesEditor();
 
     await submit(input, "alpha");
     expect(input).toHaveValue("alpha");
     expect(input).not.toHaveAttribute("readonly");
     expect(screen.getByText("Failed to update issues")).toBeInTheDocument();
+    expect(toast.warning).toHaveBeenCalledWith("Updated 1, skipped 1 issue", expect.any(Object));
   });
 
   it("clears the draft once every issue took the value", async () => {
     batchUpdate.mockResolvedValue({
+      workspace_id: "ws-1",
+      requested_ids: ["a", "b"],
+      transaction_mode: "per_item",
+      transaction_outcome: "committed",
+      unconfirmed_ids: [],
       updated: 2,
       results: [
-        { issue_id: "a", outcome: "updated" },
-        { issue_id: "b", outcome: "updated" },
+        { issue_id: "a", outcome: "applied", changed: true },
+        { issue_id: "b", outcome: "applied", changed: true },
       ],
-    });
+    } satisfies IssueBatchReceipt);
     const input = await openNotesEditor();
 
     await submit(input, "alpha");

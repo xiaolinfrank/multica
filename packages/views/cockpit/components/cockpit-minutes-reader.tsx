@@ -26,7 +26,7 @@ export function CockpitMinutesReader({ wsId, workflow, versionId, versionNumber,
   const label = useMinutesDecisionLabel();
   const query = useQuery(cockpitMinutesVersionOptions(wsId, workflow.meeting_id, versionId));
   const detail = query.data;
-  return <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-4xl" showCloseButton={false}>
+  return <DialogContent className="flex max-h-[calc(100%-2rem)] flex-col overflow-hidden sm:max-w-4xl" showCloseButton={false}>
     <DialogHeader><DialogTitle>{t(($) => $.minutes_history.reader_title, { number: versionNumber })}</DialogTitle>
       <DialogDescription>{t(($) => $.minutes_history.immutable)}</DialogDescription></DialogHeader>
     <div className="min-h-0 space-y-4 overflow-y-auto pr-1">

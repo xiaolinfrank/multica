@@ -59,6 +59,21 @@ import { useAppForeground } from "../../common/use-app-foreground";
 const uiLogger = createLogger("chat.ui");
 const apiLogger = createLogger("chat.api");
 
+function deriveHostChatTitle(content: string): string {
+  const firstLine = content.split("\n").find((line) => line.trim()) ?? "";
+  const title = firstLine
+    .replace(/```.*?```/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[#*`>~_]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const maxLength = 30;
+  const characters = [...title];
+  return characters.length <= maxLength
+    ? title
+    : `${characters.slice(0, maxLength - 1).join("").trimEnd()}…`;
+}
+
 /**
  * After a send resolves: is the user still composing to the target they sent
  * from? Decides whether to scrub the composer and open the sent session, or
@@ -396,6 +411,22 @@ export function useChatController(opts?: { isActive?: boolean; defaultAgentSyste
   const isAgentAccessRevoked =
     !!activeAgent && !canAssignAgent(activeAgent, user?.id, memberRole);
 
+  // Skills the `/` picker lists. An open chat only offers its own agent's: while
+  // the session row or agent list is still loading, or once that agent is
+  // archived or no longer invocable, the picker stays empty rather than falling
+  // back to the stored preference like `activeAgent` does. A new chat offers
+  // the skills of the agent its first send goes to.
+  const slashSkillAgent = activeSessionId
+    ? sessionAgent &&
+      !sessionAgent.archived_at &&
+      canAssignAgent(sessionAgent, user?.id, memberRole)
+      ? sessionAgent
+      : null
+    : activeAgent;
+  const slashSkills = (slashSkillAgent?.skills ?? []).filter(
+    (skill) => skill.enabled !== false,
+  );
+
   const agentAvailability = useWorkspaceAgentAvailability();
   const noAgent = !activeAgent || agentAvailability === "none";
 
@@ -441,7 +472,7 @@ export function useChatController(opts?: { isActive?: boolean; defaultAgentSyste
 
   const sessionPromiseRef = useRef<Promise<string | null> | null>(null);
   const ensureSession = useCallback(
-    async (): Promise<string | null> => {
+    async (titleSeed?: string): Promise<string | null> => {
       // Trust the current session id only when it's real: present in the
       // loaded list, or a just-created one still awaiting the list refetch
       // (has an optimistic write). A dangling id (deleted / no access) must not
@@ -460,11 +491,13 @@ export function useChatController(opts?: { isActive?: boolean; defaultAgentSyste
 
       const promise = (async () => {
         try {
-          // Untitled on purpose: the server derives the title from the first
-          // message it accepts, the same rule for every client and channel.
+          // The server derives titles from the first accepted message by default.
+          // A host that prepends context can seed the title from the user's text.
+          const title = titleSeed ? deriveHostChatTitle(titleSeed) : "";
           const session = await createSession.mutateAsync({
             agent_id: activeAgent.id,
             project_id: activeProjectId,
+            ...(title ? { title } : {}),
           });
           return session.id;
         } finally {
@@ -563,7 +596,7 @@ export function useChatController(opts?: { isActive?: boolean; defaultAgentSyste
 
       let sessionId: string | null = null;
       try {
-        sessionId = await ensureSession();
+        sessionId = await ensureSession(options?.titleSeed);
       } catch (err) {
         apiLogger.error("sendChatMessage.ensureSession.error", err);
         // A revoked invoke permission blocks session create with a structured
@@ -920,6 +953,7 @@ export function useChatController(opts?: { isActive?: boolean; defaultAgentSyste
     isAgentAccessRevoked,
     isAgentRuntimeBound,
     activeAgent,
+    slashSkills,
     noAgent,
     availability,
     // messages
@@ -964,5 +998,3 @@ export function useChatController(opts?: { isActive?: boolean; defaultAgentSyste
     setSelectedAgentId,
   };
 }
-
-export type ChatController = ReturnType<typeof useChatController>;

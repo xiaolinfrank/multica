@@ -130,9 +130,8 @@ describe("AccountMenu theme submenu", () => {
   it("switches between light, dark and system and closes like before", async () => {
     openThemeMenu();
 
-    const mode = (await screen.findByText("Mode")).closest("[role=group]") as HTMLElement;
-    expect(within(mode).getByRole("menuitemradio", { name: "Light" })).toHaveAttribute("aria-checked", "true");
-    fireEvent.click(within(mode).getByRole("menuitemradio", { name: "Dark" }));
+    expect(await screen.findByRole("menuitemradio", { name: "Light" })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Dark" }));
 
     expect(theme.setTheme).toHaveBeenCalledWith("dark");
     await waitFor(() => expect(screen.queryByRole("menuitemradio", { name: "Pop" })).not.toBeInTheDocument());

@@ -65,7 +65,10 @@ func TestCockpitInputRunRequiresExactPreparationBeforeStartAndAfterReclaim(t *te
 	if _, err = f.Pool.Exec(ctx, "UPDATE agent_task_queue SET prepare_lease_expires_at=now()-interval '1 minute' WHERE id=$1", claimed.ID); err != nil {
 		t.Fatal(err)
 	}
-	reclaimed, err := f.q.ReclaimStaleDispatchedTaskForRuntime(ctx, db.ReclaimStaleDispatchedTaskForRuntimeParams{RuntimeID: runtime, ClaimRecoverySecs: 0, PrepareLeaseSecs: 45, RuntimeStaleSecs: 150, SupportsFixedInputManifests: true})
+	reclaimed, err := f.q.ReclaimStaleDispatchedTaskForRuntime(ctx, db.ReclaimStaleDispatchedTaskForRuntimeParams{
+		RuntimeID: runtime, ClaimRecoverySecs: 0, PrepareLeaseSecs: 45, RuntimeStaleSecs: 150,
+		DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(), SupportsFixedInputManifests: true,
+	})
 	if err != nil || reclaimed.InputPreparationState != "pending" || reclaimed.InputPreparationHash.Valid || reclaimed.InputPreparedAt.Valid || reclaimed.InputManifestVersionID != claimed.InputManifestVersionID {
 		t.Fatalf("new dispatch reused old readiness: %+v %v", reclaimed, err)
 	}
@@ -175,7 +178,10 @@ func TestCockpitInputRunPreparationRechecksAuthorityAfterRuntimeLockWait(t *test
 			defer ticker.Stop()
 			for {
 				var waiting bool
-				if err = f.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))", holderPID).Scan(&waiting); err != nil {
+				if err = f.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+					WHERE datname=current_database() AND wait_event_type='Lock'
+					AND query LIKE '-- name: LockCockpitInputRuntimeAuthority :one%'
+					AND $1=ANY(pg_blocking_pids(pid)))`, holderPID).Scan(&waiting); err != nil {
 					t.Fatal(err)
 				}
 				if waiting {

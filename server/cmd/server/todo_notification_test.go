@@ -8,7 +8,6 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/testutil"
-	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -30,7 +29,7 @@ func TestCommentTodoAssignedSuppressesMentionedNotification(t *testing.T) {
 	content := fmt.Sprintf("[@Peer](mention://member/%s) please confirm", recipientID)
 	counts := func(withTodoAssigned bool) map[string]int {
 		bus := events.New()
-		registerNotificationListeners(bus, db.New(testPool))
+		registerNotificationListeners(bus, testPool)
 		payload := map[string]any{
 			"comment": map[string]any{
 				"id": commentID, "issue_id": issueID, "content": content, "author_type": "member",

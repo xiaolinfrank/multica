@@ -35,7 +35,7 @@ export function CockpitPreparationRun({ wsId, runId, issueId, context = "prepara
   const issueHref = issueId ? paths.issueDetail(issueRouteRef({ id: issueId, identifier: null })) : undefined;
   const title = context === "execution" ? t(($) => $.input_materials.run_created) : context === "source" ? t(($) => $.input_materials.source_run) : t(($) => $.meeting_preparation.open_run);
   return <><Dialog open={open} onOpenChange={(next) => { setOpen(next); if (!next) setTranscriptOpen(false); }}><DialogTrigger render={<Button variant="outline" size="sm" />}>{title}</DialogTrigger>
-    <DialogContent className="max-h-[85dvh] overflow-y-auto"><DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
+    <DialogContent className="max-h-[85%] overflow-y-auto"><DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
       {query.isPending ? <Spinner /> : query.isError || !task || !matches ? <RunReadFailure error={query.error} retry={() => void query.refetch()} /> : <div className="space-y-3">
         <p className="text-body font-medium">{status(task.status)}</p>{context === "preparation" && <p className="text-caption text-muted-foreground">{t(($) => $.meeting_disposition.stop_hint)}</p>}
         <div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" disabled={query.isFetching} onClick={() => setTranscriptOpen(true)}>{t(($) => $.meeting_preparation.open_transcript)}</Button><Button size="sm" variant="ghost" onClick={() => void query.refetch()}>{t(($) => $.meeting_lifecycle.refresh)}</Button></div>

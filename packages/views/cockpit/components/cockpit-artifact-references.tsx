@@ -87,7 +87,7 @@ function ReferenceCreate({ wsId, artifact, kind, scope, disabled, onCreated }: {
   }
   if ((!artifact.can_reference || artifact.archived_at) && !pending) return null;
   return <Dialog open={open} onOpenChange={(next) => { if (!lock.current) { setOpen(next); setError(""); } }}><DialogTrigger render={<Button size="sm" variant="outline" disabled={disabled} />}>{label}</DialogTrigger>
-    <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-xl"><DialogHeader><DialogTitle>{label}</DialogTitle><DialogDescription>{t(($) => $.artifact_runtime.reference_hint)}</DialogDescription></DialogHeader>
+    <DialogContent className="flex max-h-[calc(100%-2rem)] flex-col overflow-hidden sm:max-w-xl"><DialogHeader><DialogTitle>{label}</DialogTitle><DialogDescription>{t(($) => $.artifact_runtime.reference_hint)}</DialogDescription></DialogHeader>
       <div className="min-h-0 space-y-4 overflow-y-auto">{pending && <p role="status" className="text-caption">{t(($) => $.task_flow.pending_request)}</p>}
         <FixedVersionChoice wsId={wsId} artifactId={artifact.id} value={chosenVersion} number={version.data?.version.version_number} disabled={locked} onChange={(id) => { setVersionId(id); setConfirmed(false); }} />
         {version.data && <ArtifactStatus status={version.data.version.decision} />}

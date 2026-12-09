@@ -1074,7 +1074,7 @@ function GraphNodeMenu(props: {
         <button
           key={a.key}
           type="button"
-          className={`pointer-events-auto absolute flex size-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border bg-popover text-foreground shadow-[var(--floating-shadow)] transition-colors hover:bg-accent hover:text-accent-foreground ${
+          className={`pointer-events-auto absolute flex size-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border bg-popover text-foreground shadow-floating transition-colors hover:bg-accent hover:text-accent-foreground ${
             a.active === true ? "border-primary text-primary" : ""
           }`}
           style={{ left: Math.cos(a.angle) * MENU_RADIUS, top: Math.sin(a.angle) * MENU_RADIUS }}
@@ -1108,7 +1108,7 @@ function GraphNodePreview(props: {
   return (
     <div
       ref={props.anchorRef}
-      className="absolute left-0 top-0 z-10 w-72 rounded-lg border bg-popover p-3 shadow-[var(--floating-shadow)]"
+      className="absolute left-0 top-0 z-10 w-72 rounded-lg border bg-popover p-3 shadow-floating"
       data-testid="graph-node-preview"
       data-node-id={node.id}
     >
@@ -1235,7 +1235,7 @@ function GraphTooltip(props: {
 
   return (
     <div
-      className="pointer-events-none absolute z-10 w-64 rounded-md border bg-popover px-2.5 py-2 text-caption shadow-[var(--floating-shadow)]"
+      className="pointer-events-none absolute z-10 w-64 rounded-md border bg-popover px-2.5 py-2 text-caption shadow-floating"
       style={{ left: x, top: y }}
       data-testid="graph-tooltip"
     >
@@ -1284,7 +1284,7 @@ function GraphMeetingTooltip(props: {
   rows.push([t(($) => $.fields.links), degree]);
   return (
     <div
-      className="pointer-events-none absolute z-10 w-64 rounded-md border bg-popover px-2.5 py-2 text-caption shadow-[var(--floating-shadow)]"
+      className="pointer-events-none absolute z-10 w-64 rounded-md border bg-popover px-2.5 py-2 text-caption shadow-floating"
       style={{ left: x, top: y }}
       data-testid="graph-tooltip"
     >
@@ -1329,7 +1329,7 @@ function GraphExecutionTooltip(props: {
   }
   return (
     <div
-      className="pointer-events-none absolute z-10 w-64 rounded-md border bg-popover px-2.5 py-2 text-caption shadow-[var(--floating-shadow)]"
+      className="pointer-events-none absolute z-10 w-64 rounded-md border bg-popover px-2.5 py-2 text-caption shadow-floating"
       style={{ left: x, top: y }}
       data-testid="graph-tooltip"
     >
@@ -1377,7 +1377,7 @@ function GraphMeetingPreview(props: {
   return (
     <div
       ref={props.anchorRef}
-      className="absolute left-0 top-0 z-10 w-72 rounded-lg border bg-popover p-3 shadow-[var(--floating-shadow)]"
+      className="absolute left-0 top-0 z-10 w-72 rounded-lg border bg-popover p-3 shadow-floating"
       data-testid="graph-node-preview"
       data-node-id={graphMeetingAddress(node.id)}
     >
@@ -1434,7 +1434,7 @@ function GraphMeetingPreview(props: {
               </span>
               <button
                 type="button"
-                className="shrink-0 rounded border px-1 text-micro text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                className="shrink-0 rounded-sm border px-1 text-micro text-muted-foreground hover:bg-accent hover:text-accent-foreground"
                 onClick={copyNasDir}
                 data-testid="graph-meeting-copy-nas"
               >
@@ -1468,7 +1468,7 @@ function GraphExecutionPreview(props: {
   return (
     <div
       ref={props.anchorRef}
-      className="absolute left-0 top-0 z-10 w-72 rounded-lg border bg-popover p-3 shadow-[var(--floating-shadow)]"
+      className="absolute left-0 top-0 z-10 w-72 rounded-lg border bg-popover p-3 shadow-floating"
       data-testid="graph-node-preview"
       data-node-id={graphExecutionAddress(node.id)}
     >

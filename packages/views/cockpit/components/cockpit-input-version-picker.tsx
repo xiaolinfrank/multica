@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { cockpitInputDetailOptions, cockpitInputsOptions, cockpitInputVersionsOptions } from "@multica/core/cockpit";
 import type { CockpitInputVersionMetadata } from "@multica/core/types/cockpit-input";
 import { Button } from "@multica/ui/components/ui/button";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { Input } from "@multica/ui/components/ui/input";
 import { Spinner } from "@multica/ui/components/ui/spinner";
 import { useLocale, useT } from "../../i18n";
@@ -75,7 +76,7 @@ export function CockpitInputVersionPicker({ wsId, selectedVersionIds, selectionL
     </> : <>
       <label className="block space-y-1 text-caption"><span>{t(($) => $.input_materials.search_library)}</span><Input name="input_library_search" placeholder={t(($) => $.input_materials.name_prefix)} type="search" autoComplete="off" value={search}
         onChange={(event) => { setSearch(event.target.value); setCursors([""]); }} /></label>
-      <label className="flex items-center gap-2 text-caption"><input type="checkbox" checked={archived} onChange={(event) => { setArchived(event.target.checked); setCursors([""]); }} />{t(($) => $.input_materials.include_archived)}</label>
+      <label className="flex items-center gap-2 text-caption"><Checkbox checked={archived} onCheckedChange={(checked) => { setArchived(checked); setCursors([""]); }} />{t(($) => $.input_materials.include_archived)}</label>
       {inputs.isPending || changing ? <p role="status" className="flex items-center gap-2 text-caption"><Spinner aria-hidden="true" />{t(($) => $.workflow.loading)}</p>
         : inputs.isError || !inputMatches || !page ? <CockpitInputPageFailure onRetry={() => void inputs.refetch()} onFirstPage={cursors.length > 1 ? () => setCursors([""]) : undefined} /> : <>
           <ul className="max-h-[48dvh] min-w-0 divide-y divide-border overflow-y-auto overscroll-contain">{page.items.map((input) => <li key={input.id} className="min-w-0 py-2">

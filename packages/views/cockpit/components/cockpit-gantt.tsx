@@ -18,7 +18,7 @@ import { CockpitViewHeading } from "./cockpit-view-heading";
 // about a branch, not about one task.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useReducedMotion } from "motion/react";
+import { useReducedMotion } from "@multica/core/appearance";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useNavigation } from "../../navigation";
@@ -1019,7 +1019,7 @@ export function CockpitGantt({
                             {tasks.slice(0, 5).map((node) => <div key={node.id}>{node.name}</div>)}
                           </TooltipContent>
                         </Tooltip>
-                        <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-2xl">
+                        <DialogContent className="max-h-[80%] overflow-y-auto sm:max-w-2xl">
                           <DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
                           {tasks.length === 0 ? <p className="text-body text-muted-foreground">{t(($) => $.empty.no_nodes)}</p> : (
                             <table className="w-full text-caption">
@@ -1232,7 +1232,7 @@ export function CockpitGantt({
                                 // a status anyone set on the row itself. The
                                 // mainline bar is the one allowed extra height.
                                 isBranch && "cockpit-rollup-bar opacity-[0.78]",
-                                isMainline ? "top-[5px] h-[22px] rounded-[7px]" : "top-[7px] h-[18px]",
+                                isMainline ? "top-[5px] h-[22px] rounded-md" : "top-[7px] h-[18px]",
                               )}
                               style={{ left, width, backgroundColor: barColor }}
                             >

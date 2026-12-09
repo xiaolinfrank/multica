@@ -53,7 +53,8 @@ func TestCockpitInputHTTPManifestRunUsesRealPrincipalAndExactClaim(t *testing.T)
 	stamp := claimed.DispatchedAt.Time.UTC().Format(time.RFC3339Nano)
 	request := func(method, path string, body any) *http.Request {
 		r := testutil.JSONRequest(method, path, body)
-		r = r.WithContext(middleware.WithDaemonContext(r.Context(), ws, "input-http-daemon"))
+		ctx := middleware.WithDaemonContext(r.Context(), ws, "input-http-daemon")
+		r = r.WithContext(middleware.WithDaemonTokenOwnerID(ctx, testUserID))
 		r.Header.Set("X-User-ID", uuid.NewString()) // Cannot replace the credential owner.
 		return testutil.WithURLParams(r, "taskId", queued.ID)
 	}
@@ -73,7 +74,7 @@ func TestCockpitInputHTTPManifestRunUsesRealPrincipalAndExactClaim(t *testing.T)
 	testutil.Call(t, h.StartTask, request(http.MethodPost, "/api/tasks/"+queued.ID+"/start", startBody)).Want(200)
 	wrong := request(http.MethodGet, "/api/tasks/"+queued.ID+"/input-manifest?"+query.Encode(), nil)
 	wrong = wrong.WithContext(middleware.WithDaemonContext(wrong.Context(), ws, "another-daemon"))
-	testutil.Call(t, h.GetCockpitRunInputManifest, wrong).Want(403)
+	testutil.Call(t, h.GetCockpitRunInputManifest, wrong).Want(http.StatusNotFound)
 }
 
 func TestCockpitInputHTTPStartBindsAuthenticatedCredentialOwner(t *testing.T) {
@@ -126,7 +127,7 @@ func TestCockpitInputHTTPStartBindsAuthenticatedCredentialOwner(t *testing.T) {
 			r := testutil.WithURLParams(cockpitRequest(http.MethodPost, "/api/tasks/"+queued.ID+"/start", ws, startBody), "taskId", queued.ID)
 			r.Header.Set("X-User-ID", other)
 			r.Header.Set("X-Actor-Source", source)
-			testutil.Call(t, h.StartTask, r).Want(http.StatusForbidden)
+			testutil.Call(t, h.StartTask, r).Want(http.StatusNotFound)
 			current, err := h.Queries.GetAgentTask(context.Background(), claimed.ID)
 			if err != nil || current.Status != "dispatched" || current.StartedAt.Valid {
 				t.Fatalf("foreign credential started the prepared claim: %+v %v", current, err)

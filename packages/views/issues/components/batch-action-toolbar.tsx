@@ -25,7 +25,6 @@ import { useIssueDeletion } from "@multica/core/issues/use-issue-deletion";
 import { useIsGuest } from "@multica/core/permissions";
 import {
   isListPropertyType,
-  type BatchUpdateIssuesResponse,
   type BatchIssueLabelOps,
   type BatchIssuePropertyOps,
   type Issue,
@@ -72,17 +71,23 @@ import { BatchMenuItems, sharedPropertyValue, useCopyIssueLinks, type BatchEdito
 import { useBatchResultToast } from "./batch-result-toast";
 import { contextPrimitives, dropdownPrimitives } from "../../common/menu-primitives";
 import { useRegisterIssueBatchMenu } from "../actions/issue-actions-context-menu";
+import {
+  captureBatchIssueUndoSnapshot,
+  pushBatchIssueUndo,
+  useOptionalQueryClient,
+} from "../actions/issue-undo";
 import { IssuePickerModal } from "../../modals/issue-picker-modal";
 import { ProjectPicker } from "../../projects/components/project-picker";
 import { useT } from "../../i18n";
 import { CollectionBatchBar } from "../../layout/collection-list";
 import { useIssueSurfaceActionsOptional } from "../surface/actions-context";
+import { batchResultForToast, confirmedBatchUndoSnapshot } from "../surface/use-issue-surface-actions";
 import { useIssueSurfaceSelection } from "../surface/selection-context";
 import { useRegisterCommandBarContext } from "../../search/register-context";
 
 export function BatchActionToolbar({
   issues,
-  placement = "fixed-bottom",
+  placement = "absolute",
   clearSelectionOnApply = false,
 }: {
   /**
@@ -93,12 +98,14 @@ export function BatchActionToolbar({
    */
   issues: Issue[];
   /**
-   * "fixed-bottom" — floats at the bottom of the viewport (default; used by
-   * full-screen issue lists).
+   * "absolute" — floats centred at the bottom of the nearest positioned
+   * content container (default; used by IssueSurface so sidebars or split
+   * panes never pull the bar off-centre).
+   * "fixed" — floats centred on the viewport.
    * "inline" — renders in normal flow so callers can place it adjacent to
    * the selected rows (used inside scrollable sections like sub-issues).
    */
-  placement?: "fixed-bottom" | "inline";
+  placement?: "absolute" | "fixed" | "inline";
   /**
    * Drop the selection once a status / priority / assignee change fully
    * applies. Off for full-screen lists, where the selection stays so several
@@ -147,6 +154,7 @@ export function BatchActionToolbar({
     return first && selectedIssues.every((i) => i.project_id === first) ? first : null;
   }, [selectedIssues]);
   const wsId = useWorkspaceId();
+  const qc = useOptionalQueryClient();
   const { canDelete, offersDelete } = useIssueDeletion(wsId);
   // A guest (MUL-9420) edits no issue; its selection only copies links.
   const guest = useIsGuest(wsId);
@@ -322,6 +330,18 @@ export function BatchActionToolbar({
       });
       return true;
     }
+    // The upstream undo snapshot does not capture module or work-item filing.
+    const changesFiling = selectedIssues.some(
+      (issue) => submittedIds.includes(issue.id) && (
+        (updates.module_id !== undefined && updates.module_id !== (issue.module_id ?? null)) ||
+        (updates.work_item_id !== undefined && updates.work_item_id !== (issue.work_item_id ?? null)) ||
+        (updates.project_id !== undefined && updates.project_id !== (issue.project_id ?? null) &&
+          (issue.module_id != null || issue.work_item_id != null))
+      ),
+    );
+    const undoSnapshot = intent.kind === "update" && !changesFiling
+      ? captureBatchIssueUndoSnapshot(qc, wsId, submittedIds, updates, selectedIssues)
+      : null;
     inFlight.current = true;
     setSubmitting(true);
     const stillCurrent = () =>
@@ -334,11 +354,22 @@ export function BatchActionToolbar({
       if (complete) {
         setReview(null);
         if (clearSelectionOnApply) clear();
-        toast.success(
-          intent.kind === "delete"
-            ? t(($) => $.batch.delete_success, { count: applied.length })
-            : t(($) => $.batch.update_success, { count: applied.length }),
-        );
+        const message = intent.kind === "delete"
+          ? t(($) => $.batch.delete_success, { count: applied.length })
+          : t(($) => $.batch.update_success, { count: applied.length });
+        const confirmedSnapshot = confirmedBatchUndoSnapshot(undoSnapshot, receipt);
+        if (qc && confirmedSnapshot) {
+          pushBatchIssueUndo({
+            qc,
+            wsId: capturedWorkspace,
+            snapshot: confirmedSnapshot,
+            message,
+            undoLabel: t(($) => $.undo.action),
+            undoFailedMessage: t(($) => $.undo.failed),
+          });
+        } else {
+          toast.success(message);
+        }
       } else {
         setReview({ intent, result: { receipt, submittedIds } });
       }
@@ -426,7 +457,7 @@ export function BatchActionToolbar({
         const response = surfaceActions
           ? await surfaceActions.batchUpdate(ids, updates, ops)
           : await batchUpdate.mutateAsync({ ids, updates, ...ops });
-        const applied = report(response as unknown as BatchUpdateIssuesResponse, count, {
+        const applied = report(batchResultForToast(response), count, {
           onSelectSkipped: selectOnly,
           successMessage: quiet ? null : undefined,
         });
@@ -572,7 +603,7 @@ export function BatchActionToolbar({
         <CollectionBatchBar
           count={count}
           onClear={clear}
-          placement={placement === "fixed-bottom" ? "fixed" : "inline"}
+          placement={placement}
           label={t(($) => $.batch.selected, { count })}
         >
           <CopyLinksButton issues={selectedIssues} />
@@ -587,7 +618,7 @@ export function BatchActionToolbar({
       <CollectionBatchBar
         count={count}
         onClear={clear}
-        placement={placement === "fixed-bottom" ? "fixed" : "inline"}
+        placement={placement}
         label={t(($) => $.batch.selected, { count })}
       >
         {/* Status */}

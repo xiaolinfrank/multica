@@ -10,7 +10,7 @@
 // it, so a pixel decision here can never disagree with the tested one.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useReducedMotion } from "motion/react";
+import { useReducedMotion } from "@multica/core/appearance";
 import type { CockpitMeetingCard } from "@multica/core/types";
 import type { CockpitTimelineGroup } from "@multica/core/cockpit";
 import {
@@ -145,8 +145,8 @@ function TimelineCard({
 
   const cardClassName = cn(
     "group/card absolute z-10 flex -translate-x-1/2 flex-col justify-center gap-0.5 overflow-hidden rounded-lg border bg-card px-2 py-1 text-left",
-    "shadow-xs hover:z-20",
-    !selected && "hover:shadow-md",
+    "shadow-surface hover:z-20",
+    !selected && "hover:shadow-menu",
     !reduceMotion && (side === "above" ? "hover:-translate-y-0.5" : "hover:translate-y-0.5"),
     "focus-visible:z-20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
     cancelled && "opacity-50",
@@ -593,7 +593,7 @@ export function CockpitMeetingTimeline({
               className={cn(
                 "rounded-sm px-2 py-0.5 text-micro transition-colors",
                 fit === (mode === "fit")
-                  ? "bg-background font-medium text-foreground shadow-sm"
+                  ? "bg-background font-medium text-foreground shadow-surface"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >

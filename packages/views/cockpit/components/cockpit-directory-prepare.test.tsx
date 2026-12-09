@@ -37,13 +37,15 @@ describe("directory preparation authorization", () => {
     const confirmation = await dialog.findByRole("checkbox", { name: enCockpit.meeting_directory.confirm_plan });
     fireEvent.click(confirmation); fireEvent.click(dialog.getByRole("button", { name: enCockpit.meeting_directory.confirm }));
     await dialog.findByText("Binding changed during confirmation");
-    expect(confirmation).not.toBeChecked(); expect(confirmation).toBeDisabled();
+    expect(confirmation).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(confirmation);
+    expect(confirmation).not.toBeChecked();
     expect(dialog.getByRole("button", { name: enCockpit.meeting_directory.confirm })).toBeDisabled();
     const key = cockpitMeetingDirectoryDraftKey(WS, MEETING, "prepare", "prepare");
     expect(useCockpitMeetingDirectoryDraftStore.getState().draft.forms[key]).toMatchObject({ relativeDirectory: "meetings/edited" });
     fireEvent.click(dialog.getByRole("button", { name: enCockpit.meeting_templates.preview_again }));
     await waitFor(() => expect(vi.mocked(api.previewCockpitMeetingDirectory)).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(dialog.getByRole("checkbox", { name: enCockpit.meeting_directory.confirm_plan })).toBeEnabled());
+    await waitFor(() => expect(dialog.getByRole("checkbox", { name: enCockpit.meeting_directory.confirm_plan })).not.toHaveAttribute("aria-disabled", "true"));
     expect(dialog.getByRole("checkbox", { name: enCockpit.meeting_directory.confirm_plan })).not.toBeChecked();
     expect(dialog.getByRole("button", { name: enCockpit.meeting_directory.confirm })).toBeDisabled();
   });

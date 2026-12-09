@@ -504,11 +504,11 @@ export function TodoRow({
       className={cn(
         "group relative list-none transition-colors",
         expanded
-          ? "z-10 -mx-1 my-1 rounded-xl border border-brand/40 bg-card px-3.5 py-3 shadow-sm"
+          ? "z-10 -mx-1 my-1 rounded-xl border border-brand/40 bg-card px-3.5 py-3 shadow-surface"
           : compact
             ? "rounded-md px-2 py-1.5 hover:bg-muted/40"
             : "border-b border-border/50 px-3 py-2.5 last:border-b-0 hover:bg-muted/35",
-        isDragging && "z-20 rounded-lg border-b-0 bg-card opacity-90 shadow-md ring-1 ring-border",
+        isDragging && "z-20 rounded-lg border-b-0 bg-card opacity-90 shadow-menu ring-1 ring-border",
         className,
       )}
     >

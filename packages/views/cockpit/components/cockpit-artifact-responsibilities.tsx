@@ -81,7 +81,7 @@ function ProducerTransfer({ wsId, artifact, disabled, scope, currentUserId }: { 
   if ((!artifact.can_assign_producer || artifact.archived_at) && !pending) return null;
   return <Dialog open={open} onOpenChange={(next) => { if (lock.current) return; if (next) { setObserved(artifact.revision); setError(""); setConfirmed(false); } setOpen(next); }}>
     <DialogTrigger render={<Button size="sm" variant="outline" disabled={disabled} />}>{t(($) => $.artifact_runtime.transfer_producer)}</DialogTrigger>
-    <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-xl"><DialogHeader><DialogTitle>{t(($) => $.artifact_runtime.transfer_producer)}</DialogTitle><DialogDescription>{t(($) => $.artifact_runtime.producer_hint)}</DialogDescription></DialogHeader>
+    <DialogContent className="flex max-h-[calc(100%-2rem)] flex-col overflow-hidden sm:max-w-xl"><DialogHeader><DialogTitle>{t(($) => $.artifact_runtime.transfer_producer)}</DialogTitle><DialogDescription>{t(($) => $.artifact_runtime.producer_hint)}</DialogDescription></DialogHeader>
       <div className="min-h-0 space-y-4 overflow-y-auto">{pending && <p role="status" className="text-caption">{t(($) => $.task_flow.pending_request)}</p>}
         {stale && <p role="alert" className="text-caption text-destructive">{t(($) => $.artifact_runtime.command_changed)}</p>}
         <div className="flex flex-wrap gap-2"><Button size="sm" variant={effectiveMode === "existing" ? "secondary" : "outline"} aria-pressed={effectiveMode === "existing"} disabled={Boolean(pending) || mutation.isPending} onClick={() => { setMode("existing"); setConfirmed(false); }}>{t(($) => $.workflow.adopt_existing)}</Button>

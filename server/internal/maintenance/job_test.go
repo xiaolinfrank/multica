@@ -99,19 +99,26 @@ func create(t *testing.T, s *Service, dry bool) Job {
 }
 func step(t *testing.T, s *Service, j Job) Job {
 	t.Helper()
-	for i := 0; i < 5; i++ {
-		next, err := s.Mutate(context.Background(), j.ID, j.Revision, "advance")
+	// Give the database clock time to pass the fixture's short throttle under load.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		next, err := s.Mutate(ctx, j.ID, j.Revision, "advance")
 		if errors.Is(err, ErrThrottled) {
-			time.Sleep(2 * time.Millisecond)
-			continue
+			select {
+			case <-ticker.C:
+				continue
+			case <-ctx.Done():
+				t.Fatalf("job %s revision %d remained throttled: %v", j.ID, j.Revision, ctx.Err())
+			}
 		}
 		if err != nil {
 			t.Fatalf("advance: %v; job=%+v", err, next)
 		}
 		return next
 	}
-	t.Fatal("throttled beyond bounded retry")
-	return Job{}
 }
 func finish(t *testing.T, s *Service, j Job) Job {
 	t.Helper()

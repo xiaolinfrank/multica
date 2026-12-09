@@ -165,7 +165,7 @@ describe("agent messaging channels", () => {
       expect(state.open).toHaveBeenCalledWith(`https://${host}/app/cli_a%26b`);
       fireEvent.click(screen.getByRole("button", { name: "Manage Lark" }));
       fireEvent.click(
-        await screen.findByRole("menuitem", { name: "Troubleshooting" }),
+        await screen.findByRole("menuitem", { name: "Multica upstream troubleshooting" }),
       );
       expect(state.open).toHaveBeenCalledWith(
         "https://multica.ai/docs/lark-bot-integration",

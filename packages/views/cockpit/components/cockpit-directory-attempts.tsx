@@ -25,7 +25,7 @@ export function CockpitDirectoryAttempts({ wsId, meetingId, step }: { wsId: stri
   const detail = useQuery({ ...cockpitDirectoryAttemptOptions(wsId, meetingId, step.operation_id, step.id, selected ?? ""), enabled: open && Boolean(selected) });
   const first = async () => { await client.invalidateQueries({ queryKey: cockpitDirectoryAttemptsOptions(wsId, meetingId, step.operation_id, step.id, { page_size: 25 }).queryKey }); setCursors([""]); };
   return <Dialog open={open} onOpenChange={setOpen}><DialogTrigger render={<Button variant="outline" size="sm" />}>{t(($) => $.meeting_directory.attempts, { count: step.attempt_count })}</DialogTrigger>
-    <DialogContent className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-xl"><DialogHeader><DialogTitle className="line-clamp-3 break-words" title={step.label}>{step.label}</DialogTitle></DialogHeader>
+    <DialogContent className="flex max-h-[85%] flex-col overflow-hidden sm:max-w-xl"><DialogHeader><DialogTitle className="line-clamp-3 break-words" title={step.label}>{step.label}</DialogTitle></DialogHeader>
       <div className="min-h-0 space-y-3 overflow-y-auto overscroll-contain">{selected ? <>
         <Button size="sm" variant="outline" onClick={() => setSelected(null)}>{t(($) => $.meeting_directory.back_attempts)}</Button>
         {detail.isPending ? <Spinner /> : detail.isError || !detail.data ? <CockpitFlowError onRetry={() => void detail.refetch()} /> : <div className="space-y-3 text-caption">

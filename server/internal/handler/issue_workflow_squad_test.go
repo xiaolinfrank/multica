@@ -31,6 +31,10 @@ func TestWorkflowHandoffCancelsDeferredSquadStages(t *testing.T) {
 				setWorkflowHandoff(t, wf.ID, "todo", map[string]any{"handler": map[string]any{"type": "member", "id": testUserID}}).Want(http.StatusOK)
 				dbfx.Exec(t, `UPDATE issue SET project_id=$2,status='backlog' WHERE id=$1`, fx.IssueID, projectID)
 				updateIssueForTest(t, fx.IssueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+				// Establish the occupied slot even if the inline promoter saw a
+				// database timestamp earlier than the handoff's fire_at.
+				dbfx.Exec(t, `UPDATE agent_task_queue SET status='queued',fire_at=NULL
+					WHERE issue_id=$1 AND workflow_step='in_progress' AND status='deferred'`, fx.IssueID)
 				updateIssueForTest(t, fx.IssueID, map[string]any{"status": "in_review"}).Want(http.StatusOK)
 				if !queued {
 					dbfx.Exec(t, `UPDATE agent_task_queue SET status='completed',completed_at=now() WHERE issue_id=$1 AND workflow_step='in_progress'`, fx.IssueID)
@@ -73,6 +77,8 @@ func TestWorkflowHandoffCancelsDeferredSquadStages(t *testing.T) {
 						t.Errorf("stage %s: status = %s, want %s", previous.WorkflowStep.String, after.Status, wantStatus)
 					}
 				}
+				dbfx.Exec(t, `UPDATE agent_task_queue SET fire_at=now()-interval '1 minute'
+					WHERE issue_id=$1 AND status='deferred'`, fx.IssueID)
 				claimed, _, _, _ := claimAgentInstructionsForTest(t, fx.RuntimeID)
 				if stop && claimed != "" {
 					t.Errorf("explicitly stopped squad task was claimed: %s", claimed)

@@ -8,6 +8,7 @@ import {
 } from "@multica/core/cockpit";
 import type { CockpitDirectorySummary } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { Spinner } from "@multica/ui/components/ui/spinner";
 import { useLocale, useT } from "../../i18n";
 import { CockpitFlowError, CockpitFlowPaging } from "./cockpit-task-flow";
@@ -66,7 +67,7 @@ export function CockpitDirectoryOperation({ wsId, summary, operationId, active, 
         {data.items.length > 25 && <CockpitFlowPaging page={currentPage} shown={shown.length} total={data.total} hasNext={currentPage * 25 < data.items.length} busy={steps.isFetching} onPrevious={() => setPage(currentPage - 1)} onNext={() => setPage(currentPage + 1)} />}
         <ol className="max-h-[48vh] divide-y divide-border overflow-y-auto rounded-lg border border-border px-3">{shown.map((step) => {
           const selected = value.stepIds.includes(step.id), retryable = current.can_retry && knownDirectoryStates.has(current.state) && !["completed", "abandoned"].includes(current.state) && retryableDirectoryStep(step) && knownDirectoryStepStates.has(step.state);
-          return <li key={step.id} className="space-y-2 py-3 text-caption"><div className="flex items-start gap-2">{retryable || selected ? <label className="flex min-w-0 flex-1 items-start gap-2"><input type="checkbox" checked={selected} disabled={Boolean(pending) || disabled || !retryable && !selected} onChange={(event) => select(event.target.checked ? [...value.stepIds, step.id] : value.stepIds.filter((id) => id !== step.id))} /><span className="line-clamp-2 min-w-0 break-words font-medium" title={step.label}>{step.label}</span></label> : <p className="min-w-0 flex-1 line-clamp-2 break-words font-medium" title={step.label}>{step.label}</p>}<span className="text-muted-foreground">{label(step.state)}</span></div>
+          return <li key={step.id} className="space-y-2 py-3 text-caption"><div className="flex items-start gap-2">{retryable || selected ? <label className="flex min-w-0 flex-1 items-start gap-2"><Checkbox checked={selected} disabled={Boolean(pending) || disabled || !retryable && !selected} onCheckedChange={(checked) => select(checked ? [...value.stepIds, step.id] : value.stepIds.filter((id) => id !== step.id))} /><span className="line-clamp-2 min-w-0 break-words font-medium" title={step.label}>{step.label}</span></label> : <p className="min-w-0 flex-1 line-clamp-2 break-words font-medium" title={step.label}>{step.label}</p>}<span className="text-muted-foreground">{label(step.state)}</span></div>
             <p className="text-muted-foreground">{label(step.kind)}{step.outcome && <> · {label(step.outcome)}</>}</p>
             {step.last_observed_at && Number.isFinite(Date.parse(step.last_observed_at)) && <p className="text-muted-foreground">{t(($) => $.meeting_directory.checked_at, { time: new Date(step.last_observed_at).toLocaleString(locale) })}</p>}
             <CockpitDirectoryReasons codes={[...new Set([...step.blocked_reasons, ...(step.last_error_code ? [step.last_error_code] : [])])]} />

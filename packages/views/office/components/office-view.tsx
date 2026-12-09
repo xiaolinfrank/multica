@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useEffect, useRef, useState } from "react";
+import { useReducedMotion } from "@multica/core/appearance";
 
 // Overhead drawing primitives for the Agent Office.
 //
@@ -1564,31 +1565,24 @@ export interface WalkRoute {
   offset: number;
 }
 
-const REDUCED_MOTION =
-  typeof window !== "undefined" && typeof window.matchMedia === "function"
-    ? window.matchMedia("(prefers-reduced-motion: reduce)")
-    : null;
-
 /**
  * A self-animated walker pacing the floor. Owns its own ticker (120ms steps,
- * the two-frame leg cadence) so only this subtree re-renders while strolling;
- * honours prefers-reduced-motion by standing still at the start of its run.
+ * the two-frame leg cadence) so only this subtree re-renders while strolling.
  */
 export function Walker(props: Omit<PersonProps, "x" | "y" | "posture" | "frame"> & { route: WalkRoute }) {
   const { route, ...person } = props;
+  const still = useReducedMotion();
   const secondsRef = useRef(route.offset);
   const [state, setState] = useState(() => walkAt(route, route.offset));
 
   useEffect(() => {
-    if (REDUCED_MOTION?.matches) return;
+    if (still) return;
     const id = setInterval(() => {
       secondsRef.current += 0.12;
       setState(walkAt(route, secondsRef.current));
     }, 120);
     return () => clearInterval(id);
-  }, [route]);
-
-  const still = REDUCED_MOTION?.matches === true;
+  }, [route, still]);
   return (
     <Person
       {...person}

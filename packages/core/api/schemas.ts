@@ -8,6 +8,9 @@ export {
 import { normalizeIssueStatusCategory } from "../issues/config/status";
 import type {
   IssueLimitUsage,
+  BatchAgentEnvResult,
+  BatchAgentEnvStatus,
+  BatchUpdateAgentEnvResponse,
   BatchIssueOutcome,
   BatchIssueResult,
   BatchUpdateIssuesResponse,
@@ -47,6 +50,7 @@ import type {
   WorkspaceFeatureState,
   WorkspaceFeatures,
   MemberLimit,
+  GuestLimit,
   StorageUsage,
   AppCallUsage,
   WorkspaceSubscriptionSummary,
@@ -57,6 +61,7 @@ import type {
   CreateWorkspaceAutopilotAddonCheckoutResponse,
   WorkspaceAutopilotAddonCheckout,
   WorkspaceAutopilotAddonPrice,
+  WorkspaceLaunchDiscount,
   CreateWorkspaceSubscriptionCheckoutResponse,
   WorkspacePlanChangePreview,
   ChangeWorkspacePlanResponse,
@@ -151,6 +156,8 @@ import type {
   MyWorkspaceJoinRequest,
   WorkspaceJoinRequestListResponse,
   TransferWorkspaceOwnershipResponse,
+  AccountDeletionBlocker,
+  AccountDeletionPreflight,
 } from "../types";
 import type { CreateFeedbackResponse } from "../feedback/types";
 
@@ -503,14 +510,23 @@ export const PRAutoCompleteSchema = z.object({
   target_status: z.string().optional().catch(undefined),
 }).loose();
 
+// Whether PRs can reach the workspace at all. Older backends omit it, and a
+// malformed block degrades to null like auto_complete.
+export const PRAutoLinkSchema = z.object({
+  active: z.boolean(),
+  reason: z.string().optional().catch(undefined),
+}).loose();
+
 export const IssuePullRequestsResponseSchema = z.object({
   pull_requests: z.array(GitHubPullRequestSchema).default([]),
   auto_complete: PRAutoCompleteSchema.nullable().optional().default(null).catch(null),
+  auto_link: PRAutoLinkSchema.nullable().optional().default(null).catch(null),
 }).loose();
 
 export const EMPTY_ISSUE_PULL_REQUESTS_RESPONSE: IssuePullRequestsResponse = {
   pull_requests: [],
   auto_complete: null,
+  auto_link: null,
 };
 
 // An action record from a newer server with an unknown action is dropped;
@@ -1770,6 +1786,14 @@ const IssueBlockerSchema = z.object({
   via: z.string(), closed: z.boolean(),
 });
 
+const IssueAutopilotOriginSchema = z.object({
+  autopilot_id: z.string().optional(),
+  autopilot_title: z.string().optional(),
+  trigger_source: z.string().optional(),
+  triggered_at: z.string().optional(),
+  webhook_event: z.string().optional(),
+}).loose();
+
 export const IssueSchema = z.object({
   blocked_count: z.number().int().nonnegative().optional().catch(undefined),
   blocked_by: z.array(IssueBlockerSchema).optional().catch(undefined),
@@ -1845,6 +1869,8 @@ export const IssueSchema = z.object({
   // Detail-only and potentially large. A malformed additive field must not
   // erase an otherwise usable issue returned by a mixed-version server.
   source_context: IssueSourceContextSchema.optional().catch(undefined),
+  // Detail-only lightweight origin metadata for autopilot-created issues.
+  autopilot_origin: IssueAutopilotOriginSchema.optional().catch(undefined),
 }).loose();
 
 export const ListIssuesResponseSchema = z.object({
@@ -3500,6 +3526,8 @@ export const AgentTaskSchema = z.object({
   input_preparation_error_code: z.string().default(""),
   wakeup_id: z.string().optional().catch(undefined),
   cancelled_by_comment_change: z.boolean().optional().catch(undefined),
+  reassigned_to_task_id: z.string().optional().catch(undefined),
+  reassigned_to_agent_id: z.string().optional().catch(undefined),
   cancelled_by: TaskCancellationActorSchema.optional().catch(undefined),
   id: z.string(),
   agent_id: z.string().default(""),
@@ -3609,6 +3637,14 @@ export const ResilientAgentTaskListSchema = z.preprocess((raw) => {
 export const QuickCreateTaskResponseSchema = z.object({
   task_id: z.string().min(1),
 }).loose();
+
+export const ReassignTaskResponseSchema = z.object({
+  cancelled_task: AgentTaskSchema,
+  task: AgentTaskSchema,
+  coalesced: z.boolean().default(false),
+  assignee_updated: z.boolean().default(false),
+});
+
 export const AgentTaskPageSchema = z.object({
   tasks: AgentTaskListSchema,
   nextCursor: z.string().min(1).nullable(),
@@ -4398,6 +4434,85 @@ export const EMPTY_USER: User = {
   updated_at: "",
 };
 
+// Account deletion (`/api/me/deletion/*`, MUL-10578). Lenient like the rest:
+// unknown blocker kinds pass through as strings and still block. A preflight
+// that fails to parse falls back to "cannot delete" — for an irreversible
+// action the safe degradation is to refuse, not to show an empty checklist
+// that looks like nothing is in the way.
+
+const AccountDeletionWorkspaceSchema = z
+  .object({
+    id: z.string(),
+    name: z.string().default(""),
+    slug: z.string().default(""),
+    role: z.string().default(""),
+    member_count: z.number().default(0),
+  })
+  .loose();
+
+const AccountDeletionBlockerSchema = z
+  .object({
+    kind: z.string(),
+    workspace: AccountDeletionWorkspaceSchema.nullable().default(null),
+  })
+  .loose();
+
+export const AccountDeletionPreflightSchema = z
+  .object({
+    email: z.string().default(""),
+    can_delete: z.boolean(),
+    blockers: z.array(AccountDeletionBlockerSchema).default([]),
+    workspaces_to_delete: z.array(AccountDeletionWorkspaceSchema).default([]),
+    workspaces_to_leave: z.array(AccountDeletionWorkspaceSchema).default([]),
+  })
+  .loose()
+  // A server that reports a blocker never allows the deletion, whatever
+  // can_delete says.
+  .transform((p) => ({ ...p, can_delete: p.can_delete && p.blockers.length === 0 }));
+
+export const EMPTY_ACCOUNT_DELETION_PREFLIGHT: AccountDeletionPreflight = {
+  email: "",
+  can_delete: false,
+  blockers: [],
+  workspaces_to_delete: [],
+  workspaces_to_leave: [],
+};
+
+const AccountDeletionBlockedBodySchema = z
+  .object({
+    code: z.literal("account_deletion_blocked"),
+    blockers: z.array(AccountDeletionBlockerSchema).default([]),
+  })
+  .loose();
+
+const AccountDeletionChangedBodySchema = z
+  .object({
+    code: z.literal("account_deletion_changed"),
+    preflight: AccountDeletionPreflightSchema,
+  })
+  .loose();
+
+/**
+ * The current preflight a 409 `account_deletion_changed` from `POST
+ * /api/me/deletion` carries: more workspaces would now be deleted than the
+ * user confirmed, so they review this one and confirm again. Null for any
+ * other error body.
+ */
+export function parseAccountDeletionChanged(body: unknown): AccountDeletionPreflight | null {
+  const result = AccountDeletionChangedBodySchema.safeParse(body);
+  return result.success ? (result.data.preflight as AccountDeletionPreflight) : null;
+}
+
+/**
+ * The blockers a 409 from `POST /api/me/deletion/code` or `POST
+ * /api/me/deletion` carries (the server re-checks them at both steps), or
+ * null when the error body is not a deletion-blocked response.
+ */
+export function parseAccountDeletionBlockers(body: unknown): AccountDeletionBlocker[] | null {
+  const result = AccountDeletionBlockedBodySchema.safeParse(body);
+  return result.success ? (result.data.blockers as AccountDeletionBlocker[]) : null;
+}
+
 // Cross-workspace unread inbox summary (`/api/inbox/unread-summary` GET).
 // One entry per workspace the user belongs to that has unread items; the
 // sidebar derives the workspace-switcher dot from it. Lenient per the usual
@@ -4507,6 +4622,7 @@ export const InboxItemListSchema = z.array(
       body: z.string().nullish(),
       issue_status: z.string().nullish(),
       issue_priority: z.string().nullish(),
+      issue_title: z.string().nullish(),
       issue_project_id: z.string().nullish(),
       issue_assignee_type: z.string().nullish(),
       issue_assignee_id: z.string().nullish(),
@@ -4975,6 +5091,8 @@ export const WorkspaceSubscriptionSummarySchema = z
       check_plan_change: z.boolean().optional(),
       // Absent on a cloud that predates add-ons; a malformed value offers none.
       purchase_autopilot_runs: z.boolean().optional().catch(undefined),
+      // Absent on a cloud that predates starting a trial; malformed offers none.
+      start_trial: z.boolean().optional().catch(undefined),
     }).loose(),
     // Absent on an older cloud, and a malformed value reads as no add-ons:
     // the limit in the entitlement already includes them.
@@ -5060,6 +5178,7 @@ export const WorkspaceSubscriptionSummarySchema = z
         checkPlanChange: value.available_actions.check_plan_change ?? false,
         purchaseAutopilotRuns:
           value.available_actions.purchase_autopilot_runs ?? false,
+        startTrial: value.available_actions.start_trial ?? false,
       },
       autopilotAddon: value.autopilot_addon
         ? {
@@ -5134,6 +5253,60 @@ export const BatchUpdateIssuesResponseSchema = z
 
 /** A batch response that failed validation: whatever was written is unknown. */
 export const UNCONFIRMED_BATCH_UPDATE: BatchUpdateIssuesResponse = { updated: 0, unconfirmed: true };
+
+const BATCH_AGENT_ENV_STATUSES: readonly string[] = [
+  "updated",
+  "unchanged",
+  "skipped",
+  "failed",
+] satisfies BatchAgentEnvStatus[];
+
+const envKeyList = z.array(z.string()).catch([]);
+
+// A status this client does not know is not a confirmed write: it reads as
+// skipped, never as updated.
+const BatchAgentEnvResultSchema = z
+  .object({
+    agent_id: z.string().min(1),
+    status: z.string(),
+    reason: z.string().optional().catch(undefined),
+    added: envKeyList.optional(),
+    overwritten: envKeyList.optional(),
+    removed: envKeyList.optional(),
+  })
+  .loose()
+  .transform(
+    (value): BatchAgentEnvResult => ({
+      agent_id: value.agent_id,
+      status: BATCH_AGENT_ENV_STATUSES.includes(value.status)
+        ? (value.status as BatchAgentEnvStatus)
+        : "skipped",
+      ...(value.reason !== undefined ? { reason: value.reason } : {}),
+      added: value.added ?? [],
+      overwritten: value.overwritten ?? [],
+      removed: value.removed ?? [],
+    }),
+  );
+
+export const BatchUpdateAgentEnvResponseSchema = z
+  .object({
+    dry_run: z.boolean().catch(false),
+    results: z.array(BatchAgentEnvResultSchema),
+  })
+  .loose()
+  .transform(
+    (value): BatchUpdateAgentEnvResponse => ({
+      dry_run: value.dry_run,
+      results: value.results,
+    }),
+  );
+
+/** A batch env response that failed validation: whatever was written is unknown. */
+export const UNCONFIRMED_BATCH_AGENT_ENV: BatchUpdateAgentEnvResponse = {
+  dry_run: false,
+  results: [],
+  unconfirmed: true,
+};
 
 const WorkspaceSubscriptionPriceSchema = (
   expected: "month" | "year",
@@ -5224,6 +5397,27 @@ const WorkspacePlanLimitsSchema = z
   .catch(null)
   .default(null);
 
+// A discount the client cannot describe is not shown. Checkout still follows
+// Cloud, so a hidden discount is applied anyway, never the reverse.
+const WorkspaceLaunchDiscountSchema = z
+  .object({
+    interval: z.literal("year"),
+    percent_off: z.number().positive().lt(100),
+    duration: z.enum(["once", "repeating", "forever"]),
+    duration_in_months: z.number().int().positive().optional(),
+    ends_at: z.string().min(1).refine((value) => !Number.isNaN(Date.parse(value))),
+  })
+  .loose()
+  .transform(
+    (value): WorkspaceLaunchDiscount => ({
+      interval: value.interval,
+      percentOff: value.percent_off,
+      duration: value.duration,
+      durationInMonths: value.duration_in_months ?? null,
+      endsAt: value.ends_at,
+    }),
+  );
+
 export const WorkspaceSubscriptionPricesSchema = z
   .object({
     pro: WorkspaceSubscriptionPlanPricesSchema,
@@ -5231,6 +5425,7 @@ export const WorkspaceSubscriptionPricesSchema = z
     autopilot_addon: WorkspaceAutopilotAddonPriceSchema.nullable()
       .optional()
       .catch(null),
+    launch_discount: WorkspaceLaunchDiscountSchema.nullable().optional().catch(null),
     plan_limits: WorkspacePlanLimitsSchema,
   })
   .loose()
@@ -5239,6 +5434,7 @@ export const WorkspaceSubscriptionPricesSchema = z
       pro: value.pro,
       business: value.business,
       autopilotAddon: value.autopilot_addon ?? null,
+      launchDiscount: value.launch_discount ?? null,
       planLimits: value.plan_limits,
     }),
   );
@@ -5329,6 +5525,27 @@ export const MemberLimitSchema = z
             action: value.action,
             limit: value.limit,
             members: value.members ?? 0,
+            pendingInvitations: value.pending_invitations ?? 0,
+          },
+  );
+
+// Same reading as MemberLimitSchema, for the guest limit (MUL-10513).
+export const GuestLimitSchema = z
+  .object({
+    action: z.enum(["off", "observe", "enforce"]).catch("off"),
+    limit: z.number().int().nonnegative().nullable().catch(null).default(null),
+    guests: z.number().int().nonnegative().nullable().catch(null).default(null),
+    pending_invitations: z.number().int().nonnegative().nullable().catch(null).default(null),
+  })
+  .loose()
+  .transform(
+    (value): GuestLimit =>
+      value.action === "off" || value.limit === null
+        ? { action: "off", limit: null, guests: null, pendingInvitations: null }
+        : {
+            action: value.action,
+            limit: value.limit,
+            guests: value.guests ?? 0,
             pendingInvitations: value.pending_invitations ?? 0,
           },
   );
@@ -5715,8 +5932,8 @@ export const EMPTY_REDEEM_DINGTALK_BINDING_TOKEN_RESPONSE: RedeemDingTalkBinding
 };
 
 // WeCom smart-bot ("智能机器人" / aibot) installation responses. `.loose()` so a
-// newer backend field never fails the parse on an older desktop build (see
-// CLAUDE.md → API Compatibility). Defaults are chosen so a malformed response
+// newer backend field never fails the parse on an older desktop build.
+// Defaults are chosen so a malformed response
 // degrades safely: `configured` defaults false (renders the "ask your operator"
 // state rather than a Connect dialog whose submit is guaranteed to fail), and a
 // missing `status` defaults to "revoked" rather than "active" so a broken read
@@ -6319,7 +6536,7 @@ export const IssueWakeupSummaryRowSchema = IssueWakeupSchema.pick({
   id: true, issue_id: true, agent_id: true, agent_name: true, kind: true, mode: true,
   event_types: true, filter_task_id: true, filter_agent_name: true, interval_seconds: true,
   filter_actor_type: true, filter_actor_id: true, filter_actor_name: true,
-  cron_expression: true, timezone: true, next_fire_at: true, condition: true,
+  cron_expression: true, timezone: true, next_fire_at: true, expires_at: true, condition: true,
 }).extend({ active_count: z.number().int().positive(), event_count: z.number().int().nonnegative() });
 
 export const WorkspaceWakeupPageSchema = z.object({

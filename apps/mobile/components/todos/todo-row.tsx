@@ -138,7 +138,7 @@ export function TodoRow({
         className="min-h-11 w-11 shrink-0 items-center justify-center"
       >
         <View className={cn(
-          "size-5 items-center justify-center rounded border border-muted-foreground",
+          "size-5 items-center justify-center rounded-sm border border-muted-foreground",
           (viewerDone || mixed) && "border-primary bg-primary",
           (!canMutate || pending) && "opacity-60",
         )}>
@@ -220,7 +220,7 @@ function referenceLabel(code: string | null, name: string | null): string {
 
 function TodoReferenceChip({ label }: { label: string }) {
   return (
-    <Text className="max-w-full rounded bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground" numberOfLines={1}>
+    <Text className="max-w-full rounded-sm bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground" numberOfLines={1}>
       {label}
     </Text>
   );

@@ -55,10 +55,14 @@ describe("input material controls", () => {
     ];
     render(<CockpitInputCandidates items={items} onSelect={select} onOpenDirectory={open} />, { wrapper: Wrapper });
     const selected = screen.getByRole("checkbox", { name: "Selected recording.wav" });
-    expect(selected).toBeEnabled();
+    expect(selected).not.toHaveAttribute("aria-disabled", "true");
     expect(selected).toHaveAccessibleDescription("Source changed. Check it again.");
-    expect(screen.getByRole("checkbox", { name: "Other recording.wav" })).toBeDisabled();
-    fireEvent.click(selected);
+    const unavailable = screen.getByRole("checkbox", { name: "Other recording.wav" });
+    expect(unavailable).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(unavailable);
+    fireEvent.click(screen.getByText("Other recording.wav"));
+    expect(select).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Selected recording.wav"));
     expect(select).toHaveBeenCalledExactlyOnceWith("selected-file", false);
     fireEvent.click(screen.getByRole("button", { name: "Meeting files" }));
     expect(open).toHaveBeenCalledExactlyOnceWith("folder");

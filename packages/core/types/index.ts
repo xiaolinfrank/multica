@@ -2,7 +2,7 @@ export type * from "./directory";
 export type * from "./cockpit-input";
 export type * from "./cockpit-governance";
 export type * from "./cockpit-read";
-export type { Issue, IssueStatus, BuiltInIssueStatus, IssuePriority, IssueAssigneeType, IssueMetadata, IssueMetadataValue, IssueReaction, SourceContextAttachment, SourceContextAuthor, SourceContextIssueSnapshot, SourceContextCommentSnapshot, SourceContextSnapshot, SourceContextLimitUsage, SourceContextPreview, SourceContextAuthorState, IssueSourceContext,
+export type { Issue, IssueStatus, BuiltInIssueStatus, IssuePriority, IssueAssigneeType, IssueMetadata, IssueMetadataValue, IssueReaction, SourceContextAttachment, SourceContextAuthor, SourceContextIssueSnapshot, SourceContextCommentSnapshot, SourceContextSnapshot, SourceContextLimitUsage, SourceContextPreview, SourceContextAuthorState, IssueSourceContext, AutopilotTriggerSource, IssueAutopilotOrigin,
   IssueDuplicateOf,
   IssueBlocker,
   IssueUnread,
@@ -49,6 +49,7 @@ export type {
   AgentInvocationTarget,
   AgentInvocationTargetInput,
   AgentTask,
+  ReassignTaskResponse,
   TaskUsage,
   ContextReceipt,
   ContextReceiptLoad,
@@ -87,6 +88,10 @@ export type {
   WorkspaceEnvListResponse,
   WorkspaceSharedEnvResponse,
   UpdateWorkspaceSharedEnvRequest,
+  BatchUpdateAgentEnvRequest,
+  BatchAgentEnvStatus,
+  BatchAgentEnvResult,
+  BatchUpdateAgentEnvResponse,
   Skill,
   SkillSummary,
   AgentSkillSummary,
@@ -143,6 +148,13 @@ export type {
 export { RUNTIME_PROFILE_PROTOCOL_FAMILIES, RUNTIME_PROFILE_RUNTIME_TYPES } from "./agent";
 export type { Workspace, WorkspaceRepo, WorkspaceMcpServer, Member, MemberRole, User, MemberWithUser, Invitation, ShareLink, ShareLinkInfo, CreateWorkspaceRequest, UpdateWorkspaceRequest, DiscoverableWorkspace, DiscoverWorkspacesResponse, WorkspaceJoinRequestStatus, WorkspaceJoinRequest, MyWorkspaceJoinRequest, WorkspaceJoinRequestListResponse, TransferWorkspaceOwnershipRequest, TransferWorkspaceOwnershipResponse } from "./workspace";
 export type { FleetDevice, FleetStatus, FleetDockerState } from "./fleet";
+export type {
+  AccountDeletionWorkspace,
+  AccountDeletionBlockerKind,
+  AccountDeletionBlocker,
+  AccountDeletionPreflight,
+  AccountDeletionErrorCode,
+} from "./account-deletion";
 export type {
   PluginInstallation,
   PluginConfigField,
@@ -346,6 +358,8 @@ export type {
   IssuePullRequestSummariesResponse,
   PRAutoComplete,
   PRAutoCompleteState,
+  PRAutoLink,
+  PRAutoLinkReason,
   PullRequestLinkSource,
   ListGitHubInstallationsResponse,
   GitHubRepository,
@@ -526,6 +540,7 @@ export type {
   WorkspacePlanLimits,
   WorkspaceAutopilotAddonSummary,
   WorkspaceAutopilotAddonPrice,
+  WorkspaceLaunchDiscount,
   CreateWorkspaceAutopilotAddonCheckoutRequest,
   CreateWorkspaceAutopilotAddonCheckoutResponse,
   WorkspaceAutopilotAddonCheckoutStatus,
@@ -551,6 +566,7 @@ export type {
   WorkspaceFeatureLimits,
   MemberLimit,
   IssueLimitUsage,
+  GuestLimit,
   StorageUsage,
   AppCallUsage,
   AppCallMemberUsage,

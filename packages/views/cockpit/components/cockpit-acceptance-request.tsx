@@ -78,7 +78,7 @@ export function CockpitAcceptanceRequestForm({ wsId, header, definition, scope, 
   return <Dialog open={open} onOpenChange={(next) => { if (!lock.current) { if (next && draft === EMPTY_REQUEST) update({}); setOpen(next); } }}>
     <div className="space-y-2"><DialogTrigger render={<Button type="button" size="sm" variant="outline" disabled={disabled || !currentUserId || !definition.items.length && !hasDraft} />}>{t(($) => $.acceptance_request.start)}</DialogTrigger>
       {!definition.items.length && <p className="text-caption text-muted-foreground">{t(($) => $.acceptance_request.edit_criteria_first)}</p>}</div>
-    <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader>
+    <DialogContent className="flex max-h-[calc(100%-2rem)] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader>
       <DialogTitle>{t(($) => $.acceptance_request.start)}</DialogTitle><DialogDescription>{t(($) => $.acceptance_request.hint)}</DialogDescription>
     </DialogHeader><div className="min-h-0 space-y-4 overflow-y-auto pr-1">
       {draft.pending && <p role="status" className="rounded-lg bg-warning-subtle p-3 text-caption">{t(($) => $.task_flow.pending_request)}</p>}

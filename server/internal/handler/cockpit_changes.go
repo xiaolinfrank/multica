@@ -826,6 +826,9 @@ func (h *Handler) ApplyCockpitChange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to apply cockpit change")
 		return
 	}
+	if !h.requireCockpitChangeVisible(w, r, h.Queries, cc, change) {
+		return
+	}
 	if change.Status != "pending" {
 		writeError(w, http.StatusConflict, "this change has already been decided")
 		return
@@ -980,6 +983,9 @@ func (h *Handler) decideCockpitChange(w http.ResponseWriter, r *http.Request, st
 		}
 		slog.Warn("GetCockpitPendingChange failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to decide cockpit change")
+		return
+	}
+	if !h.requireCockpitChangeVisible(w, r, h.Queries, cc, change) {
 		return
 	}
 	if change.Status != "pending" {

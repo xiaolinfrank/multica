@@ -44,7 +44,7 @@ export function CockpitDirectoryControl({ wsId, header, transition, readOnly, re
     if (!next && !pending && value.reason === "") clearCockpitDirectoryForm(key, value);
     setOpen(next);
   }}><DialogTrigger render={<Button variant="outline" size="sm" />}>{t(($) => $.meeting_directory[transition])}</DialogTrigger>
-    <DialogContent className="max-h-[85dvh] overflow-y-auto"><DialogHeader><DialogTitle>{t(($) => $.meeting_directory[transition])}</DialogTitle></DialogHeader>
+    <DialogContent className="max-h-[85%] overflow-y-auto"><DialogHeader><DialogTitle>{t(($) => $.meeting_directory[transition])}</DialogTitle></DialogHeader>
       <p className="text-caption text-muted-foreground">{t(($) => $.meeting_directory[`${transition}_hint`])}</p>
       <label className="block space-y-1 text-caption">{needsReason ? t(($) => $.meeting_lifecycle.reason) : t(($) => $.meeting_directory.optional_reason)}<Textarea className="max-h-48 resize-y overflow-y-auto" value={value.reason} disabled={request.busy || Boolean(pending)} onChange={(event) => setCockpitDirectoryForm(key, { ...value, reason: event.target.value })} /></label>
       {new TextEncoder().encode(value.reason.trim()).length > 16000 && <p role="alert" className="text-caption text-destructive">{t(($) => $.meeting_directory.reason_limit)}</p>}

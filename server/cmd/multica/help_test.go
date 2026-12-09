@@ -54,8 +54,8 @@ func TestRootHelpListsEveryAvailableCommand(t *testing.T) {
 		if c.GroupID == "" || !groups[c.GroupID] {
 			t.Errorf("%s is available but has GroupID %q, which no registered group lists; it cannot appear in `multica --help`", c.CommandPath(), c.GroupID)
 		}
-		if !strings.Contains(help, c.Name()) {
-			t.Errorf("%s is missing from `multica --help`", c.Name())
+		if count := strings.Count(help, "\n  "+c.Name()+":"); count != 1 {
+			t.Errorf("%s appears %d times in `multica --help`, want 1", c.Name(), count)
 		}
 		seen[c.Name()] = true
 	}

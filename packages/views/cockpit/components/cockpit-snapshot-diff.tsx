@@ -83,7 +83,7 @@ export function CockpitSnapshotDiffDialog({ wsId, snapshot, onClose }: { wsId: s
       default: return t(($) => $.snapshot_diff.unknown);
     }
   };
-  return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}><DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-4xl">
+  return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}><DialogContent className="flex max-h-[85%] flex-col overflow-hidden sm:max-w-4xl">
     <DialogHeader><DialogTitle>{t(($) => $.snapshot_diff.title)}</DialogTitle></DialogHeader>
     <p className="text-caption text-muted-foreground">{t(($) => $.snapshot_diff.scope)}</p>
     <p className="break-words text-caption">{snapshot.label || t(($) => $.snapshot_diff.before)} · <time dateTime={snapshot.created_at}>{timestamp(snapshot.created_at)}</time></p>

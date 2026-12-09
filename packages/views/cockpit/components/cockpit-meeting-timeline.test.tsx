@@ -7,7 +7,7 @@ import enCockpit from "../../locales/en/cockpit.json";
 import { CockpitMeetingTimeline } from "./cockpit-meeting-timeline";
 
 const motion = vi.hoisted(() => ({ reduced: false }));
-vi.mock("motion/react", () => ({ useReducedMotion: () => motion.reduced }));
+vi.mock("@multica/core/appearance", () => ({ useReducedMotion: () => motion.reduced }));
 const meeting: CockpitMeetingCard = {
   ...CockpitMeetingSchema.parse({ id: "meeting-1", title: "Delivery review", status: "", meet_date: "2026-10-14", track: "Delivery" }),
   issue_count: 0, node_count: 0, workflow_enabled: false, workflow_stage: "not_enabled", display_excerpt: "Review the release",

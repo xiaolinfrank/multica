@@ -258,6 +258,8 @@ export function WorkPanel() {
               projects={shownProjects}
               totalProjects={projects.length}
               plainRowsLit={plainRowsLit}
+              activeIssueId={currentIssueId}
+              litSource={litSource}
             />
           )}
         </PanelBody>

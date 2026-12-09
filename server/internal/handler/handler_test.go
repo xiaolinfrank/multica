@@ -264,8 +264,13 @@ func handlerTestRuntimeID(t *testing.T) string {
 
 func createHandlerTestAgent(t *testing.T, name string, mcpConfig []byte) string {
 	t.Helper()
+	return createHandlerTestAgentOnRuntime(t, name, handlerTestRuntimeID(t), mcpConfig)
+}
 
-	agentID := dbfx.Agent(t, name, handlerTestRuntimeID(t), testutil.Cols{
+func createHandlerTestAgentOnRuntime(t *testing.T, name, runtimeID string, mcpConfig []byte) string {
+	t.Helper()
+
+	agentID := dbfx.Agent(t, name, runtimeID, testutil.Cols{
 		"visibility":      "workspace",
 		"permission_mode": "public_to",
 		"instructions":    "",
@@ -2375,7 +2380,9 @@ func TestVerifyCode(t *testing.T) {
 	}
 
 	// Verify DB never persisted the plaintext code
-	dbCode, err := testHandler.Queries.GetLatestVerificationCode(ctx, email)
+	dbCode, err := testHandler.Queries.GetLatestVerificationCode(ctx, db.GetLatestVerificationCodeParams{
+		Email: email, Purpose: auth.VerificationPurposeLogin,
+	})
 	if err != nil {
 		t.Fatalf("GetLatestVerificationCode: %v", err)
 	}

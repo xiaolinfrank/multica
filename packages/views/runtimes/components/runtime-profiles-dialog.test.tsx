@@ -186,7 +186,7 @@ describe("RuntimeProfilesDialog", () => {
     expect(
       screen.getByText("Create your first custom runtime"),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Pick a compatible base runtime/)).toBeInTheDocument();
+    expect(screen.getByText(enRuntimes.profiles.empty_description)).toBeInTheDocument();
 
     const builtinsToggle = screen.getByRole("button", {
       name: /Built-in runtimes/,

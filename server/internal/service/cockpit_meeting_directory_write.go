@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -252,16 +251,17 @@ func (s *IssueService) CreateCockpitMeetingDirectory(ctx context.Context, p Cock
 	}
 	for i, x := range preview.Steps {
 		var parent pgtype.UUID
-		var next pgtype.Timestamptz
 		if x.ParentPosition != nil {
 			parent = steps[*x.ParentPosition]
-		} else {
-			next = pgtype.Timestamptz{Time: time.Now(), Valid: true}
 		}
-		_, err = q.CreateCockpitDirectoryStep(ctx, db.CreateCockpitDirectoryStepParams{ID: steps[i], WorkspaceID: p.WorkspaceID, MeetingID: p.MeetingID, OperationID: id, Position: x.Position, ParentStepID: parent, Kind: x.Kind, Label: x.Label, RelativePath: x.RelativePath, PathHash: x.PathHash, GrantCommandKey: key, GrantRevision: 1, NextAttemptAt: next})
+		_, err = q.CreateCockpitDirectoryStep(ctx, db.CreateCockpitDirectoryStepParams{ID: steps[i], WorkspaceID: p.WorkspaceID, MeetingID: p.MeetingID, OperationID: id, Position: x.Position, ParentStepID: parent, Kind: x.Kind, Label: x.Label, RelativePath: x.RelativePath, PathHash: x.PathHash, GrantCommandKey: key, GrantRevision: 1})
 		if err != nil {
 			return out, err
 		}
+	}
+	// Use the same database clock for scheduling and claiming ready steps.
+	if err = q.ScheduleCockpitDirectorySteps(ctx, db.ScheduleCockpitDirectoryStepsParams{WorkspaceID: p.WorkspaceID, OperationID: id}); err != nil {
+		return out, err
 	}
 	return s.finishDirectoryCommand(ctx, tx, q, m, c, o, r)
 }

@@ -95,7 +95,7 @@ export function InboxJoinRequest({
 
   if (isLoading && !request) {
     return (
-      <div className="mt-4 h-16 animate-pulse rounded-lg bg-muted/50" aria-hidden="true" />
+      <div className="mt-4 h-16 animate-pulse motion-reduce:animate-none rounded-lg bg-muted/50" aria-hidden="true" />
     );
   }
 

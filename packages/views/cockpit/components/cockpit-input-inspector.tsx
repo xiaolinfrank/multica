@@ -17,7 +17,7 @@ export function CockpitInputInspector({ wsId, accountId }: { wsId: string; accou
   if (!inputId) return null;
 
   return <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
-    <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-3xl">
+    <DialogContent className="flex max-h-[calc(100%-2rem)] flex-col overflow-hidden sm:max-w-3xl">
       <DialogHeader><DialogTitle>{t(($) => $.input_materials.material_detail)}</DialogTitle></DialogHeader>
       <div className="min-h-0 overflow-y-auto overscroll-contain pr-1">
         <CockpitInputDetail key={`${wsId}:${accountId}:${inputId}`} wsId={wsId} accountId={accountId} inputId={inputId} versionId={versionId}

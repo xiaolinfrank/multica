@@ -193,8 +193,8 @@ func TestPlatformSkillDomainsMatchDescription(t *testing.T) {
 			break
 		}
 	}
-	_, after, ok := strings.Cut(description, "does not fully cover: ")
-	domains, _, ok2 := strings.Cut(after, ". ")
+	list, ok := strings.CutPrefix(description, "Multica platform actions: ")
+	domains, ok2 := strings.CutSuffix(list, ".")
 	if !ok || !ok2 {
 		t.Fatalf("cannot find the domain list in the description %q; update this parser with the new wording", description)
 	}

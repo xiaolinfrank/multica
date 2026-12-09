@@ -115,7 +115,7 @@ SET limit_value = EXCLUDED.limit_value,
     peak_usage = GREATEST(entitlement_limit_overage.peak_usage, EXCLUDED.peak_usage),
     observed_count = entitlement_limit_overage.observed_count + EXCLUDED.observed_count,
     enforced_count = entitlement_limit_overage.enforced_count + EXCLUDED.enforced_count,
-    last_exceeded_at = now(),
+    last_exceeded_at = GREATEST(entitlement_limit_overage.last_exceeded_at, EXCLUDED.last_exceeded_at),
     updated_at = now()
 RETURNING workspace_id, gate, period_start, period_end, limit_value, peak_usage, observed_count, enforced_count, first_exceeded_at, last_exceeded_at, created_at, updated_at
 `

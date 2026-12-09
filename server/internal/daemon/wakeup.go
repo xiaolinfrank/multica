@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/multica-ai/multica/server/pkg/httptransport"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -127,12 +128,14 @@ func (d *Daemon) runTaskWakeupConnection(ctx context.Context, runtimeIDs []strin
 	// before consulting Proxy, so HTTPS_PROXY applies to this dial. With no
 	// proxy variables set, ProxyFromEnvironment returns nil and the connection
 	// is direct, exactly as before.
+	tlsClientConfig := d.tlsClientConfig
+	if tlsClientConfig == nil {
+		tlsClientConfig = httptransport.TLSClientConfig()
+	}
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 10 * time.Second,
 		Proxy:            http.ProxyFromEnvironment,
-		// nil keeps the platform roots; LoadConfig validated the file when one
-		// is configured. gorilla clones the config, so sharing is safe.
-		TLSClientConfig: d.tlsClientConfig,
+		TLSClientConfig:  tlsClientConfig,
 	}
 	conn, _, err := dialer.DialContext(ctx, wsURL, headers)
 	if err != nil {

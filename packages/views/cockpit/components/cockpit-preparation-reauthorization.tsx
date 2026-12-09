@@ -9,6 +9,7 @@ import {
 } from "@multica/core/cockpit";
 import type { CockpitDispositionIssue, CockpitDispositionRun, CockpitPreparationResolvedScope, CockpitPreparationAuthorization, CockpitPreparationEffect } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import { Spinner } from "@multica/ui/components/ui/spinner";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@multica/ui/components/ui/dialog";
@@ -69,12 +70,12 @@ function ReauthorizationForm({ wsId, meetingId, effect, draftKey, permitted, onB
     });
     if (result) { clearCockpitPreparationForm(draftKey, value); if (result.stillCurrent()) onDone(); }
   };
-  return <DialogContent className="flex max-h-[88dvh] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.meeting_preparation.reauthorize)}</DialogTitle><DialogDescription>{t(($) => $.meeting_preparation.reauthorize_hint)}</DialogDescription></DialogHeader>
+  return <DialogContent className="flex max-h-[88%] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.meeting_preparation.reauthorize)}</DialogTitle><DialogDescription>{t(($) => $.meeting_preparation.reauthorize_hint)}</DialogDescription></DialogHeader>
     <div className="min-h-0 space-y-3 overflow-y-auto overscroll-contain"><p className="line-clamp-3 break-words text-body font-medium" title={effect.label}>{effect.label}</p>
       {snapshot.isPending ? <Spinner /> : snapshot.isError || !preview ? <CockpitFlowError onRetry={() => void refreshPreview()} /> : <>
         <CockpitPreparationImpactComparison wsId={wsId} previous={preview.previous_authorization.impact} current={preview.current_impact} previousRun={preview.previous_authorization.selected_run} currentRun={preview.current_run} previousScope={preview.previous_authorization.scope} currentScope={preview.current_scope} />
         <CockpitPreparationReasons codes={preview.blocked_reasons} targets={preview.targets} />
-        <label className="flex items-start gap-2 text-caption"><input type="checkbox" checked={confirmed} disabled={busy || Boolean(original) || reviewRequired || !permitted || !preview.can_confirm || Boolean(changed)} onChange={(event) => setConfirmed(event.target.checked)} />{t(($) => $.meeting_preparation.confirm_reauthorization)}</label>
+        <label className="flex items-start gap-2 text-caption"><Checkbox checked={confirmed} disabled={busy || Boolean(original) || reviewRequired || !permitted || !preview.can_confirm || Boolean(changed)} onCheckedChange={setConfirmed} />{t(($) => $.meeting_preparation.confirm_reauthorization)}</label>
         {changed && <p role="alert" className="text-caption">{t(($) => $.meeting_preparation.changed)}</p>}
         <Button size="sm" variant="outline" disabled={busy || Boolean(original)} onClick={() => void refreshPreview()}>{t(($) => $.meeting_lifecycle.refresh)}</Button>
       </>}
@@ -109,7 +110,7 @@ export function CockpitPreparationAuthorizationRecord({ wsId, meetingId, command
   const { t } = useT("cockpit"); const locale = useLocale(); const [open, setOpen] = useState(false);
   const query = useQuery({ ...cockpitLifecycleCommandOptions(wsId, meetingId, commandKey), enabled: open }); const detail = query.data;
   return <Dialog open={open} onOpenChange={setOpen}><DialogTrigger render={<Button variant="outline" size="sm" />}>{t(($) => $.meeting_preparation.latest_authorization)}</DialogTrigger>
-    <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.meeting_preparation.latest_authorization)}</DialogTitle></DialogHeader>
+    <DialogContent className="max-h-[85%] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.meeting_preparation.latest_authorization)}</DialogTitle></DialogHeader>
       {query.isPending ? <Spinner /> : query.isError || !detail ? <CockpitFlowError onRetry={() => void query.refetch()} /> : <>
         <p className="text-caption text-muted-foreground">{detail.actor_name || detail.actor_id} · {new Date(detail.created_at).toLocaleString(locale)}</p>
         {detail.receipt.preparation && <AuthorizationRecordBody wsId={wsId} before={detail.receipt.preparation.previous_authorization} after={detail.receipt.preparation.authorization} />}

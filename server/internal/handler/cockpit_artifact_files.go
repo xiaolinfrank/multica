@@ -11,6 +11,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/artifactcapture"
 	"github.com/multica-ai/multica/server/internal/artifactdownload"
 	"github.com/multica-ai/multica/server/internal/auth"
+	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/storage"
 )
@@ -44,6 +45,9 @@ func (h *Handler) authenticatedCockpitArtifactFile(w http.ResponseWriter, r *htt
 	if !ok {
 		return empty, "", false
 	}
+	if !h.requireCockpitArtifactVisible(w, r, ws, artifact) {
+		return empty, "", false
+	}
 	file, err := h.IssueService.ReadCockpitArtifactFile(r.Context(), ws, artifact, version)
 	if writeCockpitActionError(w, r, err) {
 		return empty, "", false
@@ -73,11 +77,27 @@ func writeCockpitArtifactReadError(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusConflict, map[string]string{"code": "artifact_content_unavailable", "error": message})
 }
 
+func (h *Handler) confirmCockpitArtifactFileAccess(w http.ResponseWriter, r *http.Request, userID, workspaceID, artifactID string) bool {
+	ctx := r.Context()
+	member, err := h.getWorkspaceMember(ctx, userID, workspaceID)
+	if err == nil {
+		var hidden projectaccess.Hidden
+		hidden, err = projectaccess.ForMember(ctx, h.Queries, member)
+		if err == nil {
+			err = cockpitArtifactProjectAccess(ctx, h.Queries, member.WorkspaceID, parseUUID(artifactID), hidden)
+		}
+	}
+	if err != nil {
+		writeError(w, http.StatusForbidden, "artifact access is no longer available")
+		return false
+	}
+	return true
+}
+
 // Recheck authorization and the same fixed descriptor after storage I/O. A
 // slow object read must not authorize a later version or a departed member.
 func (h *Handler) confirmCockpitArtifactFile(w http.ResponseWriter, r *http.Request, before service.CockpitArtifactFile, userID string) bool {
-	if _, err := h.getWorkspaceMember(r.Context(), userID, before.WorkspaceID); err != nil {
-		writeError(w, http.StatusForbidden, "artifact access is no longer available")
+	if !h.confirmCockpitArtifactFileAccess(w, r, userID, before.WorkspaceID, before.ArtifactID) {
 		return false
 	}
 	after, err := h.IssueService.ReadCockpitArtifactFile(r.Context(), parseUUID(before.WorkspaceID), parseUUID(before.ArtifactID), parseUUID(before.VersionID))
@@ -151,8 +171,7 @@ func (h *Handler) DownloadCockpitArtifactSignedFile(w http.ResponseWriter, r *ht
 		writeError(w, http.StatusForbidden, "invalid or expired artifact download link")
 		return
 	}
-	if _, err := h.getWorkspaceMember(r.Context(), claims.UserID, claims.WorkspaceID); err != nil {
-		writeError(w, http.StatusForbidden, "artifact access is no longer available")
+	if !h.confirmCockpitArtifactFileAccess(w, r, claims.UserID, claims.WorkspaceID, claims.ArtifactID) {
 		return
 	}
 	// The signer has verified these canonical UUIDs as our own round-trip.

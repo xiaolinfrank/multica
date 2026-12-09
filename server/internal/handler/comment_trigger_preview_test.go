@@ -577,7 +577,8 @@ func TestCreateComment_ThreadReplyDoesNotEscalateToAssignee(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			ownerID := createHandlerTestAgent(t, "Thread Owner", nil)
+			runtimeID := dbfx.Runtime(t, "Thread owner claim runtime")
+			ownerID := createHandlerTestAgentOnRuntime(t, "Thread Owner", runtimeID, nil)
 			assigneeID := ownerID
 			if !tc.sameAssignee {
 				assigneeID = createHandlerTestAgent(t, "Issue Assignee", nil)

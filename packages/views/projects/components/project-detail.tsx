@@ -734,7 +734,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
             {progressOpen && <div className="pl-2 flex items-center gap-3">
               <div className="relative h-2 flex-1 rounded-full bg-muted overflow-hidden">
                 <div
-                  className="absolute inset-y-0 left-0 rounded-full bg-emerald-500 transition-all"
+                  className="absolute inset-y-0 left-0 rounded-full bg-success transition-all"
                   style={{ width: `${pct}%` }}
                 />
               </div>
@@ -846,7 +846,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
               type="button"
               onClick={() => selectNode(null)}
               aria-pressed={!nodeParam && !moduleParam}
-              className="shrink-0 rounded px-1 text-caption text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:text-foreground"
+              className="shrink-0 rounded-sm px-1 text-caption text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:text-foreground"
             >
               {t(($) => $.detail.all_issues)}
             </button>
@@ -867,7 +867,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 type="button"
                 onClick={() => pickFromPlan(null)}
                 aria-pressed={!nodeParam && !moduleParam}
-                className="shrink-0 rounded px-1 text-caption text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:text-foreground"
+                className="shrink-0 rounded-sm px-1 text-caption text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:text-foreground"
               >
                 {t(($) => $.detail.all_issues)}
               </button>
@@ -1070,6 +1070,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                           variant="ghost"
                           size="icon-sm"
                           className="text-muted-foreground"
+                          aria-label={t(($) => $.detail.graph_tooltip)}
                           title={t(($) => $.detail.graph_tooltip)}
                           onClick={() => {
                             // The graph keeps the reader's place: a selected

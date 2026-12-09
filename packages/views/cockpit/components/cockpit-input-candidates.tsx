@@ -3,6 +3,7 @@
 import { useId } from "react";
 import { FileText, Folder } from "lucide-react";
 import { Button } from "@multica/ui/components/ui/button";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { Spinner } from "@multica/ui/components/ui/spinner";
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
@@ -32,8 +33,8 @@ export function CockpitInputCandidates({ items, busy, onSelect, onOpenDirectory 
         disabled={busy || !item.canOpen} aria-describedby={item.blockedReason ? `${id}-${index}-reason` : undefined} onClick={() => onOpenDirectory(item.id)}>
         <Folder aria-hidden="true" className="size-4 shrink-0" /><span className="line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere]" title={item.name}>{item.name}</span>
       </Button> : <label className="flex min-w-0 items-start gap-2">
-        <input type="checkbox" name="input_candidate" className="mt-1 shrink-0 accent-primary" checked={item.selected} aria-describedby={item.blockedReason ? `${id}-${index}-reason` : undefined}
-          disabled={busy || (!item.canSelect && !item.selected)} onChange={(event) => onSelect(item.id, event.target.checked)} />
+        <Checkbox name="input_candidate" className="mt-1" checked={item.selected} aria-describedby={item.blockedReason ? `${id}-${index}-reason` : undefined}
+          disabled={busy || (!item.canSelect && !item.selected)} onCheckedChange={(checked) => onSelect(item.id, checked)} />
         <FileText aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
         <span className="line-clamp-2 min-w-0 break-words text-caption font-medium [overflow-wrap:anywhere]" title={item.name}>{item.name}</span>
       </label>}

@@ -22,7 +22,7 @@ export function CockpitInputManifestHistory({ wsId, accountId, issueId, manifest
   const versions = useQuery({ ...cockpitInputManifestVersionsOptions(wsId, issueId, { pageSize: 25, cursor: cursors.at(-1) || undefined }), enabled: browse || !manifestVersionId });
   const version = useQuery({ ...cockpitInputManifestVersionOptions(wsId, issueId, manifestVersionId || ""), enabled: Boolean(manifestVersionId && !browse) });
   const exact = version.data?.id === manifestVersionId && version.data?.issueId === issueId && version.data?.workspaceId === wsId ? version.data : null;
-  return <><Dialog open onOpenChange={(open) => { if (!open) onClose(); }}><DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.manifest_history)}</DialogTitle></DialogHeader>
+  return <><Dialog open onOpenChange={(open) => { if (!open) onClose(); }}><DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-3xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.manifest_history)}</DialogTitle></DialogHeader>
     <div className="space-y-3">{!browse && manifestVersionId ? <>
       <Button type="button" variant="outline" size="sm" onClick={() => setBrowse(true)}>{t(($) => $.input_materials.manifest_browse_history)}</Button>
       {version.isPending ? <p role="status" className="text-caption">{t(($) => $.workflow.loading)}</p> : version.isError || !exact ? <CockpitFlowError onRetry={() => void version.refetch()} /> : <>
@@ -39,7 +39,7 @@ export function CockpitInputManifestHistory({ wsId, accountId, issueId, manifest
     </>}
     <Button type="button" variant="outline" onClick={onClose}>{t(($) => $.input_materials.manifest_close)}</Button></div>
   </DialogContent></Dialog>
-    <Dialog open={Boolean(inspected)} onOpenChange={(open) => { if (!open) setInspected(null); }}><DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.material_detail)}</DialogTitle></DialogHeader>
+    <Dialog open={Boolean(inspected)} onOpenChange={(open) => { if (!open) setInspected(null); }}><DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-3xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.material_detail)}</DialogTitle></DialogHeader>
       {inspected && <><p className="text-caption text-muted-foreground">{t(($) => $.input_materials.manifest_history_notice)}</p><CockpitInputDetail key={inspected.inputId} wsId={wsId} accountId={accountId} {...inspected} onVersionChange={(versionId) => setInspected({ ...inspected, versionId })} /></>}
     </DialogContent></Dialog>
   </>;

@@ -394,7 +394,7 @@ export function CockpitNodePanel({
               <AlertDialogFooter>
                 <AlertDialogCancel disabled={deleting}>{common(($) => $.cancel)}</AlertDialogCancel>
                 <Button variant="destructive" disabled={deleting || !deleteAllowed} aria-busy={deleting} onClick={confirmDelete}>
-                  {deleting && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
+                  {deleting && <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
                   {deleting ? common(($) => $.loading) : common(($) => $.delete)}
                 </Button>
               </AlertDialogFooter>

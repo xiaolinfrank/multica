@@ -21,6 +21,12 @@ import { titleLinkPayload } from "../../common/title-link";
 import { runConfirmIntent } from "./run-confirm-gate";
 import { moduleDetachIntent } from "./module-detach-gate";
 import { useExportIssue } from "../hooks/use-export-issue";
+import {
+  captureSingleIssueUndoSnapshot,
+  pushSingleIssueUndo,
+  useOptionalQueryClient,
+  type IssueUndoKind,
+} from "./issue-undo";
 import { useIssueSurfaceActionsOptional } from "../surface/actions-context";
 import type { IssueSurfaceMutationOptions } from "../surface/actions-context";
 
@@ -58,6 +64,7 @@ export interface UseIssueActionsResult {
  */
 export function useIssueActions(issue: Issue | null, operation?: { basis?: IssueOperationBasis }): UseIssueActionsResult {
   const { t } = useT("issues");
+  const qc = useOptionalQueryClient();
   const wsId = useWorkspaceId();
   const paths = useWorkspacePaths();
   const navigation = useNavigation();
@@ -134,7 +141,35 @@ export function useIssueActions(issue: Issue | null, operation?: { basis?: Issue
           ...options,
         });
       } else {
-        // Keep UI callbacks observer-scoped; error feedback belongs to the request.
+        const undoSnapshot = captureSingleIssueUndoSnapshot(
+          qc,
+          wsId,
+          issueId,
+          updates,
+          { fallbackIssue: issue },
+        );
+        const undoMessageForKind = (kind: IssueUndoKind) => {
+          switch (kind) {
+            case "status":
+              return t(($) => $.undo.status_updated);
+            case "assignee":
+              return t(($) => $.undo.assignee_updated);
+            case "priority":
+              return t(($) => $.undo.priority_updated);
+            case "project":
+              return t(($) => $.undo.project_updated);
+            case "move":
+              return t(($) => $.undo.issue_moved);
+            default:
+              return t(($) => $.undo.issue_updated);
+          }
+        };
+        const undoMessage = undoSnapshot ? undoMessageForKind(undoSnapshot.kind) : null;
+        const undoLabel = t(($) => $.undo.action);
+        const undoFailed = t(($) => $.undo.failed);
+
+        // Keep UI callbacks observer-scoped; undo registration and error feedback
+        // attach to the request promise so they survive caller unmount.
         void updateIssue
           .mutateAsync(
             { id: issueId, ...updates },
@@ -144,18 +179,32 @@ export function useIssueActions(issue: Issue | null, operation?: { basis?: Issue
               onSettled: () => options?.onSettled?.(),
             },
           )
-          .catch((err: unknown) => {
-            toast.error(
-              errorCode(err) === "revision_conflict"
-                ? t(($) => $.revision.conflict)
-                : err instanceof Error && err.message
-                ? err.message
-                : t(($) => $.detail.update_failed),
-            );
-          });
+          .then(
+            () => {
+              if (qc && undoSnapshot && undoMessage) {
+                pushSingleIssueUndo({
+                  qc,
+                  wsId,
+                  snapshot: undoSnapshot,
+                  message: undoMessage,
+                  undoLabel,
+                  undoFailedMessage: undoFailed,
+                });
+              }
+            },
+            (err: unknown) => {
+              toast.error(
+                errorCode(err) === "revision_conflict"
+                  ? t(($) => $.revision.conflict)
+                  : err instanceof Error && err.message
+                    ? err.message
+                    : t(($) => $.detail.update_failed),
+              );
+            },
+          );
       }
     },
-    [issue, issueId, entryOf, surfaceActions, updateIssue, openModal, t, hasOperationBasis, basis, categoryOf],
+    [issue, issueId, entryOf, surfaceActions, updateIssue, openModal, qc, wsId, t, hasOperationBasis, basis, categoryOf],
   );
 
   // Explicit "open it somewhere else" CTA, so the new tab takes focus

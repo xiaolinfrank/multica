@@ -11,9 +11,10 @@ import (
 )
 
 type cockpitInputAuthority struct {
-	Principal CockpitInputPrincipal
-	Member    db.Member
-	Run       db.AgentTaskQueue
+	Principal    CockpitInputPrincipal
+	Member       db.Member
+	Run          db.AgentTaskQueue
+	AgentOwnerID pgtype.UUID
 }
 
 func inputMembership(ctx context.Context, q *db.Queries, p CockpitInputRead) (db.Member, error) {
@@ -170,6 +171,7 @@ func inputPrincipalWithGrant(ctx context.Context, q *db.Queries, p CockpitInputR
 		return a, err
 	}
 	a.Run = run
+	a.AgentOwnerID = agent.OwnerID
 	a.Principal = CockpitInputPrincipal{ActorType: "agent", ActorID: util.UUIDToString(agent.ID), ActorName: agent.Name, CredentialOwnerUserID: user, AuthorizingUserID: util.UUIDToString(run.OriginatorUserID), AuthorizingUserName: u.Name, AgentID: planningUUID(agent.ID), RunID: planningUUID(run.ID), IssueID: planningUUID(run.IssueID), RuntimeID: planningUUID(run.RuntimeID)}
 	return a, nil
 }

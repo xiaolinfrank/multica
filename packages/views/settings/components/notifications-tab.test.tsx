@@ -90,16 +90,16 @@ describe("Inbox notification settings", () => {
     expect(mutate).toHaveBeenCalledWith({ status_changes: "all" }, expect.anything());
   });
 
-  it("keeps squad handoffs on under Comments until you turn them off", async () => {
+  it("leaves squad handoffs off under Comments until you turn them on", async () => {
     const user = userEvent.setup();
     renderTab();
     const handoffs = within(screen.getByRole("region", { name: "Inbox" })).getByRole("switch", {
       name: "Include squad handoffs",
     });
-    expect(handoffs).toBeChecked();
+    expect(handoffs).not.toBeChecked();
 
     await user.click(handoffs);
-    expect(mutate).toHaveBeenCalledWith({ squad_handoffs: "muted" }, expect.anything());
+    expect(mutate).toHaveBeenCalledWith({ squad_handoffs: "all" }, expect.anything());
   });
 
   it("hides squad handoffs while comments are off", () => {
@@ -269,14 +269,15 @@ describe("notification setting hierarchy", () => {
     );
     expect(screen.queryByRole("region", { name: "Chat" })).toBeNull();
     const system = screen.getByRole("region", { name: "System notifications" });
+    expect(within(system).getByRole("switch", { name: enSettings.notifications.system.email.label })).toBeChecked();
     if (systemMuted) {
       expect(within(system).queryByRole("switch", { name: "Include chat replies" })).toBeNull();
-      expect(within(system).getAllByRole("switch")).toHaveLength(1);
+      expect(within(system).getAllByRole("switch")).toHaveLength(2);
     } else {
       const replies = within(system).getByRole("switch", { name: "Include chat replies" });
       if (chatMuted) expect(replies).not.toBeChecked();
       else expect(replies).toBeChecked();
-      expect(within(system).getAllByRole("switch")).toHaveLength(2);
+      expect(within(system).getAllByRole("switch")).toHaveLength(3);
     }
     expect(within(system).queryByText("When an agent finishes replying in a chat.")).toBeNull();
     expect(within(system).queryByText("Enable system notifications first.")).toBeNull();

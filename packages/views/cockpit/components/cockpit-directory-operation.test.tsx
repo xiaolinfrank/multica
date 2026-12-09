@@ -56,7 +56,10 @@ describe("directory partial repair", () => {
       if (id !== OP) view.rerender(<CockpitDirectoryOperation {...props} operationId={id} />);
       await screen.findByText(`Original folder for ${id}`);
       fireEvent.click(screen.getByRole("button", { name: enCockpit.meeting_directory.repair })); const dialog = within(screen.getByRole("dialog"));
-      expect(dialog.getByRole("checkbox", { name })).toBeChecked(); expect(dialog.getByRole("checkbox", { name })).toBeDisabled();
+      const partition = dialog.getByRole("checkbox", { name });
+      expect(partition).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(partition);
+      expect(partition).toBeChecked();
       expect(dialog.queryByRole("checkbox", { name: "会议材料" })).toBeNull(); expect(dialog.queryByRole("checkbox", { name: "会议纪要与录音转写" })).toBeNull();
       expect(dialog.getByRole("textbox", { name: enCockpit.meeting_directory.relative_path })).toHaveAttribute("readonly");
       const button = dialog.getByRole("button", { name: enCockpit.meeting_directory.preview }); await waitFor(() => expect(button).toBeEnabled()); fireEvent.click(button);

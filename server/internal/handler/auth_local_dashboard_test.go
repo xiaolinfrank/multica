@@ -26,29 +26,39 @@ import (
 // exercise that exact path without changing the suite's shared native fixture.
 func freshLocalDashboardHandler(t *testing.T) (*Handler, *testutil.Fixture) {
 	t.Helper()
-	schema := "local_dashboard_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	pool := newLocalAccountTestPool(t, "", "user", "workspace", "member", "issue_status", "single_owner_account", "personal_access_token", "task_token", "daemon_token", "cloud_agent_connection")
+	h := *testHandler
+	h.DB, h.TxStarter, h.Queries = pool, pool, db.New(pool)
+	h.cfg.AppURL = "http://127.0.0.1:23127"
+	return &h, testutil.New(pool, "", "")
+}
+
+func newLocalAccountTestPool(t *testing.T, fallbackSchema string, tables ...string) *pgxpool.Pool {
+	t.Helper()
+	schema := "local_account_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	quoted := pgx.Identifier{schema}.Sanitize()
 	if _, err := testPool.Exec(t.Context(), "CREATE SCHEMA "+quoted); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), "DROP SCHEMA "+quoted+" CASCADE") })
-	for _, table := range []string{"user", "workspace", "member", "issue_status", "single_owner_account", "personal_access_token", "task_token", "daemon_token", "cloud_agent_connection"} {
+	for _, table := range tables {
 		name := pgx.Identifier{table}.Sanitize()
 		if _, err := testPool.Exec(t.Context(), "CREATE TABLE "+quoted+"."+name+" (LIKE "+name+" INCLUDING ALL)"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	cfg := testPool.Config().Copy()
-	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	searchPath := quoted
+	if fallbackSchema != "" {
+		searchPath += ", " + pgx.Identifier{fallbackSchema}.Sanitize()
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = searchPath
 	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	h := *testHandler
-	h.DB, h.TxStarter, h.Queries = pool, pool, db.New(pool)
-	h.cfg.AppURL = "http://127.0.0.1:23127"
-	return &h, testutil.New(pool, "", "")
+	return pool
 }
 
 func TestLocalDashboardFirstSetupNeedsNoCLIPATAndRevokesRecoveredSession(t *testing.T) {

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,10 +13,8 @@ import (
 // and becomes something an agent acts on: the claim payload is what the daemon
 // renders into the runtime brief. These tests pin what reaches that payload.
 //
-// Only the PROJECT carries a path. The module contributes identity — id, title,
-// description — and the brief locates its work by folder name under the
-// project's directory, so there is nothing module-shaped left for the claim to
-// carry beyond who the module is.
+// The project carries the collaboration path. The module contributes its
+// identity and its relative directory name under the project.
 //
 // The module reference behind it is SOFT — issue.module_id and module.project_id
 // are plain columns with no foreign key (the repo's no-FK rule) — so the claim
@@ -30,22 +29,18 @@ type claimModuleFields struct {
 	ProjectDescription string `json:"project_description"`
 	ProjectCollabPath  string `json:"project_collab_path"`
 	ModuleID           string `json:"module_id"`
+	ModuleDirectory    string `json:"module_directory"`
 	ModuleTitle        string `json:"module_title"`
 	ModuleDescription  string `json:"module_description"`
 }
 
-// claimIssueTask queues a task for issueID on the workspace's seeded agent and
-// returns the claim payload, plus the raw response body for key-level checks a
-// typed decode cannot make. One claim per test: the claimed task stays
-// dispatched until the test's fixture cleanup removes it.
+// claimIssueTask queues a task for issueID on a dedicated runtime and returns
+// the claim payload and the raw response body for key-level checks.
 func claimIssueTask(t *testing.T, issueID, daemonID string) (claimModuleFields, string) {
 	t.Helper()
 
-	var agentID, runtimeID string
-	dbfx.QueryRow(t,
-		`SELECT id, runtime_id FROM agent WHERE workspace_id = $1 LIMIT 1`,
-		testWorkspaceID,
-	).Scan(&agentID, &runtimeID)
+	runtimeID := dbfx.Runtime(t, "Module claim runtime", testutil.Cols{"daemon_id": daemonID})
+	agentID := dbfx.Agent(t, "Module claim agent", runtimeID)
 	dbfx.Task(t, agentID, testutil.Cols{"runtime_id": runtimeID, "issue_id": issueID})
 
 	req := newDaemonTokenRequest(http.MethodPost, "/api/daemon/runtimes/"+runtimeID+"/claim", nil,
@@ -60,7 +55,6 @@ func claimIssueTask(t *testing.T, issueID, daemonID string) (claimModuleFields, 
 	if resp.Task == nil {
 		t.Fatalf("expected a task in the claim response: %s", w.Text())
 	}
-	// The seeded runtime is shared, so prove we are asserting on our own task.
 	if resp.Task.IssueID != issueID {
 		t.Fatalf("claimed issue %q, want %q", resp.Task.IssueID, issueID)
 	}
@@ -70,10 +64,8 @@ func claimIssueTask(t *testing.T, issueID, daemonID string) (claimModuleFields, 
 const claimProjectCollabPath = "/Volumes/人机协作空间/AI医药联合创新平台"
 
 // The whole point of the feature, end to end: an issue inside a module that
-// belongs to a project naming a collaboration space produces a claim carrying
-// the project's path plus the module identity the brief needs to say which
-// module the work belongs to — and NO second absolute module path, because the
-// module uses its stable relative directory_name binding under that one root.
+// belongs to a project with a collaboration space produces a claim carrying
+// the project's path, module identity, and relative directory binding.
 func TestClaimTask_IssueModuleContext_CarriesProjectCollabPath(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
@@ -84,8 +76,10 @@ func TestClaimTask_IssueModuleContext_CarriesProjectCollabPath(t *testing.T) {
 		"collab_path":  claimProjectCollabPath,
 		"workspace_id": testWorkspaceID,
 	})
+	const moduleDirectory = "01 数据集"
 	moduleID := dbfx.Module(t, projectID, "01高质量数据集", testutil.Cols{
-		"description": "回顾性队列数据集的清洗与标注规范。",
+		"description":    "回顾性队列数据集的清洗与标注规范。",
+		"directory_name": moduleDirectory,
 	})
 	issueID := dbfx.Issue(t, "Claim carries the collaboration space", testutil.Cols{
 		"project_id": projectID,
@@ -109,20 +103,24 @@ func TestClaimTask_IssueModuleContext_CarriesProjectCollabPath(t *testing.T) {
 	if task.ModuleDescription != "回顾性队列数据集的清洗与标注规范。" {
 		t.Errorf("module_description = %q, want the module's description", task.ModuleDescription)
 	}
-	// Key-level: a reinstated module path would decode into no field above and
-	// leave the typed assertions green.
+	if task.ModuleDirectory != moduleDirectory {
+		t.Errorf("module_directory = %q, want %q", task.ModuleDirectory, moduleDirectory)
+	}
 	wantNoModuleCollabPath(t, body)
 }
 
-// wantNoModuleCollabPath asserts the claim payload carries no module-scoped
-// collaboration path under any spelling. The daemon mirrors this payload into
-// its own Task struct and then into the brief, so a key that reappears here is
-// a value the fleet would start rendering again.
+// wantNoModuleCollabPath checks for extra module path fields on the task.
 func wantNoModuleCollabPath(t *testing.T, body string) {
 	t.Helper()
-	for _, key := range []string{"module_collab_path", "module_path", "module_directory"} {
-		if strings.Contains(body, `"`+key+`"`) {
-			t.Errorf("claim payload carries %q — the module has no path of its own: %s", key, body)
+	var response struct {
+		Task map[string]json.RawMessage `json:"task"`
+	}
+	if err := json.Unmarshal([]byte(body), &response); err != nil {
+		t.Fatalf("decode claim payload: %v", err)
+	}
+	for _, key := range []string{"module_collab_path", "module_path"} {
+		if value, ok := response.Task[key]; ok {
+			t.Errorf("unexpected claim field %q with value %s", key, value)
 		}
 	}
 }

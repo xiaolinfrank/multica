@@ -42,7 +42,7 @@ export function CockpitAcceptanceCriteriaEditor({ wsId, definition, disabled }: 
     if (next && !useCockpitAcceptanceDraftStore.getState().draft.criteria[key]) saveCockpitCriteriaDraft(key, definition.revision, definition.items.map(({ id, title, description }) => ({ id, title, description })));
     setOpen(next);
   }}><DialogTrigger render={<Button type="button" variant="outline" size="sm" disabled={disabled || !definition.can_edit} />}>{t(($) => $.acceptance.edit_criteria)}</DialogTrigger>
-    <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-3xl"><DialogHeader><DialogTitle>{t(($) => $.acceptance.edit_criteria)}</DialogTitle><DialogDescription>{t(($) => $.acceptance.criteria_hint)}</DialogDescription></DialogHeader>
+    <DialogContent className="flex max-h-[calc(100%-2rem)] flex-col overflow-hidden sm:max-w-3xl"><DialogHeader><DialogTitle>{t(($) => $.acceptance.edit_criteria)}</DialogTitle><DialogDescription>{t(($) => $.acceptance.criteria_hint)}</DialogDescription></DialogHeader>
       <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
         {stale && <div role="status" className="space-y-3 rounded-lg bg-warning-subtle p-3 text-caption"><p>{t(($) => $.acceptance.criteria_changed)}</p>
           <details><summary className="cursor-pointer">{t(($) => $.acceptance.latest_criteria)}</summary><ol className="mt-2 list-inside list-decimal space-y-2">{definition.items.map((item) => <li key={item.id} className="break-words"><b>{item.title}</b>{item.description && <p className="whitespace-pre-wrap">{item.description}</p>}</li>)}</ol></details>
