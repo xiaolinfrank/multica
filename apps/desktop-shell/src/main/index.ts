@@ -153,8 +153,15 @@ import {
   readStarRuntimeCurrent,
   rollbackStarRuntime,
   shouldAutoUpdateStarRuntime,
+  type StarRuntimeCheckResult,
   type StarRuntimeInstallProgress,
 } from "./star-runtime-installer";
+import {
+  canCheckManagedStarRuntimeUpdate,
+  planManualStarRuntimeFollowUp,
+  resolveStarInstallStateTransition,
+  shouldRunBackgroundStarRuntimeSync,
+} from "./update-coordination";
 import {
   inspectStarCliLink,
   resolveStarCliBinary,
@@ -179,7 +186,6 @@ import {
   resolveEffectiveCanonicalHost,
   resolveNetdProxyEndpointPath,
   shouldAllowOfflineStarAccess,
-  shouldSkipBackgroundLargeDownload,
   shouldUseBootstrapAuth,
 } from "./netd-supervisor";
 import {
@@ -264,6 +270,7 @@ import {
   resolveMacAppBundlePath,
   stageAndLaunchMacUpdate,
   type AvailableUpdate,
+  type UpdateCheckResult,
 } from "./updater";
 import {
   UpdateCheckScheduler,
@@ -361,6 +368,8 @@ let starStatus: StarRuntimeStatus = {
 };
 let starInstallProgress: StarRuntimeInstallProgress | null = null;
 let starInstallInProgress = false;
+let starRuntimeCheckInProgress = false;
+let starRuntimeUpdatePromptOpen = false;
 let starAvailableVersion: string | null = null;
 let lastStarUiUrl: string | null = null;
 let lastNativeConsoleUrl: string | null = null;
@@ -414,8 +423,8 @@ let startupSeedScheduled = false;
 let startupSeedTimer: ReturnType<typeof setTimeout> | null = null;
 let startupSeedReady: Promise<void> | undefined;
 let resolveStartupSeedReady: (() => void) | undefined;
-const STAR_RUNTIME_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
-let starRuntimeUpdateTimer: ReturnType<typeof setInterval> | null = null;
+let startupNetdReady: Promise<void> = Promise.resolve();
+let resolveStartupNetdReady: (() => void) | null = null;
 let dismissedUpdateVersion = "";
 let notifiedUpdateVersion = "";
 let availableUpdateVersion: string | null = null;
@@ -3817,7 +3826,10 @@ function notifyStarRuntimeAutoUpdated(version: string): void {
  * Checks the feed, then downloads, verifies, extracts, switches `current.json`,
  * and restarts the managed runtime.
  */
-async function installStarRuntimeFromStatus(): Promise<StarActionResult> {
+async function installStarRuntimeFromStatus(options?: {
+  showWindowProgress?: boolean;
+  prechecked?: Extract<StarRuntimeCheckResult, { status: "update-available" | "install-available" }>;
+}): Promise<StarActionResult & { version?: string }> {
   const config = currentConfig;
   if (!config || config.star?.enabled !== true) {
     return { ok: false, error: "请先在设置中启用星舵个人助理。" };
@@ -3825,31 +3837,36 @@ async function installStarRuntimeFromStatus(): Promise<StarActionResult> {
   if (starInstallInProgress) {
     return { ok: false, error: "已有一个安装任务正在进行。" };
   }
-  if (starStatus.state === "running") {
-    return { ok: true };
-  }
 
-  starInstallInProgress = true;
-  starStatus = { ...starStatus, state: "installing", error: undefined };
-  reportStarProgress({
-    stage: "checking",
-    percent: null,
-    message: "正在检查星舵运行时更新…",
+  const wasRunning = starStatus.state === "running";
+  const { hideLiveViewDuringInstall } = resolveStarInstallStateTransition({
+    wasRunning,
+    checkStatus: "update-available",
   });
-  layoutViews();
-  void broadcastStarStatus();
+  const runtimeRoot = starRuntimeRoot();
+  starInstallInProgress = true;
 
   try {
-    const check = await checkStarRuntimeUpdate({
-      serverUrl: config.serverUrl,
-      allowSelfSignedCert: config.allowSelfSignedCert,
-      runtimeRoot: starRuntimeRoot(),
-      shellVersion: app.getVersion(),
-      fetchImpl: getMainNetTransport().fetchText,
-      ...(config.star.runtimeManifestPath
-        ? { manifestPath: config.star.runtimeManifestPath }
-        : {}),
+    if (hideLiveViewDuringInstall) {
+      starStatus = { ...starStatus, state: "installing", error: undefined };
+      layoutViews();
+    }
+    reportStarProgress({
+      stage: "checking",
+      percent: null,
+      message: "正在检查星舵运行时更新…",
     });
+    void broadcastStarStatus();
+
+    const prechecked = options?.prechecked;
+    if (prechecked) {
+      // Settings may have changed the installed version while the prompt was open.
+      const current = await readStarRuntimeCurrent(runtimeRoot);
+      if ((current?.version ?? null) !== prechecked.currentVersion) {
+        throw new Error("The installed Star runtime changed. Check for updates again.");
+      }
+    }
+    const check = prechecked ?? await checkConfiguredStarRuntimeUpdate(config, runtimeRoot);
 
     if (check.status === "error") throw new Error(check.error);
     if (check.status === "unsupported-platform") {
@@ -3862,87 +3879,131 @@ async function installStarRuntimeFromStatus(): Promise<StarActionResult> {
     }
     if (check.status === "up-to-date") {
       starAvailableVersion = check.latestVersion;
-      starInstallProgress = {
+      reportStarProgress({
         stage: "ready",
         percent: 100,
         message: `已是最新版本 v${check.currentVersion}。`,
         version: check.currentVersion,
-      };
-      await restartStar();
-      reseedSkillTargetsAfterStarInstall();
-      return { ok: true };
+      });
+      const { restartWhenUpToDate } = resolveStarInstallStateTransition({
+        wasRunning,
+        checkStatus: check.status,
+      });
+      if (restartWhenUpToDate) {
+        await restartStar();
+        reseedSkillTargetsAfterStarInstall();
+      }
+      return { ok: true, version: check.currentVersion };
     }
 
     starAvailableVersion = check.version;
     const result = await installStarRuntime({
-      runtimeRoot: starRuntimeRoot(),
+      runtimeRoot,
       serverUrl: config.serverUrl,
       allowSelfSignedCert: config.allowSelfSignedCert,
       version: check.version,
       target: check.target,
       openStreamImpl: getMainNetTransport().openUpdateStream,
       platform: process.platform,
-      onProgress: reportStarProgress,
+      onProgress: (progress) => {
+        reportStarProgress(progress);
+        if (options?.showWindowProgress && progress.stage !== "ready" && progress.stage !== "error") {
+          const ratio = progress.stage === "downloading" && progress.percent !== null
+            ? progress.percent / 100
+            : 2;
+          setUpdateProgress(mainWindow, ratio, progress.message);
+        }
+      },
     });
     if (!result.ok) throw new Error(result.error);
 
+    reportStarProgress({
+      stage: "ready",
+      percent: 100,
+      message: `星舵运行时已更新至 v${check.version}。`,
+      version: check.version,
+    });
     await restartStar();
     reseedSkillTargetsAfterStarInstall();
-    return { ok: true };
+    return { ok: true, version: check.version };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    starStatus = { ...starStatus, state: "error", error: message };
+    if (!wasRunning) {
+      starStatus = { ...starStatus, state: "error", error: message };
+      layoutViews();
+    }
     reportStarProgress({
       stage: "error",
       percent: null,
       message,
       ...(starAvailableVersion ? { version: starAvailableVersion } : {}),
     });
-    layoutViews();
-    void broadcastStarStatus();
     return { ok: false, error: message };
   } finally {
+    if (options?.showWindowProgress) setUpdateProgress(mainWindow, -1);
     starInstallInProgress = false;
     void broadcastStarStatus();
   }
 }
 
-/**
- * Silent post-startup update check for the managed Star runtime. Runs right
- * after the APP upgrades and on a slow timer. Any failure (offline, no feed,
- * bad digest) leaves the running runtime untouched and stays quiet.
- */
+function checkConfiguredStarRuntimeUpdate(
+  config: ShellConfig,
+  runtimeRoot = starRuntimeRoot(),
+): Promise<StarRuntimeCheckResult> {
+  return checkStarRuntimeUpdate({
+    serverUrl: config.serverUrl,
+    allowSelfSignedCert: config.allowSelfSignedCert,
+    runtimeRoot,
+    shellVersion: app.getVersion(),
+    fetchImpl: getMainNetTransport().fetchText,
+    ...(config.star?.runtimeManifestPath
+      ? { manifestPath: config.star.runtimeManifestPath }
+      : {}),
+  });
+}
+
+/** Checks the managed runtime after a shell upgrade or a successful scheduled shell check. */
 async function autoCheckAndUpdateStarRuntime(
   reason: "app-upgrade" | "scheduled",
+  shellCheckStatus: UpdateCheckResult["status"] = "up-to-date",
 ): Promise<void> {
+  if (reason === "app-upgrade") await startupNetdReady;
   const config = currentConfig;
   if (!config || config.star?.enabled !== true) return;
-  if ((config.star.mode ?? "local") !== "local") return;
-  if (starInstallInProgress) return;
-  const transportState = currentNetworkTransportState();
-  if (shouldSkipBackgroundLargeDownload(transportState)) {
-    console.log(
-      `[desktop-shell] Star runtime background auto-update (${reason}) skipped while connected via DERP relay.`,
-    );
-    return;
-  }
+  if (starInstallInProgress || starRuntimeCheckInProgress || starRuntimeUpdatePromptOpen) return;
 
-  const runtimeRoot = starRuntimeRoot();
+  starRuntimeCheckInProgress = true;
   try {
-    if ((await readStarRuntimeCurrent(runtimeRoot)) === null) return;
+    const runtimeRoot = starRuntimeRoot();
+    let check: StarRuntimeCheckResult;
+    try {
+      const installed = await readStarRuntimeCurrent(runtimeRoot);
+      if (currentConfig !== config || !shouldRunBackgroundStarRuntimeSync({
+        shellCheckStatus,
+        starEnabled: config.star.enabled,
+        starMode: config.star.mode ?? "local",
+        ...(config.star.autoUpdate !== undefined ? { autoUpdate: config.star.autoUpdate } : {}),
+        currentlyInstalled: installed !== null,
+        installInProgress: starInstallInProgress || updateInProgress,
+        checkInProgress: checkInProgress || starRuntimeUpdatePromptOpen,
+        networkState: currentNetworkTransportState(),
+      })) return;
 
-    const check = await checkStarRuntimeUpdate({
-      serverUrl: config.serverUrl,
-      allowSelfSignedCert: config.allowSelfSignedCert,
-      runtimeRoot,
-      shellVersion: app.getVersion(),
-      fetchImpl: getMainNetTransport().fetchText,
-      ...(config.star.runtimeManifestPath
-        ? { manifestPath: config.star.runtimeManifestPath }
-        : {}),
-    });
+      check = await checkConfiguredStarRuntimeUpdate(config, runtimeRoot);
+    } finally {
+      starRuntimeCheckInProgress = false;
+    }
+    if (check.status === "error") {
+      console.warn(`[desktop-shell] Star runtime auto-update (${reason}) check failed: ${check.error}`);
+      return;
+    }
 
     if (
+      currentConfig !== config ||
+      checkInProgress ||
+      starRuntimeUpdatePromptOpen ||
+      updatePromptOpen ||
+      availableUpdateVersion !== null ||
       !shouldAutoUpdateStarRuntime({
         starEnabled: true,
         mode: config.star.mode ?? "local",
@@ -3951,7 +4012,7 @@ async function autoCheckAndUpdateStarRuntime(
           : {}),
         currentlyInstalled: true,
         checkStatus: check.status,
-        installInProgress: starInstallInProgress,
+        installInProgress: starInstallInProgress || updateInProgress,
         networkState: currentNetworkTransportState(),
       }) ||
       check.status !== "update-available"
@@ -3960,15 +4021,14 @@ async function autoCheckAndUpdateStarRuntime(
     }
 
     starInstallInProgress = true;
-    starAvailableVersion = check.version;
-    reportStarProgress({
-      stage: "downloading",
-      percent: null,
-      message: `正在自动更新星舵运行时至 v${check.version}…`,
-      version: check.version,
-    });
-
     try {
+      starAvailableVersion = check.version;
+      reportStarProgress({
+        stage: "downloading",
+        percent: null,
+        message: `正在自动更新星舵运行时至 v${check.version}…`,
+        version: check.version,
+      });
       const result = await installStarRuntime({
         runtimeRoot,
         serverUrl: config.serverUrl,
@@ -3977,16 +4037,19 @@ async function autoCheckAndUpdateStarRuntime(
         target: check.target,
         openStreamImpl: getMainNetTransport().openUpdateStream,
         platform: process.platform,
+        onProgress: reportStarProgress,
       });
-      // A failed download/extract leaves the running runtime untouched.
-      if (!result.ok) return;
+      if (!result.ok) {
+        console.warn(`[desktop-shell] Star runtime auto-update (${reason}) failed: ${result.error}`);
+        return;
+      }
 
-      starInstallProgress = {
+      reportStarProgress({
         stage: "ready",
         percent: 100,
         message: `星舵运行时已更新至 v${check.version}。`,
         version: check.version,
-      };
+      });
       // Restarting runs HelixHelm's built-in skill seeding before OpenClaw
       // starts, so built-in and bundled skills are refreshed together.
       await restartStar();
@@ -4001,26 +4064,8 @@ async function autoCheckAndUpdateStarRuntime(
       void broadcastStarStatus();
     }
   } catch (error) {
-    console.warn("[desktop-shell] Star runtime auto-update skipped:", error);
+    console.warn(`[desktop-shell] Star runtime auto-update (${reason}) failed:`, error);
   }
-}
-
-function clearStarRuntimeUpdateTimer(): void {
-  if (!starRuntimeUpdateTimer) return;
-  clearInterval(starRuntimeUpdateTimer);
-  starRuntimeUpdateTimer = null;
-}
-
-/** Starts the slow background auto-update check for packaged/opted-in builds. */
-function scheduleStarRuntimeUpdateTimer(): void {
-  clearStarRuntimeUpdateTimer();
-  if (!app.isPackaged && process.env.BAYCLAW_CHECK_UPDATES_ON_START !== "1") {
-    return;
-  }
-  starRuntimeUpdateTimer = setInterval(() => {
-    void autoCheckAndUpdateStarRuntime("scheduled");
-  }, STAR_RUNTIME_UPDATE_INTERVAL_MS);
-  starRuntimeUpdateTimer.unref();
 }
 
 /** Switches the managed Star to attach to an already installed HelixHelm. */
@@ -4450,12 +4495,12 @@ function createMainWindow(
 
   // Mount only the active tab eagerly so cold-start speed matches single-tab.
   const initialTab = bayclawTabs.getActiveTab() ?? bayclawTabs.getTabs()[0] ?? null;
-  const initialBayClawView = initialTab
-    ? createBayClawTabView(win, initialTab, config, {
-        loadNow: true,
-        onFirstLoad: reveal,
-      })
-    : null;
+  if (initialTab) {
+    createBayClawTabView(win, initialTab, config, {
+      loadNow: true,
+      onFirstLoad: reveal,
+    });
+  }
 
   if (railVisible) ensureRailView(win);
 
@@ -4465,7 +4510,7 @@ function createMainWindow(
 
   layoutViews();
   setActiveView(activeView);
-  if (initialBayClawView) scheduleStartupUpdateCheck(initialBayClawView.webContents);
+  scheduleStartupUpdateCheck();
   if (bayclawAuthUnlocked) {
     starServicesStarted = true;
     void startLocalAgents(config);
@@ -4952,6 +4997,64 @@ function notifyBackgroundUpdateAvailable(
   notification.show();
 }
 
+async function showManualStarRuntimeFollowUp(
+  config: ShellConfig,
+  shellVersion: string,
+  starCheck: StarRuntimeCheckResult | null,
+): Promise<void> {
+  const plan = planManualStarRuntimeFollowUp({ appName: APP_NAME, shellVersion, starCheck });
+  if (plan.kind === "show-up-to-date") {
+    await showMessageBox({
+      type: "info",
+      title: plan.title,
+      message: plan.message,
+      ...(plan.detail ? { detail: plan.detail } : {}),
+      buttons: ["OK"],
+    });
+    return;
+  }
+
+  starRuntimeUpdatePromptOpen = true;
+  try {
+    const { response } = await showMessageBox({
+      type: "info",
+      title: plan.title,
+      message: plan.message,
+      detail: plan.detail,
+      buttons: ["Update & Restart Star", "Later"],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (response !== 0 || currentConfig !== config || starCheck?.status !== "update-available") return;
+
+    const result = await installStarRuntimeFromStatus({
+      showWindowProgress: true,
+      prechecked: starCheck,
+    });
+    if (result.ok) {
+      const version = result.version ?? plan.version;
+      notifyStarRuntimeAutoUpdated(version);
+      await showMessageBox({
+        type: "info",
+        title: `${APP_NAME} update`,
+        message: `Star runtime updated to v${version}.`,
+        buttons: ["OK"],
+      });
+    } else {
+      await showMessageBox({
+        type: "error",
+        title: `${APP_NAME} could not update Star runtime`,
+        message: "Star runtime could not be downloaded or installed.",
+        ...(result.error ? { detail: result.error } : {}),
+        buttons: ["OK"],
+      });
+    }
+  } finally {
+    starRuntimeUpdatePromptOpen = false;
+  }
+}
+
 async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
   if (updateInProgress) {
     if (options.manual) {
@@ -4964,8 +5067,20 @@ async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
     }
     return;
   }
-  if (checkInProgress) return;
+  if (starInstallInProgress) {
+    if (options.manual) {
+      await showMessageBox({
+        type: "info",
+        title: `${APP_NAME} update`,
+        message: "Star runtime is already being updated.",
+        buttons: ["OK"],
+      });
+    }
+    return;
+  }
+  if (checkInProgress || starRuntimeUpdatePromptOpen) return;
   checkInProgress = true;
+  let postCheckAction: (() => Promise<void>) | null = null;
 
   try {
     const config = currentConfig;
@@ -5018,21 +5133,28 @@ async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
         }
         return;
 
-      case "up-to-date":
+      case "up-to-date": {
         if (availableUpdateVersion !== null || pendingUpdatePrompt !== null) {
           availableUpdateVersion = null;
           pendingUpdatePrompt = null;
           refreshTray();
         }
-        if (options.manual) {
-          await showMessageBox({
-            type: "info",
-            title: `${APP_NAME} update`,
-            message: `${APP_NAME} v${result.currentVersion} is up to date.`,
-            buttons: ["OK"],
-          });
+        if (config !== currentConfig) return;
+        if (!options.manual) {
+          if (config.star?.enabled === true && (config.star.mode ?? "local") === "local") {
+            postCheckAction = () => autoCheckAndUpdateStarRuntime("scheduled", result.status);
+          }
+          break;
         }
-        return;
+
+        const currentlyInstalled = (await readStarRuntimeCurrent(starRuntimeRoot())) !== null;
+        const starCheck = canCheckManagedStarRuntimeUpdate(config, { currentlyInstalled })
+          ? await checkConfiguredStarRuntimeUpdate(config)
+          : null;
+        postCheckAction = () =>
+          showManualStarRuntimeFollowUp(config, result.currentVersion, starCheck);
+        break;
+      }
 
       case "unsupported-platform":
         if (options.manual) {
@@ -5076,6 +5198,15 @@ async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
   } finally {
     checkInProgress = false;
   }
+
+  const followUp = postCheckAction;
+  if (followUp) {
+    if (options.manual) {
+      await followUp();
+    } else {
+      void followUp();
+    }
+  }
 }
 
 /**
@@ -5083,11 +5214,9 @@ async function runUpdateCheck(options: { manual: boolean }): Promise<void> {
  * hours (plus on system wake) so tray-resident sessions still discover updates.
  * Development checkouts stay quiet unless explicitly opted in.
  */
-function scheduleStartupUpdateCheck(contents: WebContents): void {
+function scheduleStartupUpdateCheck(): void {
   if (!app.isPackaged && process.env.BAYCLAW_CHECK_UPDATES_ON_START !== "1") return;
-  contents.once("did-finish-load", () => {
-    updateScheduler.start();
-  });
+  updateScheduler.start();
 }
 
 function stopUpdateScheduler(): void {
@@ -5114,7 +5243,6 @@ async function applyConfig(config: ShellConfig): Promise<void> {
   applyUnreadBadge();
 
   stopUpdateScheduler();
-  clearStarRuntimeUpdateTimer();
   if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
   setupWindow = null;
 
@@ -5151,7 +5279,6 @@ async function applyConfig(config: ShellConfig): Promise<void> {
     clearStartupSeedTimer();
     void runStartupAutoSeed();
   }
-  scheduleStarRuntimeUpdateTimer();
 }
 
 function registerIpcHandlers(): void {
@@ -5388,16 +5515,7 @@ function registerIpcHandlers(): void {
     if (!config) {
       return { ok: false, status: "error", error: "No server is configured yet." };
     }
-    const result = await checkStarRuntimeUpdate({
-      serverUrl: config.serverUrl,
-      allowSelfSignedCert: config.allowSelfSignedCert,
-      runtimeRoot: starRuntimeRoot(),
-      shellVersion: app.getVersion(),
-      fetchImpl: getMainNetTransport().fetchText,
-      ...(config.star?.runtimeManifestPath
-        ? { manifestPath: config.star.runtimeManifestPath }
-        : {}),
-    });
+    const result = await checkConfiguredStarRuntimeUpdate(config);
     if (result.status === "error") {
       return { ok: false, status: result.status, error: result.error };
     }
@@ -7824,17 +7942,26 @@ async function start(): Promise<void> {
   // Start the loopback AI proxy eagerly so it is ready before Star launches.
   await ensureLocalAiProxyStarted();
 
+  if (loaded.config) {
+    startupNetdReady = new Promise<void>((resolve) => {
+      resolveStartupNetdReady = resolve;
+    });
+  }
   scheduleStartupAutoSeed();
 
   if (loaded.config) {
     currentConfig = loaded.config;
-    await startOrReconcileNetd(loaded.config);
+    try {
+      await startOrReconcileNetd(loaded.config);
+    } finally {
+      resolveStartupNetdReady?.();
+      resolveStartupNetdReady = null;
+    }
     startManagedCapabilities();
     startStarMemoryMonitor(loaded.config);
     const initialAuthUnlocked = await probeInitialBayClawAuth(loaded.config);
     createMainWindow(loaded.config, initialAuthUnlocked);
     refreshTray();
-    scheduleStarRuntimeUpdateTimer();
     void ensureCollabSpaceHost();
     flushPendingProtocolPaths();
     return;
@@ -7896,7 +8023,6 @@ if (!gotSingleInstanceLock) {
       powerMonitor.removeListener("unlock-screen", onScreenUnlock);
     }
     clearStartupSeedTimer();
-    clearStarRuntimeUpdateTimer();
     destroyTray();
   });
 

@@ -478,8 +478,19 @@ until the window is shown again. Clicking `Later` suppresses automatic prompts
 for that version until a newer one ships. Set `BAYCLAW_CHECK_UPDATES_ON_START=1`
 to enable automatic checks in a development build (and optionally
 `BAYCLAW_UPDATE_CHECK_INTERVAL_MS` to tune the periodic cadence, minimum
-`60000` ms). `Check for Updates…` in the app or tray menu always checks on
-demand and reports the result.
+`60000` ms).
+
+When the shell is up to date, the same startup, periodic, and wake checks can
+update an already installed, managed local Star runtime in the background.
+Background Star updates respect the automatic-update setting and skip downloads
+over a DERP relay. After a shell upgrade, Star also gets a check once the
+startup network setup finishes.
+
+`Check for Updates…` in the app or tray menu checks on demand. When the shell
+is up to date, it also checks the installed, managed local Star runtime and
+asks before downloading an update and restarting Star. On-demand checks are
+available even if automatic Star updates are disabled or the connection uses a
+DERP relay.
 
 ## `bayclaw-open://` protocol
 
