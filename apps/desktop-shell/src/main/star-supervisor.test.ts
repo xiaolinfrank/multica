@@ -1530,4 +1530,55 @@ describe("StarSupervisor Windows teardown", () => {
       { pid: 2000, platform: "win32", force: true },
     ]);
   });
+
+  it("waits for /readyz 200 instead of falling through to /healthz while gateway returns 503", async () => {
+    let readyzCalls = 0;
+    const seenUrls: string[] = [];
+    const ok = await waitForStarHealth({
+      urls: [
+        "http://127.0.0.1:19889/readyz",
+        "http://127.0.0.1:19889/healthz",
+      ],
+      timeoutMs: 5000,
+      pollIntervalMs: 1,
+      sleep: async () => undefined,
+      fetchImpl: async (url) => {
+        seenUrls.push(url);
+        if (url.endsWith("/readyz")) {
+          readyzCalls += 1;
+          return { status: readyzCalls < 3 ? 503 : 200 };
+        }
+        return { status: 200 };
+      },
+    });
+    expect(ok).toBe(true);
+    expect(readyzCalls).toBe(3);
+    expect(seenUrls).toEqual([
+      "http://127.0.0.1:19889/readyz",
+      "http://127.0.0.1:19889/readyz",
+      "http://127.0.0.1:19889/readyz",
+    ]);
+  });
+
+  it("falls through to /healthz when an older gateway answers 404 on /readyz", async () => {
+    const seenUrls: string[] = [];
+    const ok = await waitForStarHealth({
+      urls: [
+        "http://127.0.0.1:19889/readyz",
+        "http://127.0.0.1:19889/healthz",
+      ],
+      timeoutMs: 5000,
+      pollIntervalMs: 1,
+      sleep: async () => undefined,
+      fetchImpl: async (url) => {
+        seenUrls.push(url);
+        return { status: url.endsWith("/readyz") ? 404 : 200 };
+      },
+    });
+    expect(ok).toBe(true);
+    expect(seenUrls).toEqual([
+      "http://127.0.0.1:19889/readyz",
+      "http://127.0.0.1:19889/healthz",
+    ]);
+  });
 });

@@ -20,6 +20,8 @@ export const DEFAULT_GATEWAY_PORT = 19889;
 export const DEFAULT_PROBE_TIMEOUT_MS = 2500;
 export const DEFAULT_HEALTH_TIMEOUT_MS = 20_000;
 export const DEFAULT_WIN32_HEALTH_TIMEOUT_MS = 180_000;
+export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
+export const DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS = 65_000;
 export const DEFAULT_HEALTH_POLL_INTERVAL_MS = 250;
 export const DEFAULT_STOP_TIMEOUT_MS = 8_000;
 
@@ -793,7 +795,7 @@ export async function requestHostHandshake(
   workbenchOrigin: string,
   token: string,
   fetchImpl: StarFetch = defaultFetch,
-  timeoutMs = 5000,
+  timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS,
   ownerIdentity?: StarOwnerIdentity,
 ): Promise<HostHandshakeResult> {
   const origin = normalizeHandshakeOrigin(workbenchOrigin);
@@ -1187,7 +1189,17 @@ export async function waitForStarHealth(
           method: "GET",
           signal: controller.signal,
         });
-        if (typeof response?.status === "number") return true;
+        if (typeof response?.status === "number") {
+          if (url.endsWith("/readyz")) {
+            if (response.status >= 200 && response.status < 300) return true;
+            // OpenClaw answers 503 on /readyz while startup-sidecars / plugins
+            // are still initializing; do not fall through to /healthz early.
+            if (response.status === 503) break;
+            // Older gateways without /readyz answer 404; fall through.
+            continue;
+          }
+          return true;
+        }
       } catch {
         // The service may still be booting; keep polling.
       } finally {
@@ -1308,6 +1320,7 @@ export interface StarSupervisorOptions {
   randomBytes?: (size: number) => Buffer;
   detectInstance?: typeof detectExistingHelixHelm;
   healthTimeoutMs?: number;
+  handshakeTimeoutMs?: number;
   healthPollIntervalMs?: number;
   stopTimeoutMs?: number;
   safeStorage?: StarSafeStorageLike;
@@ -1364,6 +1377,7 @@ export class StarSupervisor {
   private readonly randomBytes: (size: number) => Buffer;
   private readonly detectInstance: typeof detectExistingHelixHelm;
   private readonly healthTimeoutMs: number;
+  private readonly handshakeTimeoutMs: number;
   private readonly healthPollIntervalMs: number;
   private readonly stopTimeoutMs: number;
   private readonly beforeStartManagedRuntime?: () => Promise<void>;
@@ -1408,6 +1422,11 @@ export class StarSupervisor {
       (this.platform === "win32"
         ? DEFAULT_WIN32_HEALTH_TIMEOUT_MS
         : DEFAULT_HEALTH_TIMEOUT_MS);
+    this.handshakeTimeoutMs =
+      options.handshakeTimeoutMs ??
+      (this.platform === "win32"
+        ? DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS
+        : DEFAULT_HANDSHAKE_TIMEOUT_MS);
     this.healthPollIntervalMs =
       options.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
     this.stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
@@ -1453,7 +1472,7 @@ export class StarSupervisor {
       `http://127.0.0.1:${this.status.workbenchPort}`,
       this.hostAuthToken,
       this.fetchImpl,
-      undefined,
+      this.handshakeTimeoutMs,
       ownerIdentity,
     );
   }
@@ -1707,6 +1726,7 @@ export class StarSupervisor {
     const gatewayHealthy = await waitForStarHealth({
       fetchImpl: this.fetchImpl,
       urls: [
+        `http://127.0.0.1:${ports.gatewayPort}/readyz`,
         `http://127.0.0.1:${ports.gatewayPort}/healthz`,
         `http://127.0.0.1:${ports.gatewayPort}/`,
         `http://127.0.0.1:${ports.gatewayPort}/health`,
@@ -1747,6 +1767,7 @@ export class StarSupervisor {
       workbenchOrigin,
       token,
       this.fetchImpl,
+      this.handshakeTimeoutMs,
     );
     const entryUrl = handshake.ok
       ? (handshake.starUiUrl ?? handshake.browserUrl)
