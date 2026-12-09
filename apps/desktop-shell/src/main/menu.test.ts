@@ -222,6 +222,31 @@ describe("buildApplicationMenuTemplate on Windows and Linux", () => {
   }
 });
 
+describe("system permissions menu item", () => {
+  it.each([
+    ["darwin", "Server Settings…"],
+    ["win32", "Sync Unified Login…"],
+    ["linux", "Sync Unified Login…"],
+  ] as const)("places the optional action in the expected position on %s", (platform, preceding) => {
+    const openSystemPermissions = vi.fn();
+    const actions = { ...createActions(), syncUnifiedLogin: vi.fn() };
+    const build = (wired: boolean) => findMenu(buildApplicationMenuTemplate({
+      platform,
+      appName: "BayClaw",
+      actions: wired ? { ...actions, openSystemPermissions } : actions,
+    }), "BayClaw");
+    expect(submenuOf(build(false)).some((item) => item.label === "System Permissions…")).toBe(false);
+    const menu = build(true);
+    const labels = submenuOf(menu).map((item) => item.label);
+    expect(labels[labels.indexOf(preceding) + 1]).toBe("System Permissions…");
+    if (platform !== "darwin") {
+      expect(labels[labels.indexOf("Server Settings…") + 1]).toBe("Check for Updates…");
+    }
+    invoke(findItem(menu, "System Permissions…"));
+    expect(openSystemPermissions).toHaveBeenCalledOnce();
+  });
+});
+
 describe("unified login menu item", () => {
   it("appears right after Sync CLI & Agent Skills when wired", () => {
     const syncUnifiedLogin = vi.fn();

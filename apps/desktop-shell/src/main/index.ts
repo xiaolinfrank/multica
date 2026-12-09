@@ -48,6 +48,7 @@ import type {
   PtyAttachResult,
   RenameSpaceRequest,
   RenameTabRequest,
+  SettingsSectionId,
   ShellChromeTheme,
   ShellConfig,
   ShellInfo,
@@ -179,6 +180,13 @@ import { LocalAiProxy, type LocalAiProxyUpstreamConfig } from "./local-ai-proxy"
 import { getStarVoiceAvailability, ManagedCapabilitiesController } from "./managed-capabilities";
 import { StarVoiceBridge } from "./star-voice-bridge";
 import { createMicPermission } from "./mic-permission";
+import {
+  createSystemPermissionsController,
+  detectAdHocSignature,
+  pathExists,
+  probePathReadable,
+  runAutomationCheck,
+} from "./system-permissions";
 import {
   NetdSupervisor,
   buildCanonicalServerUrl,
@@ -380,12 +388,48 @@ let localAiProxyStartPromise: Promise<number | null> | null = null;
 let lastManagedAiUpstream: LocalAiProxyUpstreamConfig | null = null;
 let managedCapabilities: ManagedCapabilitiesController | null = null;
 const starVoiceBridge = new StarVoiceBridge();
+function openSystemSettingsUrl(url: string): Promise<void> {
+  // Permission helpers select fixed OS settings URLs from their allowlists.
+  // eslint-disable-next-line no-restricted-syntax
+  return shell.openExternal(url);
+}
+
 const micPermission = createMicPermission({
   platform: process.platform,
   systemPreferences,
-  // The permission helper selects a fixed OS settings URL.
-  // eslint-disable-next-line no-restricted-syntax
-  openExternal: (url) => shell.openExternal(url),
+  openExternal: openSystemSettingsUrl,
+});
+const systemPermissions = createSystemPermissionsController({
+  platform: process.platform,
+  homeDir: os.homedir(),
+  micPermission,
+  systemPreferences,
+  openExternal: openSystemSettingsUrl,
+  getNetworkSnapshot: currentNetworkTransportSnapshot,
+  probeNetwork: async () => netdSupervisor?.probeNow() ?? currentNetworkTransportSnapshot(),
+  getStarMode: () => currentConfig?.star?.mode ?? null,
+  getHerdrHostHint: () =>
+    currentConfig?.herdr?.enabled !== false && localAgents?.herdrAppAvailable === true
+      ? "若本机编排服务（hc）由独立 Herdr 应用或外部终端率先启动，派发出的 Agent 将继承对应终端应用的系统权限，而非 BayClaw。"
+      : null,
+  detectIsAdHocSigned: () => process.platform === "darwin" && app.isPackaged
+    ? detectAdHocSignature(process.execPath)
+    : Promise.resolve(null),
+  isNotificationSupported: () => Notification.isSupported(),
+  sendTestNotification: async () => {
+    if (!Notification.isSupported()) return { ok: false, message: "此系统不支持桌面通知。" };
+    const notification = new Notification({ title: APP_NAME, body: "这是一条系统权限测试通知。" });
+    const release = (): void => { activeNotifications.delete(notification); };
+    notification.once("close", release);
+    notification.once("click", release);
+    notification.once("failed", release);
+    rememberActiveNotification(notification);
+    notification.show();
+    return { ok: true, message: "已发送测试通知，请查看系统通知中心。" };
+  },
+  pathExists,
+  probePathReadable,
+  runAutomationCheck,
 });
 let starMemoryMonitor: StarMemoryMonitor | null = null;
 let netdSupervisor: NetdSupervisor | null = null;
@@ -405,6 +449,7 @@ const UNIFIED_AUTH_RENEW_INTERVAL_MS = 6 * 60 * 60 * 1000;
 let startupViewResolved = false;
 let lastDesktopView: DesktopViewId | null = null;
 let setupWindow: BrowserWindow | null = null;
+let setupWindowOpening: Promise<void> | null = null;
 let windowStateFile = "";
 let ipcRegistered = false;
 let checkInProgress = false;
@@ -1062,7 +1107,8 @@ function isTrustedSetupSender(
   return (
     !!setupWindow &&
     !setupWindow.isDestroyed() &&
-    event.sender === setupWindow.webContents
+    event.sender === setupWindow.webContents &&
+    event.senderFrame === event.sender.mainFrame
   );
 }
 
@@ -1491,7 +1537,7 @@ function startStarMemoryMonitor(config: ShellConfig): void {
       notification.on("failed", release);
       notification.on("click", () => {
         release();
-        void showSetupWindow();
+        void showSetupWindow({ section: "star" });
       });
       rememberActiveNotification(notification);
       notification.show();
@@ -1520,7 +1566,7 @@ async function syncStarMemoryBeforeStarStart(config: ShellConfig): Promise<void>
 }
 
 function requireStarMemoryMonitor(event: Electron.IpcMainInvokeEvent): StarMemoryMonitor {
-  if (!isTrustedSetupSender(event) || event.senderFrame !== event.sender.mainFrame) {
+  if (!isTrustedSetupSender(event)) {
     throw new Error("设置窗口未获授权。");
   }
   if (!starMemoryMonitor) throw new Error("共享记忆尚未就绪。");
@@ -2239,7 +2285,10 @@ function refreshTray(): void {
             void runUpdateCheck({ manual: true });
           },
           openServerSettings: () => {
-            void showSetupWindow();
+            void showSetupWindow({ section: "network" });
+          },
+          openSystemPermissions: () => {
+            void showSetupWindow({ section: "permissions" });
           },
           syncUnifiedLogin: () => {
             void unifiedAuth?.syncFromSession().catch(() => undefined);
@@ -2631,7 +2680,7 @@ function showLoadFailure(
             void contents.loadURL(retryUrl).catch(() => undefined);
           }
         } else if (result.response === 1) {
-          void showSetupWindow();
+          void showSetupWindow({ section: "network" });
         } else {
           // Never park a window that failed to load in the tray.
           win.destroy();
@@ -4533,13 +4582,25 @@ function createChildWindow(url: string): BrowserWindow {
   return win;
 }
 
-async function showSetupWindow(): Promise<void> {
+async function showSetupWindow(options?: { section?: SettingsSectionId }): Promise<void> {
+  if (setupWindowOpening) await setupWindowOpening;
   if (setupWindow && !setupWindow.isDestroyed()) {
     setupWindow.show();
     setupWindow.focus();
+    if (options?.section) {
+      setupWindow.webContents.send("shell:setup-select-section", options.section);
+    }
     return;
   }
 
+  const initialSection = options?.section ?? (currentConfig ? "account" : "network");
+  setupWindowOpening = createSetupWindow(initialSection).finally(() => {
+    setupWindowOpening = null;
+  });
+  await setupWindowOpening;
+}
+
+async function createSetupWindow(initialSection: SettingsSectionId): Promise<void> {
   let pagePath: string;
   try {
     pagePath = await writeSetupPageFile(app.getPath("userData"));
@@ -4551,17 +4612,22 @@ async function showSetupWindow(): Promise<void> {
     return;
   }
 
-  const workAreaHeight = screen.getPrimaryDisplay().workArea.height;
-  const setupHeight = Math.min(820, Math.max(640, workAreaHeight - 60));
+  const { width: workAreaWidth, height: workAreaHeight } = screen.getPrimaryDisplay().workArea;
+  const setupWidth = Math.min(940, Math.max(840, workAreaWidth - 80));
+  const setupHeight = Math.min(720, Math.max(600, workAreaHeight - 80));
 
   const win = new BrowserWindow({
-    width: 600,
+    width: setupWidth,
     height: setupHeight,
-    minWidth: 520,
-    minHeight: 560,
+    minWidth: 740,
+    minHeight: 540,
     resizable: true,
-    minimizable: false,
-    maximizable: false,
+    minimizable: true,
+    maximizable: true,
+    ...(process.platform === "darwin" ? {
+      titleBarStyle: "hiddenInset",
+      trafficLightPosition: { x: 16, y: 16 },
+    } : {}),
     show: false,
     title: `${APP_NAME} — Settings`,
     backgroundColor: getShellThemePalette(effectiveChromeTheme()).setupBg,
@@ -4572,15 +4638,30 @@ async function showSetupWindow(): Promise<void> {
   win.on("closed", () => {
     if (setupWindow === win) setupWindow = null;
   });
+  win.on("focus", () => {
+    win.webContents.send("shell:setup-window-focused");
+  });
 
   // The settings page is local and static: it may not navigate away or open
   // windows, even if its own markup were ever compromised.
   win.webContents.on("will-navigate", (event) => event.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
-  await win.loadFile(pagePath);
+  try {
+    await win.loadFile(pagePath);
+  } catch (error) {
+    if (!win.isDestroyed()) {
+      win.destroy();
+      dialog.showErrorBox(
+        `${APP_NAME} setup failed`,
+        `Could not load the settings page: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return;
+  }
   if (!win.isDestroyed()) {
     syncLocalPageTheme(win.webContents);
+    win.webContents.send("shell:setup-select-section", initialSection);
     win.show();
   }
 }
@@ -5448,7 +5529,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("shell:setup-get", (event): ShellConfig | null => {
-    if (!setupWindow || event.sender !== setupWindow.webContents) return null;
+    if (!isTrustedSetupSender(event)) return null;
     if (!currentConfig) return null;
     return { ...currentConfig };
   });
@@ -5456,7 +5537,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     "shell:setup-save",
     async (event, payload: unknown): Promise<{ ok: boolean; error?: string }> => {
-      if (!setupWindow || event.sender !== setupWindow.webContents) {
+      if (!isTrustedSetupSender(event)) {
         return { ok: false, error: "This window may not change the configuration." };
       }
       const validated = validateShellConfigPayload(payload);
@@ -5491,7 +5572,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     "shell:setup-detect-star",
     async (event) => {
-      if (!setupWindow || event.sender !== setupWindow.webContents) {
+      if (!isTrustedSetupSender(event)) {
         return {
           found: false,
           instanceDir: "",
@@ -5508,7 +5589,7 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle("shell:setup-check-star", async (event) => {
-    if (!setupWindow || event.sender !== setupWindow.webContents) {
+    if (!isTrustedSetupSender(event)) {
       return { ok: false, status: "error", error: "This window may not check the runtime." };
     }
     const config = currentConfig;
@@ -5567,14 +5648,14 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("shell:setup-install-star", async (event) => {
-    if (!setupWindow || event.sender !== setupWindow.webContents) {
+    if (!isTrustedSetupSender(event)) {
       return { ok: false, error: "This window may not install the runtime." };
     }
     return installStarRuntimeFromStatus();
   });
 
   ipcMain.handle("shell:setup-rollback-star", async (event) => {
-    if (!setupWindow || event.sender !== setupWindow.webContents) {
+    if (!isTrustedSetupSender(event)) {
       return { ok: false, error: "This window may not roll back the runtime." };
     }
     return rollbackStarRuntimeFromStatus();
@@ -5622,7 +5703,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("star-status:open-settings", (event): void => {
     if (!isTrustedStarStatusSender(event)) return;
-    void showSetupWindow();
+    void showSetupWindow({ section: "star" });
   });
 
   ipcMain.handle(
@@ -5748,19 +5829,40 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.handle("chrome:open-settings", (event): void => {
-    if (!senderMatchesView(event.sender, railView)) return;
-    void showSetupWindow();
+  ipcMain.handle("chrome:open-settings", (event, section?: unknown): void => {
+    if (!senderMatchesView(event.sender, railView) || event.senderFrame !== event.sender.mainFrame) return;
+    if (section === undefined) {
+      void showSetupWindow();
+    } else if (section === "account" || section === "star" || section === "permissions" || section === "network") {
+      void showSetupWindow({ section });
+    }
   });
 
-  // The rail account entry opens login when signed out, else Settings.
+  // The rail account entry opens login when signed out, else the Account section in Settings.
   ipcMain.handle("chrome:open-account", (event): void => {
-    if (!senderMatchesView(event.sender, railView)) return;
+    if (!senderMatchesView(event.sender, railView) || event.senderFrame !== event.sender.mainFrame) return;
     if (unifiedAuthSnapshot().status === "signed_in") {
-      void showSetupWindow();
+      void showSetupWindow({ section: "account" });
       return;
     }
     openTeamLogin();
+  });
+
+  ipcMain.handle("setup:get-system-permissions", (event) => {
+    if (!isTrustedSetupSender(event)) return null;
+    return systemPermissions.getSnapshot();
+  });
+  ipcMain.handle("setup:request-permission", (event, id: unknown) => {
+    if (!isTrustedSetupSender(event)) return null;
+    return systemPermissions.requestPermission(id);
+  });
+  ipcMain.handle("setup:test-permission", (event, id: unknown) => {
+    if (!isTrustedSetupSender(event)) return null;
+    return systemPermissions.testPermission(id);
+  });
+  ipcMain.handle("setup:open-permission-settings", (event, id: unknown) => {
+    if (!isTrustedSetupSender(event)) return null;
+    return systemPermissions.openPermissionSettings(id);
   });
 
   // Settings: read and manage the unified account.
@@ -5823,7 +5925,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("setup:get-star-memory", (event): StarMemorySnapshot | null => {
-    if (!isTrustedSetupSender(event) || event.senderFrame !== event.sender.mainFrame) return null;
+    if (!isTrustedSetupSender(event)) return null;
     return starMemoryMonitor?.getSnapshot() ?? null;
   });
   ipcMain.handle("setup:probe-star-memory", (event) =>
@@ -5893,6 +5995,23 @@ function registerIpcHandlers(): void {
   );
 
   // Star bridge: reachable only from the Star view on a trusted Star origin.
+  ipcMain.handle("star:open-system-permissions", async (event) => {
+    if (!isTrustedStarSender(event)) return { ok: false };
+    await showSetupWindow({ section: "permissions" });
+    return { ok: true };
+  });
+  ipcMain.handle("star:get-wechat-disk-access-hint", (event) => {
+    if (!isTrustedStarSender(event)) {
+      return {
+        platform: process.platform,
+        wechatInstalled: false,
+        readable: true,
+        needsPermission: false,
+        message: "",
+      };
+    }
+    return systemPermissions.checkWechatDiskAccess();
+  });
   ipcMain.handle("star:window-attention-get", (event): StarWindowAttention => ({
     attended: isTrustedStarSender(event) && activeView === "star" && windowForeground(mainWindow),
   }));
@@ -7847,6 +7966,9 @@ function buildApplicationMenu(): void {
     actions: {
       openServerSettings: () => {
         void showSetupWindow();
+      },
+      openSystemPermissions: () => {
+        void showSetupWindow({ section: "permissions" });
       },
       checkForUpdates: () => {
         void runUpdateCheck({ manual: true });

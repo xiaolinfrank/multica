@@ -156,10 +156,13 @@ describe("renderRailPageHtml", () => {
     node('[data-view="bayclaw"]').listeners.get("click")?.();
     node("account-button").listeners.get("click")?.();
     node("settings-button").listeners.get("click")?.();
+    applyState(initialState);
+    node("network-indicator").listeners.get("click")?.();
+    applyState({ ...initialState, networkTransport: { state: "lan", lanBlockedByOSPermission: false } });
     node("network-indicator").listeners.get("click")?.();
     expect(bridge.selectView.mock.calls).toEqual([["star"], ["bayclaw"]]);
     expect(bridge.openAccount).toHaveBeenCalledOnce();
-    expect(bridge.openSettings).toHaveBeenCalledTimes(2);
+    expect(bridge.openSettings.mock.calls).toEqual([[], ["permissions"], ["network"]]);
   });
 
   it("keeps the 8px network status dot and formal Chinese tooltips", () => {

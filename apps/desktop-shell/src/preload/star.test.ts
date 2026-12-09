@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { StarDesktopVoiceAPI, StarDesktopWindowAPI, StarOpenTodoPayload } from "../shared/types";
+import type {
+  StarDesktopPermissionsAPI,
+  StarDesktopVoiceAPI,
+  StarDesktopWindowAPI,
+  StarOpenTodoPayload,
+} from "../shared/types";
 
 const { exposeInMainWorld, getPathForFileMock, invoke, send } = vi.hoisted(() => ({
   exposeInMainWorld: vi.fn(),
@@ -32,6 +37,7 @@ let onOpenTodo: (callback: (payload: StarOpenTodoPayload) => void) => () => void
 let getPathForFile: (file: File) => string;
 let voice: StarDesktopVoiceAPI;
 let windowAPI: StarDesktopWindowAPI;
+let permissions: StarDesktopPermissionsAPI;
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -46,6 +52,7 @@ beforeEach(async () => {
   getPathForFile = starDesktopAPI.getPathForFile;
   voice = starDesktopAPI.voice;
   windowAPI = starDesktopAPI.window;
+  permissions = starDesktopAPI.permissions;
 });
 
 afterEach(() => {
@@ -90,6 +97,26 @@ describe("Star voice IPC", () => {
     unsubscribe();
     ipc.emit(channel, {}, event);
     expect(callback).toHaveBeenCalledExactlyOnceWith(event);
+  });
+});
+
+describe("Star system permissions IPC", () => {
+  it("opens the permissions tab and reads a safe WeChat hint through invoke", async () => {
+    const opened = { ok: true };
+    const hint = {
+      platform: "darwin",
+      wechatInstalled: true,
+      readable: false,
+      needsPermission: true,
+      message: "请开启完全磁盘访问权限。",
+    };
+    invoke.mockResolvedValueOnce(opened).mockResolvedValueOnce(hint);
+    await expect(permissions.openSystemPermissions()).resolves.toEqual(opened);
+    await expect(permissions.getWechatDiskAccessHint()).resolves.toEqual(hint);
+    expect(invoke.mock.calls).toEqual([
+      ["star:open-system-permissions"],
+      ["star:get-wechat-disk-access-hint"],
+    ]);
   });
 });
 

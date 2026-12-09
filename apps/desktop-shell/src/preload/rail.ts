@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { DesktopViewId, ShellViewBadgeSummary } from "../shared/types";
+import type { DesktopViewId, SettingsSectionId, ShellViewBadgeSummary } from "../shared/types";
 
 const STATE_CHANGED_CHANNEL = "chrome:state-changed";
 
@@ -50,7 +50,8 @@ const shellChromeAPI = {
   },
   selectView: (view: DesktopViewId): Promise<void> =>
     ipcRenderer.invoke("chrome:select-view", view),
-  openSettings: (): Promise<void> => ipcRenderer.invoke("chrome:open-settings"),
+  openSettings: (section?: SettingsSectionId): Promise<void> =>
+    ipcRenderer.invoke("chrome:open-settings", section),
   /** Opens team login when signed out, otherwise the unified-account settings. */
   openAccount: (): Promise<void> => ipcRenderer.invoke("chrome:open-account"),
 };

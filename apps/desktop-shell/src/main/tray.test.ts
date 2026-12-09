@@ -153,6 +153,20 @@ describe("buildTrayMenuTemplate", () => {
     expect(actions.quit).toHaveBeenCalledTimes(1);
   });
 
+  it("inserts System Permissions directly after Server Settings when wired", () => {
+    const openSystemPermissions = vi.fn();
+    const template = buildTrayMenuTemplate({
+      appName: "BayClaw",
+      unreadCount: 0,
+      configured: true,
+      actions: { ...createActions(), openSystemPermissions },
+    });
+    const settingsIndex = template.findIndex((item) => item.label === "Server Settings…");
+    expect(template[settingsIndex + 1]?.label).toBe("System Permissions…");
+    invoke(labelled(template, "System Permissions…"));
+    expect(openSystemPermissions).toHaveBeenCalledOnce();
+  });
+
   it("inserts the unified login sync entry when wired", () => {
     const actions = { ...createActions(), syncUnifiedLogin: vi.fn() };
     const template = buildTrayMenuTemplate({

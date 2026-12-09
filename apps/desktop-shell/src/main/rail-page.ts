@@ -387,6 +387,7 @@ export function renderRailPageHtml(): string {
         var accountButton = document.getElementById("account-button");
         var networkIndicator = document.getElementById("network-indicator");
         var networkDot = document.getElementById("network-dot");
+        var lastNetworkBlocked = false;
 
         function formatNetworkTooltip(net) {
           var mode = net && typeof net.state === "string" ? net.state : "offline";
@@ -418,10 +419,11 @@ export function renderRailPageHtml(): string {
           if (!networkIndicator || !networkDot) return;
           var enabled = state.tunnelEnabled === true;
           networkIndicator.hidden = !enabled;
-          if (!enabled) return;
           var net = state.networkTransport && typeof state.networkTransport === "object"
             ? state.networkTransport
             : null;
+          lastNetworkBlocked = enabled && net?.lanBlockedByOSPermission === true;
+          if (!enabled) return;
           var mode = net && typeof net.state === "string" ? net.state : "offline";
           networkDot.setAttribute("data-state", mode);
           var tip = formatNetworkTooltip(net);
@@ -533,7 +535,7 @@ export function renderRailPageHtml(): string {
         if (networkIndicator) {
           networkIndicator.addEventListener("click", function () {
             if (api && typeof api.openSettings === "function") {
-              api.openSettings();
+              api.openSettings(lastNetworkBlocked ? "permissions" : "network");
             }
           });
         }
@@ -544,7 +546,7 @@ export function renderRailPageHtml(): string {
             if (typeof api.openAccount === "function") {
               api.openAccount();
             } else if (typeof api.openSettings === "function") {
-              api.openSettings();
+              api.openSettings("account");
             }
           });
         }

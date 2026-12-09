@@ -3,6 +3,7 @@ import type { DesktopViewId } from "../shared/types";
 
 export interface ApplicationMenuActions {
   openServerSettings: () => void;
+  openSystemPermissions?: () => void;
   checkForUpdates: () => void;
   syncCliAndSkills: () => void;
   syncUnifiedLogin?: () => void;
@@ -180,6 +181,10 @@ function appMenu(
         ]
       : [];
 
+  const permissionsItems: MenuItemConstructorOptions[] = actions.openSystemPermissions
+    ? [{ label: "System Permissions…", click: () => actions.openSystemPermissions?.() }]
+    : [];
+
   if (!isMac) {
     return {
       label: appName,
@@ -188,6 +193,7 @@ function appMenu(
         checkForUpdates,
         syncCliAndSkills,
         ...unifiedLoginItems,
+        ...permissionsItems,
         { type: "separator" },
         ...(actions.closeActiveTabOrWindow ? [] : [{ role: "close" as const }]),
         { role: "quit" },
@@ -206,6 +212,7 @@ function appMenu(
       ...unifiedLoginItems,
       { type: "separator" },
       serverSettings,
+      ...permissionsItems,
       { type: "separator" },
       { role: "services" },
       { type: "separator" },

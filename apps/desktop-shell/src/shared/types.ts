@@ -10,6 +10,74 @@ export type ShellChromeTheme = "light" | "dark";
  */
 export type StarMode = "local" | "attached" | "remote";
 
+export type SettingsSectionId = "account" | "star" | "permissions" | "network";
+export type SystemPermissionId =
+  | "local_network"
+  | "microphone"
+  | "full_disk_access"
+  | "automation"
+  | "notifications"
+  | "screen_recording"
+  | "accessibility";
+export type SystemPermissionStatus =
+  | "granted"
+  | "denied"
+  | "not-determined"
+  | "restricted"
+  | "manual"
+  | "needs-check"
+  | "unsupported";
+export type SystemPermissionTier = "core" | "advanced";
+
+export interface WechatDiskAccessHint {
+  platform: NodeJS.Platform;
+  wechatInstalled: boolean;
+  readable: boolean;
+  needsPermission: boolean;
+  message: string;
+}
+
+export interface SystemPermissionItemSnapshot {
+  id: SystemPermissionId;
+  tier: SystemPermissionTier;
+  title: string;
+  description: string;
+  status: SystemPermissionStatus;
+  statusLabel: string;
+  tone: "ok" | "warn" | "danger" | "idle";
+  detail?: string;
+  canRequest: boolean;
+  requestLabel?: string;
+  canOpenSettings: boolean;
+  openSettingsLabel?: string;
+  canTest?: boolean;
+  testLabel?: string;
+  needsRestartHint?: boolean;
+}
+
+export interface SystemPermissionActionResult {
+  ok: boolean;
+  message?: string;
+  tone?: SystemPermissionItemSnapshot["tone"];
+  snapshot: SystemPermissionsSnapshot;
+}
+
+export interface SystemPermissionsSnapshot {
+  platform: NodeJS.Platform;
+  checkedAt: string;
+  starMode: StarMode | null;
+  herdrHostHint: string | null;
+  isAdHocSigned: boolean | null;
+  wechatDiskAccess: WechatDiskAccessHint;
+  attentionCount: number;
+  items: SystemPermissionItemSnapshot[];
+}
+
+export interface StarDesktopPermissionsAPI {
+  openSystemPermissions(): Promise<{ ok: boolean }>;
+  getWechatDiskAccessHint(): Promise<WechatDiskAccessHint>;
+}
+
 /** Which view the shell shows after launch when Star is enabled. */
 export type StarLandingPreference = "star" | "bayclaw" | "last";
 

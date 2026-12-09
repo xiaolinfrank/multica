@@ -3,7 +3,11 @@ import type {
   DetectedHelixHelm,
   ManagedCapabilitiesSnapshot,
   NetworkTransportSnapshot,
+  SettingsSectionId,
   ShellConfig,
+  SystemPermissionActionResult,
+  SystemPermissionId,
+  SystemPermissionsSnapshot,
   StarCapabilitiesConfig,
   StarMemoryAgentId,
   StarMemorySnapshot,
@@ -48,6 +52,31 @@ const STAR_MEMORY_CHANGED_CHANNEL = "shell:star-memory-changed";
  * URL or enable certificate trust.
  */
 const shellSetupAPI = {
+  platform: process.platform,
+  getSystemPermissions: (): Promise<SystemPermissionsSnapshot> =>
+    ipcRenderer.invoke("setup:get-system-permissions"),
+  requestPermission: (id: SystemPermissionId): Promise<SystemPermissionActionResult> =>
+    ipcRenderer.invoke("setup:request-permission", id),
+  testPermission: (id: SystemPermissionId): Promise<SystemPermissionActionResult> =>
+    ipcRenderer.invoke("setup:test-permission", id),
+  openPermissionSettings: (id: SystemPermissionId): Promise<SystemPermissionActionResult> =>
+    ipcRenderer.invoke("setup:open-permission-settings", id),
+  onSelectSection: (callback: (section: SettingsSectionId) => void): (() => void) => {
+    const channel = "shell:setup-select-section";
+    const handler = (_event: Electron.IpcRendererEvent, section: unknown): void => {
+      if (section === "account" || section === "star" || section === "permissions" || section === "network") {
+        callback(section);
+      }
+    };
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.removeListener(channel, handler);
+  },
+  onWindowFocused: (callback: () => void): (() => void) => {
+    const channel = "shell:setup-window-focused";
+    const handler = (): void => callback();
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.removeListener(channel, handler);
+  },
   getConfig: (): Promise<ShellConfig | null> => ipcRenderer.invoke("shell:setup-get"),
   saveConfig: (config: Partial<ShellConfig>): Promise<SetupSaveResult> =>
     ipcRenderer.invoke("shell:setup-save", config),

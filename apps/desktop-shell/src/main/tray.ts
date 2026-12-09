@@ -48,6 +48,7 @@ export interface TrayMenuActions {
   openInbox: () => void;
   checkForUpdates: () => void;
   openServerSettings: () => void;
+  openSystemPermissions?: () => void;
   quit: () => void;
   openStar?: () => void;
   restartStar?: () => void;
@@ -126,6 +127,14 @@ export function buildTrayMenuTemplate(
       click: () => actions.checkForUpdates(),
     },
     { label: "Server Settings…", click: () => actions.openServerSettings() },
+  );
+  if (actions.openSystemPermissions) {
+    template.push({
+      label: "System Permissions…",
+      click: () => actions.openSystemPermissions?.(),
+    });
+  }
+  template.push(
     { type: "separator" },
     { label: `Quit ${appName}`, click: () => actions.quit() },
   );

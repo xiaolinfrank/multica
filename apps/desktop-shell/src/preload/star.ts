@@ -17,6 +17,7 @@ import type {
   RenameSpaceRequest,
   RenameTabRequest,
   StarCliLinkStatus,
+  StarDesktopPermissionsAPI,
   StarDesktopVoiceAPI,
   StarDesktopWindowAPI,
   StarLocalAgentCardSummary,
@@ -135,14 +136,18 @@ const windowAttention: StarDesktopWindowAPI = {
 /**
  * The bridge attached only to the Star (HelixHelm) view. Star may open a
  * same-window team link, inspect narrow local-agent card summaries, operate the
- * sender-verified local-agents bridge on loopback Star origins, or raise a
- * native banner, while never reaching rail, settings, or arbitrary filesystem
- * bridges.
+ * sender-verified local-agents bridge on loopback Star origins, raise a native
+ * banner, or open the System Permissions section without access to settings
+ * data or filesystem probes.
  */
 const starDesktopAPI = {
   shellKind: "bayclaw-unified" as const,
   voice,
   window: windowAttention,
+  permissions: {
+    openSystemPermissions: () => ipcRenderer.invoke("star:open-system-permissions"),
+    getWechatDiskAccessHint: () => ipcRenderer.invoke("star:get-wechat-disk-access-hint"),
+  } satisfies StarDesktopPermissionsAPI,
   openTeamUrl: (url: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke("star:open-team-url", url),
   openTeamPath: (relativePath: string): Promise<{ ok: boolean }> =>
