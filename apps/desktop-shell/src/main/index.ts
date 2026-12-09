@@ -135,6 +135,8 @@ import {
 import {
   StarSupervisor,
   buildNativeConsoleUrl,
+  bayclawAliasOrigins,
+  bayclawNavigationPath,
   decideStarNavigation,
   detectExistingHelixHelm,
   isTrustedStarOrigin,
@@ -3595,15 +3597,20 @@ function handleStarNavigation(targetUrl: string): boolean {
     return false;
   }
   const config = currentConfig;
-  const supervisorOptions = starSupervisor?.getNavigationOptions() ?? {
-    starOrigins: [],
-    bayclawServerUrl: config?.serverUrl ?? "",
+  const supervisorOptions = {
+    ...(starSupervisor?.getNavigationOptions() ?? {
+      starOrigins: [],
+      bayclawServerUrl: config?.serverUrl ?? "",
+    }),
+    bayclawAliasOrigins: bayclawAliasOrigins(config?.tunnel),
   };
   const decision = decideStarNavigation(targetUrl, supervisorOptions);
   if (decision === "allow") return true;
   if (decision === "switch-to-bayclaw") {
-    setActiveView("bayclaw");
-    void bayclawContents()?.loadURL(targetUrl).catch(() => undefined);
+    // Same path as a deep link: reuse an open tab for the resource and route
+    // inside the loaded app instead of reloading the active tab.
+    const path = bayclawNavigationPath(targetUrl);
+    if (path) openProtocolNavigate(path);
     return false;
   }
   if (decision === "external") {

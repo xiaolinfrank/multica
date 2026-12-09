@@ -9,6 +9,8 @@ import {
   buildNativeConsoleUrl,
   buildStarChildEnv,
   buildStarSpawnPlans,
+  bayclawAliasOrigins,
+  bayclawNavigationPath,
   decideStarNavigation,
   detectExistingHelixHelm,
   ensureManagedOpenClawBootstrapConfig,
@@ -148,6 +150,63 @@ describe("decideStarNavigation", () => {
     expect(decideStarNavigation("https://docs.example.com/x", options)).toBe("external");
     expect(decideStarNavigation("file:///etc/passwd", options)).toBe("block");
     expect(decideStarNavigation("javascript:alert(1)", options)).toBe("block");
+  });
+
+  it("switches to BayClaw for the LAN address and canonical host of the same server", () => {
+    const withAliases = {
+      ...options,
+      bayclawServerUrl: "https://team.example.com",
+      bayclawAliasOrigins: bayclawAliasOrigins({
+        canonicalHost: "bayclaw.example.com",
+        lanAddr: "10.0.0.10:13000",
+      }),
+    };
+    for (const url of [
+      "https://team.example.com/acme/issues/MUL-1",
+      "https://10.0.0.10:13000/acme/issues/MUL-1",
+      "http://10.0.0.10:13000/acme",
+      "https://bayclaw.example.com/acme/inbox",
+    ]) {
+      expect(decideStarNavigation(url, withAliases)).toBe("switch-to-bayclaw");
+    }
+    for (const url of [
+      "https://10.0.0.10:13001/acme",
+      "https://10.0.0.11:13000/acme",
+      "https://10.0.0.10:13000@evil.example.com/acme",
+      "https://bayclaw.example.com.evil.example.com/acme",
+    ]) {
+      expect(decideStarNavigation(url, withAliases)).toBe("external");
+    }
+  });
+});
+
+describe("bayclawAliasOrigins", () => {
+  it("builds both schemes for a bare host and host:port", () => {
+    expect(
+      bayclawAliasOrigins({ canonicalHost: "BayClaw.Example.com", lanAddr: " 10.0.0.10:13000 " }),
+    ).toEqual([
+      "https://bayclaw.example.com",
+      "http://bayclaw.example.com",
+      "https://10.0.0.10:13000",
+      "http://10.0.0.10:13000",
+    ]);
+  });
+
+  it("ignores missing hosts and anything that is not a bare host", () => {
+    expect(bayclawAliasOrigins(undefined)).toEqual([]);
+    expect(
+      bayclawAliasOrigins({ canonicalHost: "evil.example.com/path", lanAddr: "user@10.0.0.10:13000" }),
+    ).toEqual([]);
+    expect(bayclawAliasOrigins({ canonicalHost: "  ", lanAddr: "a b" })).toEqual([]);
+  });
+});
+
+describe("bayclawNavigationPath", () => {
+  it("keeps the path, query and hash and drops the origin", () => {
+    expect(bayclawNavigationPath("https://10.0.0.10:13000/acme/issues/MUL-1?tab=activity#c9")).toBe(
+      "/acme/issues/MUL-1?tab=activity#c9",
+    );
+    expect(bayclawNavigationPath("not a url")).toBeNull();
   });
 });
 

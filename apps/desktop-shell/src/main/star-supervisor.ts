@@ -380,6 +380,8 @@ export type StarNavigationDecision =
 export interface StarNavigationOptions {
   starOrigins: readonly string[];
   bayclawServerUrl: string;
+  /** Other origins serving the same BayClaw web app, such as its office LAN address. */
+  bayclawAliasOrigins?: readonly string[];
 }
 
 /**
@@ -392,11 +394,49 @@ export function decideStarNavigation(
   options: StarNavigationOptions,
 ): StarNavigationDecision {
   if (isTrustedStarOrigin(targetUrl, options.starOrigins)) return "allow";
-  if (isSameServerOrigin(targetUrl, options.bayclawServerUrl)) {
+  if (
+    isSameServerOrigin(targetUrl, options.bayclawServerUrl) ||
+    (options.bayclawAliasOrigins ?? []).some((origin) => isSameServerOrigin(targetUrl, origin))
+  ) {
     return "switch-to-bayclaw";
   }
   if (isSafeExternalUrl(targetUrl)) return "external";
   return "block";
+}
+
+/**
+ * Origins that reach the configured BayClaw web app under another address:
+ * the tunnel's canonical host and its office LAN `host:port`. Links that Star
+ * shows may use either, so both open in the BayClaw view on the configured
+ * server, where the user is signed in.
+ */
+export function bayclawAliasOrigins(
+  tunnel: { canonicalHost?: string; lanAddr?: string } | undefined,
+): string[] {
+  const origins: string[] = [];
+  for (const rawHost of [tunnel?.canonicalHost, tunnel?.lanAddr]) {
+    const host = rawHost?.trim();
+    // Only a bare host[:port]; a path, query or credentials is not an origin.
+    if (!host || /[/?#@\\\s]/.test(host)) continue;
+    for (const scheme of ["https", "http"]) {
+      try {
+        origins.push(new URL(`${scheme}://${host}`).origin);
+      } catch {
+        // Ignore an unparsable host.
+      }
+    }
+  }
+  return origins;
+}
+
+/** Path, query and hash of a BayClaw link, to open on the configured server. */
+export function bayclawNavigationPath(targetUrl: string): string | null {
+  try {
+    const url = new URL(targetUrl);
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return null;
+  }
 }
 
 /* -------------------------------------------------------------------------- */
