@@ -47,6 +47,7 @@ import {
 } from "@multica/core/cockpit";
 import { cn } from "@multica/ui/lib/utils";
 import { Button } from "@multica/ui/components/ui/button";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle,
   AlertDialogDescription, AlertDialogFooter } from "@multica/ui/components/ui/alert-dialog";
 import { Input } from "@multica/ui/components/ui/input";
@@ -677,8 +678,8 @@ export function CockpitBoardWorkspace({ initialTab = "overview", today: supplied
 
           {tab === "gantt" && (
             <label className="flex items-center gap-2 text-caption whitespace-nowrap">
-              <input type="checkbox" checked={planState.includeClosedProjects}
-                onChange={(event) => useCockpitScopeViewStore.getState().updatePlan(planKey, { includeClosedProjects: event.target.checked })} />
+              <Checkbox checked={planState.includeClosedProjects}
+                onCheckedChange={(checked) => useCockpitScopeViewStore.getState().updatePlan(planKey, { includeClosedProjects: checked })} />
               {t(($) => $.toolbar.include_closed)}
             </label>
           )}
@@ -770,7 +771,7 @@ export function CockpitBoardWorkspace({ initialTab = "overview", today: supplied
               {t(($) => $.toolbar.show_finance)}
             </Button>
 
-            {context.data?.capabilities?.meeting_disposition === true && <label className="flex items-center gap-2 text-caption"><input type="checkbox" checked={planState.includeArchivedMeetings} onChange={(event) => useCockpitScopeViewStore.getState().updatePlan(planKey, { includeArchivedMeetings: event.target.checked })} />{t(($) => $.meeting_disposition.include_archived_markers)}</label>}
+            {context.data?.capabilities?.meeting_disposition === true && <label className="flex items-center gap-2 text-caption"><Checkbox checked={planState.includeArchivedMeetings} onCheckedChange={(checked) => useCockpitScopeViewStore.getState().updatePlan(planKey, { includeArchivedMeetings: checked })} />{t(($) => $.meeting_disposition.include_archived_markers)}</label>}
             <Button
               variant="ghost"
               size="sm"

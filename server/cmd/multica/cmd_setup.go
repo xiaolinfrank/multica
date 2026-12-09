@@ -495,7 +495,7 @@ func probeServerWithCA(baseURL, caCertFile string) serverProbeResult {
 		return serverProbeResult{}
 	}
 
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := &http.Client{Timeout: 2 * time.Second, Transport: cli.DefaultTransport()}
 	if strings.TrimSpace(caCertFile) != "" {
 		transport, err := httptransport.CloneDefaultWithCAFile(caCertFile)
 		if err != nil {

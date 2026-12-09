@@ -408,7 +408,7 @@ export function EnvPage() {
             onClick={() => void envQuery.refetch()}
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 ${envQuery.isFetching ? "animate-spin" : ""}`}
+              className={`h-3.5 w-3.5 ${envQuery.isFetching ? "animate-spin motion-reduce:animate-none" : ""}`}
             />
           </Button>
         </div>

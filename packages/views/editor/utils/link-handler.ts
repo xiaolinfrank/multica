@@ -282,6 +282,6 @@ export function openLink(
 }
 
 /** Check if a href is a mention protocol link (should not be opened as a regular link). */
-export function isMentionHref(href: string | null | undefined): href is string {
+export function isMentionHref(href: string | null | undefined): href is `mention://${string}` {
   return !!href && href.startsWith("mention://");
 }

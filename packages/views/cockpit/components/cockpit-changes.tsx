@@ -276,7 +276,7 @@ function ChangeRow({
       {change.reason !== "" && (
         <p className="mt-3 line-clamp-2 break-words text-caption text-muted-foreground">{change.reason}</p>
       )}
-      {(change.old_value.length > 120 || change.new_value.length > 120 || change.reason.length > 200) && <details className="mt-2 text-caption"><summary className="cursor-pointer text-primary">{t(($) => $.governance.read_change)}</summary><div className="mt-2 max-h-80 space-y-3 overflow-auto rounded bg-muted p-3"><pre className="whitespace-pre-wrap break-words">{change.old_value}</pre><p>↓</p><pre className="whitespace-pre-wrap break-words">{change.new_value}</pre>{change.reason && <p className="whitespace-pre-wrap break-words">{change.reason}</p>}</div></details>}
+      {(change.old_value.length > 120 || change.new_value.length > 120 || change.reason.length > 200) && <details className="mt-2 text-caption"><summary className="cursor-pointer text-primary">{t(($) => $.governance.read_change)}</summary><div className="mt-2 max-h-80 space-y-3 overflow-auto rounded-sm bg-muted p-3"><pre className="whitespace-pre-wrap break-words">{change.old_value}</pre><p>↓</p><pre className="whitespace-pre-wrap break-words">{change.new_value}</pre>{change.reason && <p className="whitespace-pre-wrap break-words">{change.reason}</p>}</div></details>}
       {!CHANGE_FIELDS.some((field) => field === change.field) && <p className="mt-2 text-caption text-muted-foreground">{t(($) => $.governance.unsupported_field)}</p>}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
         <Button

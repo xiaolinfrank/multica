@@ -13,13 +13,10 @@ vi.mock("@multica/core/hooks", () => ({
   useWorkspaceId: () => "ws-1",
 }));
 
-vi.mock("@multica/core/paths", () => ({
-  useWorkspacePaths: () => ({
-    issueDetail: (id: string) => `/ws/issues/${id}`,
-    cockpit: () => "/ws/cockpit",
-    projectDetail: (id: string) => `/ws/projects/${id}`,
-  }),
-}));
+vi.mock("@multica/core/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multica/core/paths")>();
+  return { ...actual, useWorkspacePaths: () => actual.paths.workspace("ws") };
+});
 
 // The navigation mock hands out one shared push spy so menu actions can be
 // asserted against it. `searchParams` is mutable so a test can arrive with a

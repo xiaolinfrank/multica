@@ -120,7 +120,7 @@ function MeetingIssueRolePicker({ link, onSave, disabled, requiredRoles = [], ca
         {error && <p role="alert" className="text-caption text-destructive">{error}</p>}
         {canAddPreparation === false && addsPreparation && <p role="status" className="text-caption text-muted-foreground">{t(($) => $.meeting_disposition.preparation_blocked)}</p>}
         <Button disabled={saving || canAddPreparation === false && addsPreparation} aria-busy={saving} size="sm" onClick={() => void save()}>
-          {saving && <LoaderCircle className="size-3.5 animate-spin" />}
+          {saving && <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" />}
           {t(($) => $.meeting_roles.save)}
         </Button>
       </PopoverContent>
@@ -188,7 +188,7 @@ function MeetingIssueAppend({ wsId, onLink, disabled }: { wsId: string; onLink: 
         void onLink(selected.id).then(() => { setSelected(null); setOpen(false); })
           .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : t(($) => $.errors.save_failed)))
           .finally(() => { lock.current = false; setBusy(false); });
-      }}>{busy && <LoaderCircle className="size-3 animate-spin" />}{t(($) => $.issues.link)}</Button>
+      }}>{busy && <LoaderCircle className="size-3 animate-spin motion-reduce:animate-none" />}{t(($) => $.issues.link)}</Button>
     </PopoverContent>
   </Popover>;
 }

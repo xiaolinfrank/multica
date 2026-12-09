@@ -839,6 +839,14 @@ func TestAutopilotQuotaRecordsOverLimitAttemptsPerWorkspace(t *testing.T) {
 		if err := create(fmt.Sprintf("observe-%d", i)); err != nil {
 			t.Fatalf("observe admission %d must not be blocked: %v", i, err)
 		}
+		if i == 1 {
+			// Model the clock moving backward after the first overage.
+			if _, err := fixture.pool.Exec(ctx, `UPDATE entitlement_limit_overage
+				SET first_exceeded_at=now()+interval '1 minute', last_exceeded_at=now()+interval '1 minute'
+				WHERE workspace_id=$1`, fixture.workspaceID); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	rows := workspaceOverages()
 	if len(rows) != 1 {

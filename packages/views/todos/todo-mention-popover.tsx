@@ -381,7 +381,7 @@ export function TodoMentionPopover({
       role="listbox"
       data-testid="todo-mention-popover"
       aria-label={t(($) => $.quick.mention_button)}
-      className="absolute left-3 right-3 top-full z-40 mt-1 max-h-80 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md"
+      className="absolute left-3 right-3 top-full z-40 mt-1 max-h-80 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-menu"
     >
       {memberOptions.length > 0 ? (() => {
         hasSectionAbove = true;

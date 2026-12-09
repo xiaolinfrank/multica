@@ -104,12 +104,17 @@ func listDeliveries(t *testing.T, apID string) []map[string]any {
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 func TestWebhookHandler_PersistsDeliveryOnAccept(t *testing.T) {
-	agentID := createWebhookTestAgent(t, "DeliveryPersist Agent")
+	runtimeID := dbfx.Runtime(t, "Delivery persistence runtime")
+	agentID := dbfx.Agent(t, "Delivery persistence agent", runtimeID)
 	apID := createWebhookTestAutopilot(t, agentID, "active", "run_only")
 	trig := createWebhookTriggerViaHandler(t, apID)
 
 	w := postWebhook(t, *trig.WebhookToken, map[string]any{"hello": "world"}, nil)
-	processQueuedWebhookDelivery(t, requireAcceptedWebhookResponse(t, w))
+	delivery := processQueuedWebhookDelivery(t, requireAcceptedWebhookResponse(t, w))
+	run, err := testHandler.Queries.GetAutopilotRunByWebhookDelivery(context.Background(), delivery.ID)
+	if err != nil || !run.TaskID.Valid {
+		t.Fatalf("delivery %s should have an enqueued task: task=%v err=%v", uuidToString(delivery.ID), run.TaskID, err)
+	}
 
 	deliveries := listDeliveries(t, apID)
 	if len(deliveries) != 1 {

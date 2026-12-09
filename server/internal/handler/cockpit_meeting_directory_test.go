@@ -122,6 +122,11 @@ func TestCockpitDirectoryHTTPCommandsKeepExactOriginalReceipt(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "fixed-meeting")); !os.IsNotExist(err) {
 		t.Fatal("registration executed filesystem work before the worker")
 	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM cockpit_meeting_directory_step
+		WHERE workspace_id=$1 AND operation_id=$2 AND
+		((kind='base' AND next_attempt_at=created_at) OR (kind='partition' AND next_attempt_at IS NULL))`, ws, made.Current.ID); n != 2 {
+		t.Fatalf("expected the base step to be due at registration and the dependent partition to wait, got %d matching steps", n)
+	}
 	var replay service.CockpitDirectoryCommandResult
 	preparationCall(t, h.CreateCockpitMeetingDirectory, "POST", "/directory", ws, body, "meetingId", m.ID).Want(200).JSON(&replay)
 	if !replay.Replayed || replay.CommandKey != body.CommandKey || replay.Receipt.RequestHash != made.Receipt.RequestHash || replay.Current.ID != made.Current.ID {

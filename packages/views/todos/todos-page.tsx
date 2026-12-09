@@ -269,7 +269,7 @@ function CompletedTodosDrawer({
   if (doneQuery.isPending) {
     return (
       <div className="mt-2 flex flex-col gap-1.5" aria-busy="true">
-        <div className="h-10 animate-pulse rounded-lg bg-muted/40" />
+        <div className="h-10 animate-pulse motion-reduce:animate-none rounded-lg bg-muted/40" />
       </div>
     );
   }
@@ -770,7 +770,7 @@ export function TodosPage() {
                             className={cn(
                               "h-6 rounded-sm px-1.5 text-micro transition-colors",
                               active
-                                ? "bg-background font-medium text-foreground shadow-2xs"
+                                ? "bg-background font-medium text-foreground shadow-surface"
                                 : "text-muted-foreground hover:text-foreground",
                             )}
                           >
@@ -797,7 +797,7 @@ export function TodosPage() {
                             className={cn(
                               "h-6 rounded-sm px-2 text-micro transition-colors",
                               active
-                                ? "bg-background font-medium text-foreground shadow-2xs"
+                                ? "bg-background font-medium text-foreground shadow-surface"
                                 : "text-muted-foreground hover:text-foreground",
                             )}
                           >
@@ -1042,7 +1042,7 @@ export function TodosPage() {
             <div
               data-testid="todo-quick-create"
               className={cn(
-                "rounded-xl border bg-card shadow-2xs transition-[border-color,box-shadow] focus-within:border-brand/50 focus-within:ring-2 focus-within:ring-brand/15",
+                "rounded-xl border bg-card shadow-surface transition-[border-color,box-shadow] focus-within:border-brand/50 focus-within:ring-2 focus-within:ring-brand/15",
                 promptTitle ? "border-brand/60 ring-2 ring-brand/20" : "border-border",
               )}
             >
@@ -1297,8 +1297,8 @@ export function TodosPage() {
           {/* Main Todo List */}
           {list.isPending && !isGuest ? (
             <div className="flex flex-col gap-2 py-2" aria-busy="true">
-              <div className="h-12 animate-pulse rounded-lg bg-muted/40" />
-              <div className="h-12 animate-pulse rounded-lg bg-muted/40" />
+              <div className="h-12 animate-pulse motion-reduce:animate-none rounded-lg bg-muted/40" />
+              <div className="h-12 animate-pulse motion-reduce:animate-none rounded-lg bg-muted/40" />
             </div>
           ) : todos.length === 0 ? (
             hasActiveFilters || hasSearch ? (

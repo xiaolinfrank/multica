@@ -55,9 +55,9 @@ describe("cancellation reauthorization observation", () => {
       await waitFor(() => expect(useCockpitMeetingPreparationDraftStore.getState().draft.commands).toEqual({}));
       expect(dialog.getByRole("button", { name: enCockpit.meeting_preparation.confirm_current_impact })).toBeDisabled();
       expect(dialog.getByRole("checkbox")).not.toBeChecked();
-      expect(dialog.getByRole("checkbox")).toBeDisabled();
+      expect(dialog.getByRole("checkbox")).toHaveAttribute("aria-disabled", "true");
       fireEvent.click(dialog.getByRole("button", { name: enCockpit.meeting_lifecycle.refresh }));
-      await waitFor(() => expect(dialog.getByRole("checkbox")).toBeEnabled());
+      await waitFor(() => expect(dialog.getByRole("checkbox")).not.toHaveAttribute("aria-disabled", "true"));
       expect(dialog.getByRole("checkbox")).not.toBeChecked();
       expect(dialog.getByRole("button", { name: enCockpit.meeting_preparation.confirm_current_impact })).toBeDisabled();
       fireEvent.click(dialog.getByRole("checkbox"));

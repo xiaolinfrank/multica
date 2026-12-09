@@ -1,6 +1,4 @@
 "use client";
-import { useConfigStore } from "@multica/core/config";
-import { LocalAccountPage } from "./local-account-page";
 
 import { useState, useEffect, useCallback, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -22,6 +20,7 @@ import {
   InputOTPSlot,
 } from "@multica/ui/components/ui/input-otp";
 import { useAuthStore } from "@multica/core/auth";
+import { useConfigStore } from "@multica/core/config";
 import { workspaceKeys } from "@multica/core/workspace/queries";
 import { api } from "@multica/core/api";
 import type { User } from "@multica/core/types";
@@ -32,12 +31,16 @@ import {
   redirectToCliCallback,
 } from "./cli-callback";
 import { CliAuthorizeCard } from "./cli-authorize-card";
+import { LocalAccountPage } from "./local-account-page";
 import {
   createGoogleOAuthState,
   type GoogleOAuthStateMetadata,
 } from "./google-oauth-state";
 
 export { validateCliCallback, formatCliCallbackHost, redirectToCliCallback };
+
+const TERMS_URL = "https://multica.ai/terms";
+const PRIVACY_URL = "https://multica.ai/privacy";
 
 // Types
 
@@ -115,6 +118,9 @@ function EmailLoginPage({
   // the app having lost their work for no reason.
   const sessionExpired = useAuthStore((state) => state.expired);
   const accessNotAllowed = useAuthStore((state) => state.accessNotAllowed);
+  // The Terms of Service cover the hosted service only; a self-hosted
+  // instance is governed by its operator, so it shows no consent line.
+  const hostedService = useConfigStore((s) => s.daemonSetupTarget === "cloud");
 
   // Check for existing session when CLI callback is present.
   // Prioritises cookie auth (= current browser session) to avoid authorising
@@ -424,7 +430,7 @@ function EmailLoginPage({
   }
 
   return (
-    <div className="flex min-h-svh items-center justify-center">
+    <div className="flex min-h-svh flex-col items-center justify-center gap-6">
       <Card className="w-full max-w-sm">
         <CardHeader className="text-center">
           {logo && <div className="mx-auto mb-4">{logo}</div>}
@@ -513,11 +519,32 @@ function EmailLoginPage({
           {extra && <div className="w-full pt-1 text-center">{extra}</div>}
         </CardFooter>
       </Card>
+      {hostedService && <TermsConsent />}
     </div>
   );
 }
 
 export function LoginPage(props: LoginPageProps) {
- const local = useConfigStore((s) => s.singleOwner);
- return local ? <LocalAccountPage {...props} /> : <EmailLoginPage {...props} />;
+  const local = useConfigStore((s) => s.singleOwner);
+  return local ? <LocalAccountPage {...props} /> : <EmailLoginPage {...props} />;
+}
+
+function TermsConsent() {
+  const { t } = useT("auth");
+  // Each link stays on one line so the sentence never breaks inside a name.
+  const linkClassName =
+    "whitespace-nowrap underline decoration-muted-foreground/40 underline-offset-4 hover:text-foreground hover:decoration-foreground/60";
+  return (
+    <p className="max-w-xs text-balance text-center text-caption text-muted-foreground">
+      {t(($) => $.signin.consent.prefix)}
+      <a href={TERMS_URL} target="_blank" rel="noopener noreferrer" className={linkClassName}>
+        {t(($) => $.signin.consent.terms)}
+      </a>
+      {t(($) => $.signin.consent.and)}
+      <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" className={linkClassName}>
+        {t(($) => $.signin.consent.privacy)}
+      </a>
+      {t(($) => $.signin.consent.suffix)}
+    </p>
+  );
 }

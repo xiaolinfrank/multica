@@ -74,10 +74,17 @@ vi.mock("@tanstack/react-query", () => ({
     }
     return { data: [], isLoading: false };
   },
+  useQueries: ({ queries }: { queries: unknown[] }) => queries.map(() => ({
+    data: { availability: "available", delete: { state: "allowed", reason_codes: [] } },
+    isPending: false,
+    isError: false,
+    refetch: vi.fn(),
+  })),
   useQueryClient: () => ({ ensureQueryData: async () => ({ autopilots: [] }) }),
 }));
 
-vi.mock("@multica/core/projects", () => ({
+vi.mock("@multica/core/projects", async (importOriginal) => ({
+  ProjectDeletionOfflineError: (await importOriginal<typeof import("@multica/core/projects")>()).ProjectDeletionOfflineError,
   projectListOptions: () => ({ queryKey: ["projects"] }),
   isProjectArchived: (project: { archived_at?: string | null }) => !!project.archived_at,
   useUpdateProject: () => ({ mutate: mocks.updateProject }),

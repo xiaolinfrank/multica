@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -33,23 +34,10 @@ func setAgentCustomEnvForTest(t *testing.T, agentID string, env map[string]strin
 // the given role and returns the user id. Used to exercise the
 // owner/admin gate from a non-privileged seat without mutating the shared
 // owner fixture.
-func insertWorkspaceMemberForTest(t *testing.T, email, role string) string {
+func insertWorkspaceMemberForTest(t *testing.T, role string) string {
 	t.Helper()
-	ctx := context.Background()
-	var userID string
-	if err := testPool.QueryRow(ctx, `
-		INSERT INTO "user" (name, email) VALUES ('Env Test Member', $1) RETURNING id
-	`, email).Scan(&userID); err != nil {
-		t.Fatalf("create member user: %v", err)
-	}
-	if _, err := testPool.Exec(ctx, `
-		INSERT INTO member (workspace_id, user_id, role) VALUES ($1, $2, $3)
-	`, testWorkspaceID, userID, role); err != nil {
-		t.Fatalf("add member: %v", err)
-	}
-	t.Cleanup(func() {
-		testPool.Exec(context.Background(), `DELETE FROM "user" WHERE email = $1`, email)
-	})
+	userID := dbfx.User(t, "Env Test Member", "env-member-"+uuid.NewString()+"@multica.test")
+	dbfx.Member(t, testWorkspaceID, userID, role)
 	return userID
 }
 
@@ -138,7 +126,7 @@ func TestListWorkspaceEnv_ForbidsNonAdminMember(t *testing.T) {
 		t.Skip("database not available")
 	}
 
-	memberID := insertWorkspaceMemberForTest(t, "env-plain-member@multica.test", "member")
+	memberID := insertWorkspaceMemberForTest(t, "member")
 
 	w := httptest.NewRecorder()
 	testHandler.ListWorkspaceEnv(w, newRequestAs(memberID, "GET", "/api/env", nil))

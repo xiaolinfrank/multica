@@ -36,7 +36,7 @@ export function CockpitArtifactInputManifest({ wsId, producerIssueId, selectedIs
     </> : <p className="text-caption text-muted-foreground">{selectedVersionId || selectedIssueId ? t(($) => $.input_materials.artifact_incomplete_manifest) : t(($) => $.input_materials.artifact_no_manifest)}</p>}
     <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => { setScopeIssueId(selectedIssueId || producerIssueId); setChoosingIssue(false); setCursors([""]); setOpen(true); }}>{t(($) => $.input_materials.artifact_choose_manifest)}</Button>
       {(selectedVersionId || selectedIssueId) && <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => onChange({ inputManifestIssueId: "", inputManifestVersionId: "" })}>{t(($) => $.input_materials.artifact_clear_manifest)}</Button>}</div>
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.artifact_choose_manifest)}</DialogTitle></DialogHeader>
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.artifact_choose_manifest)}</DialogTitle></DialogHeader>
       <div className="space-y-3">{choosingIssue ? <><CockpitIssueChoice wsId={wsId} selected={null} disabled={disabled} onSelect={(issue) => { setScopeIssueId(issue.id); setCursors([""]); setChoosingIssue(false); }} />
         <Button type="button" variant="outline" size="sm" onClick={() => setChoosingIssue(false)}>{t(($) => $.input_materials.return_materials)}</Button>
       </> : <>

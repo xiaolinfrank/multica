@@ -180,7 +180,7 @@ export function SharedEnvCard({
             className="shrink-0"
           >
             {revealing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
             ) : (
               <Eye className="h-3.5 w-3.5" />
             )}
@@ -297,7 +297,7 @@ export function SharedEnvCard({
                 </Button>
                 <Button onClick={handleSave} disabled={!dirty || saving} size="sm">
                   {saving ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
                   ) : (
                     <Save className="h-3.5 w-3.5" />
                   )}

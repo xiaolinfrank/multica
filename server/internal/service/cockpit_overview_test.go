@@ -232,12 +232,12 @@ func TestCockpitOverviewReadinessDoesNotReleaseFutureMeetings(t *testing.T) {
 	f.Exec(t, "UPDATE cockpit_meeting SET meet_date='2026-10-17' WHERE id=$1", f.meeting)
 	p := overviewQuery(f)
 	out, err := f.issues.GetCockpitOverview(ctx, p)
-	if err != nil || out.Attention.Total != 0 || out.RecentMeetings.Items[0].WorkflowStage != "waiting_meeting" {
+	if err != nil || out.Attention.Total != 0 || len(out.RecentMeetings.Items) != 1 || out.RecentMeetings.Items[0].WorkflowStage != "waiting_meeting" {
 		t.Fatalf("future meeting prematurely actionable: %+v/%v", out, err)
 	}
 	f.Exec(t, "UPDATE cockpit_meeting SET meet_date='2024-01-01' WHERE id=$1", f.meeting)
 	out, err = f.issues.GetCockpitOverview(ctx, p)
-	if err != nil || out.Attention.Items[0].Reason != "readiness_needed" || out.Summary.Attention.MineTotal != 0 {
+	if err != nil || out.Attention.Total != 1 || out.Attention.Items[0].Reason != "readiness_needed" || out.Summary.Attention.MineTotal != 0 {
 		t.Fatalf("past date incorrectly implied actual end: %+v/%v", out, err)
 	}
 	yes := true
@@ -245,19 +245,13 @@ func TestCockpitOverviewReadinessDoesNotReleaseFutureMeetings(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err = f.issues.GetCockpitOverview(ctx, p)
-	if err != nil || out.Attention.Items[0].Reason != "materials_needed" {
-		t.Fatalf("readiness needs materials: %+v/%v", out, err)
+	if err != nil || out.Attention.Total != 1 || out.Attention.Items[0].Reason != "minutes_needed" || out.Attention.Items[0].NextAction != "submit_minutes" {
+		t.Fatalf("ended meeting should ask for minutes without a materials or release step: %+v/%v", out, err)
 	}
 	f.ready(t)
-	f.Exec(t, "UPDATE issue SET status='done' WHERE id=$1", f.work(t).MinutesIssueID)
 	out, err = f.issues.GetCockpitOverview(ctx, p)
-	if err != nil || out.Attention.Items[0].Reason != "restore_backlog" {
-		t.Fatalf("not-releasable task advertised release: %+v/%v", out, err)
-	}
-	f.Exec(t, "UPDATE issue SET status='backlog' WHERE id=$1", f.work(t).MinutesIssueID)
-	out, err = f.issues.GetCockpitOverview(ctx, p)
-	if err != nil || out.Attention.Items[0].Reason != "release_ready" {
-		t.Fatalf("ready next step missing: %+v/%v", out, err)
+	if err != nil || out.Attention.Total != 1 || out.Attention.Items[0].Reason != "minutes_needed" || out.Attention.Items[0].NextAction != "submit_minutes" {
+		t.Fatalf("materials readiness changed the minutes action: %+v/%v", out, err)
 	}
 	if f.work(t).Released || f.Count(t, "SELECT count(*) FROM agent_task_queue WHERE issue_id=$1", f.work(t).MinutesIssueID) != 0 {
 		t.Fatal("read model dispatched work")

@@ -9,6 +9,7 @@ import {
 } from "@multica/core/cockpit";
 import type { CockpitDirectorySummary } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@multica/ui/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@multica/ui/components/ui/select";
 import { Input } from "@multica/ui/components/ui/input";
@@ -57,6 +58,7 @@ function PrepareForm({ wsId, summary, mode, repair, draftKey, readOnly, onBusy, 
   const repairAvailable = mode !== "repair" || Boolean(repair?.selection && value.rootId === repair.selection.rootId && value.relativeDirectory === repair.selection.relativeDirectory && JSON.stringify(value.partitions) === JSON.stringify(repair.selection.partitions));
   const allowed = !readOnly && summary.capabilities.available && summary.capabilities.can_preview && repairAvailable;
   const busy = request.busy || preview.isPending;
+  const fieldsDisabled = busy || Boolean(pending) || !allowed || mode === "repair";
   useEffect(() => { onBusy(request.busy); return () => onBusy(false); }, [request.busy, onBusy]);
   const update = (next: CockpitDirectoryPrepareDraft) => { setCockpitDirectoryForm(draftKey, next); preview.reset(); setConfirmed(false); setError(""); };
   const makePreview = async () => {
@@ -79,7 +81,7 @@ function PrepareForm({ wsId, summary, mode, repair, draftKey, readOnly, onBusy, 
   const verify = async () => { const result = await request.verify(); if (result) { clearCockpitDirectoryForm(draftKey, value); if (result.stillCurrent()) onCreated(result.receipt.directory_operation_id); } };
   const original = request.observedCommand?.kind === "prepare" ? request.observedCommand : null;
   const existing = original ? cockpitExistingDirectoryOperation(request.cause, { workspaceId: wsId, meetingId: summary.meeting_id, rootId: original.body.root_id, commandKey: original.body.command_key }) : null;
-  return <DialogContent className="flex max-h-[88dvh] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.meeting_directory[mode === "repair" ? "repair" : "prepare"])}</DialogTitle></DialogHeader>
+  return <DialogContent className="flex max-h-[88%] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.meeting_directory[mode === "repair" ? "repair" : "prepare"])}</DialogTitle></DialogHeader>
     <div className="min-h-0 space-y-3 overflow-y-auto overscroll-contain">
       {pending && <div className="space-y-2 text-caption"><p>{t(($) => $.meeting_lifecycle.pending_hint)}</p><Button variant="outline" size="sm" disabled={request.busy} onClick={() => void verify()}>{t(($) => $.meeting_lifecycle.check_command)}</Button></div>}
       {!allowed && <CockpitDirectoryReasons codes={summary.blocked_reasons} />}
@@ -98,11 +100,11 @@ function PrepareForm({ wsId, summary, mode, repair, draftKey, readOnly, onBusy, 
           {root.data.prepare_subpaths.length === 0 ? <CockpitDirectoryReasons codes={["prepare_not_configured"]} /> : <ul className="max-h-40 list-inside list-disc overflow-y-auto break-all">{root.data.prepare_subpaths.map((path) => <li key={path} dir="ltr">{path}</li>)}</ul>}
         </div>)}
         <label className="block space-y-1 text-caption">{t(($) => $.meeting_directory.relative_path)}<Input value={value.relativeDirectory} dir="ltr" autoComplete="off" spellCheck={false} disabled={busy || Boolean(pending) || !allowed} readOnly={mode === "repair"} onChange={(event) => update({ ...value, relativeDirectory: event.target.value })} /></label>
-        <fieldset disabled={busy || Boolean(pending) || !allowed || mode === "repair"} className="space-y-2"><legend className="mb-2 text-caption font-medium">{t(($) => $.meeting_directory.sections)}</legend>{(mode === "repair" ? value.partitions : partitions).map((partition) => <label key={partition} className="flex items-start gap-2 text-caption"><input type="checkbox" checked={value.partitions.includes(partition)} onChange={(event) => update({ ...value, partitions: event.target.checked ? [...value.partitions, partition] : value.partitions.filter((item) => item !== partition) })} />{partition}</label>)}</fieldset>
-        <label className="flex items-start gap-2 text-caption"><input type="checkbox" checked={value.bindAfterBase} disabled={busy || Boolean(pending) || !allowed || mode === "repair"} onChange={(event) => update({ ...value, bindAfterBase: event.target.checked })} />{t(($) => $.meeting_directory.bind_option)}</label>
+        <fieldset disabled={fieldsDisabled} className="space-y-2"><legend className="mb-2 text-caption font-medium">{t(($) => $.meeting_directory.sections)}</legend>{(mode === "repair" ? value.partitions : partitions).map((partition) => <label key={partition} className="flex items-start gap-2 text-caption"><Checkbox checked={value.partitions.includes(partition)} disabled={fieldsDisabled} onCheckedChange={(checked) => update({ ...value, partitions: checked ? [...value.partitions, partition] : value.partitions.filter((item) => item !== partition) })} />{partition}</label>)}</fieldset>
+        <label className="flex items-start gap-2 text-caption"><Checkbox checked={value.bindAfterBase} disabled={fieldsDisabled} onCheckedChange={(checked) => update({ ...value, bindAfterBase: checked })} />{t(($) => $.meeting_directory.bind_option)}</label>
         {value.observedNasDir && <p className="break-all text-caption text-muted-foreground">{t(($) => $.meeting_directory.current_binding)}: {value.observedNasDir}</p>}
       </> : preview.data && <><CockpitDirectoryPreviewView value={preview.data} />
-        <label className="flex items-start gap-2 text-caption"><input type="checkbox" checked={confirmed} disabled={busy || Boolean(pending) || reviewRequired || changed || !preview.data.can_confirm || !supportsDirectoryPreview(preview.data.steps)} onChange={(event) => setConfirmed(event.target.checked)} />{t(($) => $.meeting_directory.confirm_plan)}</label>
+        <label className="flex items-start gap-2 text-caption"><Checkbox checked={confirmed} disabled={busy || Boolean(pending) || reviewRequired || changed || !preview.data.can_confirm || !supportsDirectoryPreview(preview.data.steps)} onCheckedChange={setConfirmed} />{t(($) => $.meeting_directory.confirm_plan)}</label>
         <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={busy || Boolean(pending)} onClick={() => { preview.reset(); setConfirmed(false); setStage("fields"); }}>{t(($) => $.meeting_templates.edit_choices)}</Button><Button variant="outline" size="sm" disabled={busy || Boolean(pending) || !allowed || changed} onClick={() => void makePreview()}>{t(($) => $.meeting_templates.preview_again)}</Button></div>
       </>}
       {changed && !pending && <div role="alert" className="space-y-2 text-caption"><p>{t(($) => $.meeting_directory.binding_changed)}</p><Button variant="outline" size="sm" onClick={() => { refresh(); void root.refetch(); void roots.refetch(); }}>{t(($) => $.meeting_lifecycle.refresh)}</Button><Button variant="outline" size="sm" disabled={busy} onClick={() => { update({ ...value, observedNasDir: summary.binding.nas_dir, observedBindingRevision: summary.binding.revision }); setStage("fields"); }}>{t(($) => $.meeting_lifecycle.rebase)}</Button></div>}

@@ -11,6 +11,7 @@ import {
 } from "@multica/core/cockpit";
 import type { CockpitInputManifestHeader, CockpitInputManifestItem } from "@multica/core/types/cockpit-input";
 import { Button } from "@multica/ui/components/ui/button";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@multica/ui/components/ui/select";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@multica/ui/components/ui/dialog";
@@ -66,10 +67,10 @@ export function CockpitIssueInputManifestPanel({ wsId, accountId, issueId, sugge
       <CockpitInputRunLaunch wsId={wsId} accountId={accountId} header={header.data} hasDraft={savedDraft} onRefresh={() => void header.refetch()} onInspect={(inputId, versionId) => setInspected({ inputId, versionId })} />
     </>}
     {history && <CockpitInputManifestHistory wsId={wsId} accountId={accountId} issueId={issueId} manifestVersionId={history.versionId} onSelect={(versionId) => setHistory({ versionId })} onClose={() => setHistory(null)} />}
-    <Dialog open={editing} onOpenChange={setEditing}><DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-3xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.manifest_edit)}</DialogTitle></DialogHeader>
+    <Dialog open={editing} onOpenChange={setEditing}><DialogContent className="flex max-h-[calc(100%-2rem)] flex-col overflow-hidden sm:max-w-3xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.manifest_edit)}</DialogTitle></DialogHeader>
       <div className="min-h-0 overflow-y-auto overscroll-contain">{editing && <CockpitManifestEditorLoader wsId={wsId} accountId={accountId} issueId={issueId} suggestedVersionId={suggestedVersionId} header={header.isError ? undefined : header.data} onReload={() => void header.refetch()} onDone={() => setEditing(false)} onInspect={(inputId, versionId) => setInspected({ inputId, versionId })} />}</div>
     </DialogContent></Dialog>
-    <Dialog open={Boolean(inspected)} onOpenChange={(open) => { if (!open) setInspected(null); }}><DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.material_detail)}</DialogTitle></DialogHeader>
+    <Dialog open={Boolean(inspected)} onOpenChange={(open) => { if (!open) setInspected(null); }}><DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-3xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.material_detail)}</DialogTitle></DialogHeader>
       {inspected && <CockpitInputDetail key={inspected.inputId} wsId={wsId} accountId={accountId} {...inspected} onVersionChange={(versionId) => setInspected({ ...inspected, versionId })}
         actions={() => <Button type="button" variant="outline" size="sm" onClick={() => { setInspected(null); setEditing(true); }}>{t(($) => $.input_materials.manifest_edit)}</Button>} />}
     </DialogContent></Dialog>
@@ -150,7 +151,7 @@ function CockpitManifestEditor({ wsId, accountId, issueId, suggestedVersionId, h
             </Select>
           </label>
           {!Object.hasOwn(purposeNames, item.purpose) && <p role="alert" className="break-words text-caption text-destructive">{t(($) => $.input_materials.unknown_purpose)}{item.purpose ? ` · ${item.purpose}` : ""}</p>}
-          <label className="flex items-center gap-2 text-caption"><input type="checkbox" checked={item.required} disabled={locked || !allowed} onChange={(event) => update({ manifestItems: draft.manifestItems.map((entry, n) => n === index ? { ...entry, required: event.target.checked } : entry) })} />{t(($) => $.input_materials.manifest_required)}</label>
+          <label className="flex items-center gap-2 text-caption"><Checkbox checked={item.required} disabled={locked || !allowed} onCheckedChange={(checked) => update({ manifestItems: draft.manifestItems.map((entry, n) => n === index ? { ...entry, required: checked } : entry) })} />{t(($) => $.input_materials.manifest_required)}</label>
           {version && version.availability !== "available" && <p className="text-caption text-muted-foreground">{t(($) => $.input_materials.manifest_missing)}</p>}
           <div className="flex flex-wrap gap-1"><Button type="button" size="xs" variant="outline" disabled={locked || !allowed || index === 0} onClick={() => move(-1)}>{t(($) => $.input_materials.manifest_move_up)}</Button>
             <Button type="button" size="xs" variant="outline" disabled={locked || !allowed || index === ids.length - 1} onClick={() => move(1)}>{t(($) => $.input_materials.manifest_move_down)}</Button>

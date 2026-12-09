@@ -71,7 +71,9 @@ export function formatCliCallbackHost(cliCallback: string): string {
 }
 
 export function redirectToCliCallback(url: string, token: string, state: string) {
-  const separator = url.includes("?") ? "&" : "?";
-  // eslint-disable-next-line no-restricted-syntax -- CLI login runs in the web app only; the token must reach the CLI's local listener in this tab
-  window.location.href = `${url}${separator}token=${encodeURIComponent(token)}&state=${encodeURIComponent(state)}`;
+  const target = new URL(url);
+  target.searchParams.set("token", token);
+  target.searchParams.set("state", state);
+  // eslint-disable-next-line no-restricted-syntax -- Web CLI login must navigate this tab to the CLI listener.
+  window.location.href = target.href;
 }

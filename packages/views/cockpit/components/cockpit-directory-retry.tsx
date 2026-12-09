@@ -8,6 +8,7 @@ import {
 } from "@multica/core/cockpit";
 import type { CockpitDirectoryOperationHeader, CockpitDirectoryStepMetadata } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@multica/ui/components/ui/dialog";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import { Spinner } from "@multica/ui/components/ui/spinner";
@@ -50,7 +51,7 @@ export function CockpitDirectoryRetry({ wsId, header, steps, readOnly, onDone }:
   };
   const verify = async () => { const response = await request.verify(); if (response) { clearCockpitDirectoryForm(key, value); if (response.stillCurrent()) { setOpen(false); onDone(); } } };
   return <Dialog open={open} onOpenChange={(next) => { if (!request.busy) { if (next) { setConfirmed(false); preview.reset(); setError(""); } setOpen(next); } }}><DialogTrigger render={<Button size="sm" variant="outline" disabled={!original && (!permitted || invalid)} />}>{t(($) => $.meeting_directory.retry_selected, { count: value.stepIds.length })}</DialogTrigger>
-    <DialogContent className="flex max-h-[88dvh] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.meeting_directory.retry)}</DialogTitle></DialogHeader>
+    <DialogContent className="flex max-h-[88%] flex-col overflow-hidden sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.meeting_directory.retry)}</DialogTitle></DialogHeader>
       <div className="min-h-0 space-y-3 overflow-y-auto overscroll-contain"><p className="text-caption text-muted-foreground">{t(($) => $.meeting_directory.retry_hint)}</p>
         {!permitted && <CockpitDirectoryReasons codes={header.blocked_reasons} />}
         <ol className="max-h-40 list-inside list-decimal overflow-y-auto text-caption">{value.stepIds.map((id) => <li key={id} className="break-words">{steps.find((step) => step.id === id)?.label ?? id}</li>)}</ol>
@@ -60,7 +61,7 @@ export function CockpitDirectoryRetry({ wsId, header, steps, readOnly, onDone }:
         {new TextEncoder().encode(value.reason.trim()).length > 16000 && <p role="alert" className="text-caption text-destructive">{t(($) => $.meeting_directory.reason_limit)}</p>}
         {original ? <div className="space-y-2 text-caption"><p>{t(($) => $.meeting_lifecycle.pending_hint)}</p><Button variant="outline" size="sm" disabled={request.busy} onClick={() => void verify()}>{t(($) => $.meeting_lifecycle.check_command)}</Button></div> : <>
           <Button ref={previewButton} size="sm" variant="outline" disabled={busy || !permitted || invalid} onClick={() => void makePreview()}>{preview.isPending && <Spinner />}{t(($) => $.meeting_templates.preview_again)}</Button>
-          {preview.data && <><CockpitDirectoryPreviewView value={preview.data} /><label className="flex items-start gap-2 text-caption"><input type="checkbox" checked={confirmed} disabled={busy || reviewRequired || invalid || changed || !preview.data.can_confirm || !supportsDirectoryPreview(preview.data.steps)} onChange={(event) => setConfirmed(event.target.checked)} />{t(($) => $.meeting_directory.confirm_retry)}</label></>}
+          {preview.data && <><CockpitDirectoryPreviewView value={preview.data} /><label className="flex items-start gap-2 text-caption"><Checkbox checked={confirmed} disabled={busy || reviewRequired || invalid || changed || !preview.data.can_confirm || !supportsDirectoryPreview(preview.data.steps)} onCheckedChange={setConfirmed} />{t(($) => $.meeting_directory.confirm_retry)}</label></>}
         </>}
         {(changed || reviewRequired) && <p role="alert" className="text-caption">{t(($) => $.meeting_preparation.review_again_required)}</p>}
         {(error || showError && request.error) && <p role="alert" className="break-words text-caption text-destructive">{error || (request.error.startsWith("directory_command_") ? t(($) => $.task_flow.unconfirmed) : request.error)}</p>}

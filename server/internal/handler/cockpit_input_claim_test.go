@@ -30,13 +30,14 @@ func TestCockpitInputHTTPDaemonClaimRequiresActualRuntimeAndDispatch(t *testing.
 		status                                           int
 	}{
 		{"precise claim", runtime, ws, "input-test-daemon", dispatched.Format(time.RFC3339Nano), 200},
-		{"same owner different runtime", otherRuntime, ws, "input-test-daemon", dispatched.Format(time.RFC3339Nano), 403},
+		{"same owner different runtime", otherRuntime, ws, "input-test-daemon", dispatched.Format(time.RFC3339Nano), 404},
 		{"wrong task dispatch", runtime, ws, "input-test-daemon", dispatched.Add(time.Second).Format(time.RFC3339Nano), 409},
 		{"foreign daemon workspace", runtime, foreign, "input-test-daemon", dispatched.Format(time.RFC3339Nano), 404},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			req := httptest.NewRequest("GET", "/", nil)
-			req = req.WithContext(middleware.WithDaemonContext(req.Context(), c.daemonWS, c.daemonID))
+			ctx := middleware.WithDaemonContext(req.Context(), c.daemonWS, c.daemonID)
+			req = req.WithContext(middleware.WithDaemonTokenOwnerID(ctx, owner))
 			req.Header.Set("X-User-ID", originator)
 			q := service.CockpitInputQuery{CockpitInputRead: service.CockpitInputRead{WorkspaceID: parseUUID(ws), ActorSource: "daemon_claim"}}
 			rec := httptest.NewRecorder()

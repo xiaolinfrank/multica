@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight } from "@multica/ui/icons";
 import { captureEvent } from "@multica/core/analytics";
 import { Button } from "@multica/ui/components/ui/button";
 import type { AgentRuntime } from "@multica/core/types";
@@ -124,7 +124,7 @@ export function StepPlatformFork({
           <div className="flex items-center gap-3 rounded-lg border bg-muted/30 p-4">
             <span
               aria-hidden
-              className="inline-block size-2 shrink-0 rounded-full bg-success animate-pulse"
+              className="inline-block size-2 shrink-0 rounded-full bg-success animate-pulse motion-reduce:animate-none"
             />
             <span className="text-label leading-[1.55] text-muted-foreground">
               {t(($) => $.step_platform.cloud_waiting_hint)}

@@ -111,7 +111,7 @@ export function PaymentMarker({
               // A marker lands either on the bar or on the bare track, so it
               // carries its own disc of card background — a gold ring on brand
               // blue alone is too close in lightness to find at a glance.
-              className="absolute z-10 flex size-3 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-[1.5px] bg-card text-micro leading-none font-bold shadow-sm"
+              className="absolute z-10 flex size-3 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border-[1.5px] bg-card text-micro leading-none font-bold shadow-surface"
               style={{ left, top: "26%", borderColor: color, color }}
             >
               ¥
@@ -140,7 +140,7 @@ export function PaymentMarker({
         </TooltipContent>
       </Tooltip>
       <span
-        className="pointer-events-none absolute -translate-y-1/2 rounded-sm bg-card/85 px-1 py-px text-micro leading-none font-bold whitespace-nowrap tabular-nums shadow-sm"
+        className="pointer-events-none absolute -translate-y-1/2 rounded-sm bg-card/85 px-1 py-px text-micro leading-none font-bold whitespace-nowrap tabular-nums shadow-surface"
         style={{ left: left + 9, top: "26%", color }}
         aria-hidden
       >
@@ -176,7 +176,7 @@ export function MeetingMarker({ group, left, onOpenMeeting, registerHref }: {
   const { t } = useT("cockpit");
   const summary = t(($) => $.gantt.meetings_on, { date: group.date, count: group.total });
   return <Dialog><Tooltip><TooltipTrigger render={<DialogTrigger render={<button type="button" aria-label={summary}
-    className="absolute z-10 flex h-4 min-w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-[1.5px] border-info bg-card px-1 text-micro leading-none font-bold text-info shadow-sm" style={{ left, top: "12%" }} />} />}>
+    className="absolute z-10 flex h-4 min-w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border-[1.5px] border-info bg-card px-1 text-micro leading-none font-bold text-info shadow-surface" style={{ left, top: "12%" }} />} />}>
     <CalendarDays className="size-2.5" strokeWidth={2.5} aria-hidden />{group.total > 1 && <span>{group.total}</span>}
   </TooltipTrigger><TooltipContent>{summary}</TooltipContent></Tooltip>
     <DialogContent className="sm:max-w-lg"><DialogHeader><DialogTitle>{summary}</DialogTitle></DialogHeader>
@@ -222,7 +222,7 @@ export function CoreMarker({
     <button
       type="button"
       aria-label={summary}
-      className="absolute z-10 flex h-4 min-w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center gap-px rounded-full border-[1.5px] bg-card px-1 text-micro leading-none font-bold shadow-sm"
+      className="absolute z-10 flex h-4 min-w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center gap-px rounded-md border-[1.5px] bg-card px-1 text-micro leading-none font-bold shadow-surface"
       style={{ left, top: "76%", borderColor: meta.color, color: meta.color }}
     >
       <meta.Icon className="size-2.5" strokeWidth={2.5} aria-hidden />
@@ -249,7 +249,7 @@ export function CoreMarker({
           </div>
         </TooltipContent>
       </Tooltip>
-      <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[80%] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{summary}</DialogTitle>
         </DialogHeader>

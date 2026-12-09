@@ -37,7 +37,7 @@ export function CockpitRunInputManifest({ wsId, runId, runtimeId }: { wsId: stri
         {value.issueId && <AppLink href={paths.issueDetail(issueRouteRef({ id: value.issueId, identifier: null }))} target="_blank" rel="noopener noreferrer" className="text-caption text-primary underline">{t(($) => $.input_materials.manifest_open_issue)} {t(($) => $.action_flow.new_tab)}</AppLink>}
       </>}
     <Button type="button" variant="ghost" size="sm" disabled={query.isFetching} onClick={() => void query.refetch()}>{t(($) => $.input_materials.refresh_version)}</Button>
-    <Dialog open={Boolean(inspected)} onOpenChange={(open) => { if (!open) setInspected(null); }}><DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.material_detail)}</DialogTitle></DialogHeader>
+    <Dialog open={Boolean(inspected)} onOpenChange={(open) => { if (!open) setInspected(null); }}><DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-3xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.material_detail)}</DialogTitle></DialogHeader>
       {inspected && accountId && <><p className="text-caption text-muted-foreground">{t(($) => $.input_materials.manifest_fixed_run)}</p><CockpitInputDetail key={inspected.inputId} wsId={wsId} accountId={accountId} {...inspected} onVersionChange={(versionId) => setInspected({ ...inspected, versionId })} /></>}
     </DialogContent></Dialog>
   </section>;
@@ -47,7 +47,7 @@ export function CockpitRunInputManifest({ wsId, runId, runtimeId }: { wsId: stri
 export function CockpitRunInputManifestTrigger({ wsId, runId, runtimeId }: { wsId: string; runId: string; runtimeId?: string | null }) {
   const { t } = useT("cockpit"); const [open, setOpen] = useState(false);
   return <><Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>{t(($) => $.input_materials.manifest_title)}</Button>
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.manifest_run_title)}</DialogTitle></DialogHeader>
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.manifest_run_title)}</DialogTitle></DialogHeader>
       {open && <CockpitRunInputManifest wsId={wsId} runId={runId} runtimeId={runtimeId} />}
     </DialogContent></Dialog>
   </>;

@@ -151,6 +151,8 @@ func NewStallAwareHTTPClientWithCAFile(caCertFile string) (*http.Client, error) 
 		// Covers the phase the body guard cannot see: connected, request
 		// sent, server never replies.
 		ResponseHeaderTimeout: idle,
+		// nil unless MULTICA_CA_BUNDLE / SSL_CERT_FILE add trust roots.
+		TLSClientConfig: httptransport.TLSClientConfig(),
 	}
 	if strings.TrimSpace(caCertFile) != "" {
 		if err := httptransport.ApplyCAFileToTransport(base, caCertFile); err != nil {

@@ -14,7 +14,8 @@ import {
 } from "@tanstack/react-query";
 import { setApiInstance } from "@multica/core/api";
 import type { ApiClient } from "@multica/core/api/client";
-import type { Project } from "@multica/core/types";
+import type { ContainerOperationBasis, Project } from "@multica/core/types";
+import { issueOperationKeys } from "@multica/core/issues";
 import { useProjectViewStore } from "@multica/core/projects";
 import { projectKeys } from "@multica/core/projects/queries";
 import { toast } from "sonner";
@@ -75,6 +76,24 @@ const project: Project = {
 const listKey = projectKeys.list("workspace-1");
 const detailKey = projectKeys.detail("workspace-1", project.id);
 
+function projectOperationBasis(id: string): ContainerOperationBasis {
+  const allowed = { state: "allowed" as const, reason_codes: [] };
+  return {
+    workspace_id: "workspace-1",
+    schema_version: 1,
+    generated_at: project.updated_at,
+    resource_kind: "project",
+    resource_id: id,
+    availability: "available",
+    resource_revision: null,
+    delete: allowed,
+    structural_edit: allowed,
+    add_child: allowed,
+    targets: [],
+    targets_total: 0,
+  };
+}
+
 function deferred() {
   let resolve!: () => void;
   let reject!: (error: unknown) => void;
@@ -92,7 +111,7 @@ describe("ProjectsPage deletion lifecycle", () => {
   const listProjects = vi.fn();
 
   beforeEach(() => {
-    useProjectViewStore.setState({ layout: "table" });
+    useProjectViewStore.setState({ layout: "table", groupBy: "none", sortField: "last_activity", sortDirection: "desc" });
     qc = new QueryClient({
       defaultOptions: {
         queries: { staleTime: Infinity, retry: false },
@@ -104,7 +123,14 @@ describe("ProjectsPage deletion lifecycle", () => {
     listProjects
       .mockReset()
       .mockResolvedValue({ projects: [project], total: 1 });
-    setApiInstance({ deleteProject, listProjects } as unknown as ApiClient);
+    setApiInstance({
+      deleteProject,
+      listProjects,
+      getContainerOperationBasis: async (_wsId, _kind, id) => projectOperationBasis(id),
+    } satisfies Partial<ApiClient> as unknown as ApiClient);
+    for (const id of [project.id, "project-2"]) {
+      qc.setQueryData(issueOperationKeys.container("workspace-1", "project", id), projectOperationBasis(id));
+    }
     qc.setQueryData(listKey, { projects: [project], total: 1 });
     qc.setQueryData(detailKey, project);
     qc.setQueryData(
@@ -195,13 +221,32 @@ describe("ProjectsPage deletion lifecycle", () => {
     },
   );
 
-  it("reports a partial batch failure and retries only the remaining projects", async () => {
+  it("blocks a batch when the server reports a project deletion restriction", async () => {
+    qc.setQueryData<ContainerOperationBasis>(
+      issueOperationKeys.container("workspace-1", "project", project.id),
+      { ...projectOperationBasis(project.id), delete: { state: "blocked", reason_codes: ["retained_formal_history"] } },
+    );
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("checkbox", { name: "Select row" }));
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(/retained by a formal artifact/i)).toBeVisible();
+    const confirm = dialog.getByRole("button", { name: "Delete" });
+    expect(confirm).toBeDisabled();
+    await user.click(confirm);
+    expect(deleteProject).not.toHaveBeenCalled();
+  });
+
+  it.each(["none", "status"] as const)("retries only the failed projects with table grouping %s", async (groupBy) => {
+    useProjectViewStore.setState({ groupBy });
     const other = { ...project, id: "project-2", title: "Another project", updated_at: "2026-05-31T00:00:00Z" };
     qc.setQueryData(listKey, { projects: [project, other], total: 2 });
     qc.setQueryData(projectKeys.detail("workspace-1", other.id), other);
     listProjects.mockResolvedValue({ projects: [other], total: 1 });
     deleteProject.mockResolvedValueOnce(undefined).mockReturnValueOnce(pending.promise);
-    renderPage();
+    const { container } = renderPage();
+    const page = within(container);
     const user = userEvent.setup();
     await user.click(screen.getByRole("checkbox", { name: "Select all" }));
     await user.click(screen.getByRole("button", { name: "Delete" }));
@@ -209,16 +254,20 @@ describe("ProjectsPage deletion lifecycle", () => {
     await waitFor(() => expect(deleteProject).toHaveBeenCalledTimes(2));
     await act(async () => pending.reject(new Error("Forbidden")));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Forbidden"));
-    expect(screen.queryByText(project.title)).not.toBeInTheDocument();
-    expect(screen.getByText(other.title)).toBeInTheDocument();
+    expect(page.queryByText(project.title)).not.toBeInTheDocument();
+    expect(page.getByText(other.title)).toBeInTheDocument();
     expect(qc.getQueryData(projectKeys.detail("workspace-1", other.id))).toEqual(other);
-    const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" });
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.queryByText(project.title)).not.toBeInTheDocument();
+    expect(dialog.getByText(other.title)).toBeVisible();
+    expect(dialog.getByRole("alert")).toHaveTextContent("Forbidden");
+    const confirm = dialog.getByRole("button", { name: "Delete" });
     expect(confirm).toBeEnabled();
     listProjects.mockResolvedValue({ projects: [], total: 0 });
     deleteProject.mockResolvedValue(undefined);
     await user.click(confirm);
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(deleteProject.mock.calls.map(([id]) => id)).toEqual([project.id, other.id, other.id]);
+    expect(deleteProject.mock.calls.map(([, id]) => id)).toEqual([project.id, other.id, other.id]);
   });
 
   it.each(["row", "batch"])(
@@ -266,13 +315,13 @@ describe("ProjectsPage deletion lifecycle", () => {
       onlineManager.setOnline(true);
       await qc.resumePausedMutations();
     });
-    expect(deleteProject).toHaveBeenCalledWith(project.id);
+    expect(deleteProject).toHaveBeenCalledWith("workspace-1", project.id);
     await waitFor(() => expect(deleteProject).toHaveBeenCalledOnce());
     deleteProject.mockResolvedValue(undefined);
     listProjects.mockResolvedValue({ projects: [], total: 0 });
     await user.click(confirm);
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(deleteProject.mock.calls.map(([id]) => id)).toEqual([project.id, other.id]);
+    expect(deleteProject.mock.calls.map(([, id]) => id)).toEqual([project.id, other.id]);
   });
 
   it.each(["row", "batch"])(
@@ -298,7 +347,7 @@ describe("ProjectsPage deletion lifecycle", () => {
       renderPage();
       await confirmDeletion();
       await waitFor(() =>
-        expect(deleteProject).toHaveBeenCalledWith(project.id),
+        expect(deleteProject).toHaveBeenCalledWith("workspace-1", project.id),
       );
       // Settling before this assertion also verifies the actual row's error callback.
       await act(async () => pending.reject(error));

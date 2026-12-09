@@ -117,7 +117,7 @@ describe("IssuePickerModal isSelectable", () => {
 // A picker that stays open on select (adding a blocker) must show the click
 // landed while the write is out, instead of looking frozen (MUL-10169).
 describe("IssuePickerModal pending select", () => {
-  it("marks the clicked row busy while the caller's write is in flight", () => {
+  it("marks the clicked row busy while the caller's write is in flight", async () => {
     const onSelect = vi.fn();
     const props = {
       open: true,
@@ -132,8 +132,8 @@ describe("IssuePickerModal pending select", () => {
     const { rerender } = renderWithI18n(<IssuePickerModal {...props} />);
     expect(screen.queryByRole("status")).toBeNull();
 
-    fireEvent.click(screen.getByText("Tap targets too small"));
-    expect(onSelect).toHaveBeenCalledWith(ORIGINAL);
+    await act(async () => fireEvent.click(screen.getByText(ORIGINAL.title)));
+    expect(onSelect).toHaveBeenCalledWith(ORIGINAL, expect.any(AbortSignal));
     rerender(<IssuePickerModal {...props} pending />);
     expect(screen.getByRole("status")).toBeTruthy();
 

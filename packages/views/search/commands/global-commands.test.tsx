@@ -1,6 +1,9 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@multica/core/i18n/react";
+import { WorkspaceSlugProvider } from "@multica/core/paths";
+import { workspaceKeys } from "@multica/core/workspace/queries";
 import { RESOURCES } from "../../locales";
 import { useGlobalCommands } from "./global-commands";
 
@@ -35,6 +38,10 @@ vi.mock("@multica/core/chat", () => ({
   ),
 }));
 
+vi.mock("@multica/core/permissions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@multica/core/permissions")>()),
+  useIsGuest: () => false,
+}));
 vi.mock("@multica/core/shortcuts", () => ({ useShortcut: () => null }));
 vi.mock("@multica/core/inbox/mutations", () => ({
   useMarkAllInboxRead: () => ({ mutateAsync: vi.fn() }),
@@ -64,9 +71,15 @@ function Harness() {
 }
 
 function runChatWithAgent() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  queryClient.setQueryData(workspaceKeys.list(), [{ id: "ws-1", slug: "acme" }]);
   render(
     <I18nProvider locale="en" resources={RESOURCES}>
-      <Harness />
+      <QueryClientProvider client={queryClient}>
+        <WorkspaceSlugProvider slug="acme">
+          <Harness />
+        </WorkspaceSlugProvider>
+      </QueryClientProvider>
     </I18nProvider>,
   );
   fireEvent.click(screen.getByRole("button", { name: "chat-with-agent" }));

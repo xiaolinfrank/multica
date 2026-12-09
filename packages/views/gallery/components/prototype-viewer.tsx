@@ -51,7 +51,7 @@ export function PrototypeViewer({ work, initialScreenId, onClose }: PrototypeVie
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent
         showCloseButton
-        className="flex h-[min(92vh,calc(100dvh-2rem))] w-[calc(100vw-2rem)] max-w-[1600px] flex-col gap-0 overflow-hidden p-0 sm:max-w-[1600px]"
+        className="flex h-[min(92%,calc(100%-2rem))] w-[calc(100%-2rem)] max-w-[1600px] flex-col gap-0 overflow-hidden p-0 sm:max-w-[1600px]"
       >
         <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-3 pr-12">
           <div className="min-w-0">

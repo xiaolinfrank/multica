@@ -62,8 +62,8 @@ function OverviewError({ onRetry }: { onRetry: () => void }) {
 function OverviewLoading({ rows = 3 }: { rows?: number }) {
   const { t } = useT("cockpit");
   return <div role="status" aria-label={t(($) => $.work_overview.loading)} className="space-y-4 py-3">
-    {Array.from({ length: rows }, (_, index) => <div key={index} aria-hidden className="flex gap-3 motion-safe:animate-pulse">
-      <div className="size-9 shrink-0 rounded-lg bg-muted" /><div className="flex-1 space-y-2 py-1"><div className="h-3 w-3/4 rounded bg-muted" /><div className="h-2 w-1/2 rounded bg-muted" /></div>
+    {Array.from({ length: rows }, (_, index) => <div key={index} aria-hidden className="flex gap-3 motion-safe:animate-pulse motion-reduce:animate-none">
+      <div className="size-9 shrink-0 rounded-lg bg-muted" /><div className="flex-1 space-y-2 py-1"><div className="h-3 w-3/4 rounded-sm bg-muted" /><div className="h-2 w-1/2 rounded-sm bg-muted" /></div>
     </div>)}
   </div>;
 }
@@ -113,7 +113,7 @@ function AttentionRows({ items, human, scope }: { items: CockpitAttentionItem[];
             {item.node_code && <span className="font-mono">{item.node_code}</span>}
             <span className="line-clamp-1 min-w-0 max-w-full" title={item.assignee_name}>{item.assignee_name || (item.responsibility === "team_management" ? t(($) => $.work_overview.team_management) : t(($) => $.workflow.unassigned))}</span>
           </p>
-          <div className="flex flex-wrap items-center gap-1.5 text-micro">{item.flags.filter((flag) => flagLabels[flag]).map((flag) => <span key={flag} className={cn("rounded px-1.5 py-0.5", flag === "overdue" ? "bg-destructive/10 text-destructive" : flag === "blocked" ? "bg-warning-subtle text-foreground" : "bg-muted text-muted-foreground")}>{flagLabels[flag]}</span>)}
+          <div className="flex flex-wrap items-center gap-1.5 text-micro">{item.flags.filter((flag) => flagLabels[flag]).map((flag) => <span key={flag} className={cn("rounded-sm px-1.5 py-0.5", flag === "overdue" ? "bg-destructive/10 text-destructive" : flag === "blocked" ? "bg-warning-subtle text-foreground" : "bg-muted text-muted-foreground")}>{flagLabels[flag]}</span>)}
             {item.due_date && <span className="text-muted-foreground">{t(($) => $.task_flow.due, { date: calendarDate(item.due_date, locale) })}</span>}</div>
         </div>
       </div>
@@ -147,7 +147,7 @@ function ExecutionRows({ items, scope }: { items: CockpitExecutionOverviewItem[]
     return <li key={node.id} className="py-3 first:pt-0"><AppLink href={cockpitObjectPath(paths.cockpit(), { kind: "node", id: node.id }, scope)} newTabTitle={node.name}
     className="group block rounded-lg outline-offset-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="mb-1 line-clamp-1 text-micro text-muted-foreground" title={scopeBreadcrumb}>{scopeBreadcrumb}</p>
       <h3 className="line-clamp-2 break-words text-body font-medium group-hover:underline" title={`${node.code} ${node.name}`}><span className="mr-2 font-mono text-caption text-muted-foreground">{node.code}</span>{node.name}</h3></div><ArrowUpRight className="mt-1 size-4 shrink-0 text-muted-foreground" aria-hidden /></div>
-    <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-caption [overflow-wrap:anywhere]"><span className="rounded bg-brand/8 px-1.5 py-0.5 font-medium text-brand">{t(($) => $.work_overview.open_task_count, { count: node.issue_counts.active })}</span>
+    <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-caption [overflow-wrap:anywhere]"><span className="rounded-sm bg-brand/8 px-1.5 py-0.5 font-medium text-brand">{t(($) => $.work_overview.open_task_count, { count: node.issue_counts.active })}</span>
       {node.issue_counts.overdue > 0 && <span className="text-destructive">{t(($) => $.work_overview.overdue_count, { count: node.issue_counts.overdue })}</span>}
       <span className="line-clamp-1 min-w-0 max-w-full text-muted-foreground" title={node.plan_owner}>{node.plan_owner || t(($) => $.workflow.unassigned)}</span>
       {node.plan_status && <span className="line-clamp-1 min-w-0 max-w-full text-muted-foreground" title={node.plan_status}>{node.plan_status}</span>}</div>
@@ -250,7 +250,7 @@ export function CockpitWorkOverview({ wsId, today, scope }: CockpitWorkOverviewP
             {data?.board?.goal_title && !scope.projectId && !full && <><p className="cockpit-briefing-goal mt-3 line-clamp-3 max-w-xl break-words text-title-lg" title={data.board.goal_title}>{data.board.goal_title}</p>
               {data.board.goal_date && <time dateTime={data.board.goal_date} className="mt-3 inline-flex items-center gap-2 whitespace-nowrap text-caption text-muted-foreground"><CalendarDays className="size-3.5" aria-hidden />{calendarDate(data.board.goal_date, locale)}</time>}</>}
             {!full && <AppLink href={cockpitSurfacePath(paths.cockpit(), "plan", scope)} className={cn(buttonVariants({ variant: "outline", size: "sm" }), "cockpit-briefing-link mt-5 self-start")}>{t(($) => $.work_overview.open_plan)}<ArrowUpRight className="size-3.5" aria-hidden /></AppLink>}
-            <Button type="button" variant="ghost" size="icon-sm" className="cockpit-briefing-refresh" aria-label={t(($) => $.work_overview.refresh)} onClick={refresh} disabled={overview.isFetching}><RefreshCw className={cn("size-4", overview.isFetching && "motion-safe:animate-spin")} /></Button>
+            <Button type="button" variant="ghost" size="icon-sm" className="cockpit-briefing-refresh" aria-label={t(($) => $.work_overview.refresh)} onClick={refresh} disabled={overview.isFetching}><RefreshCw className={cn("size-4", overview.isFetching && "motion-safe:animate-spin motion-reduce:animate-none")} /></Button>
           </div>
           {!full && counts && <section aria-label={t(($) => $.work_overview.execution_snapshot)} className="cockpit-briefing-instrument">
             <PanelHeading title={t(($) => $.work_overview.execution_snapshot)} icon={Target} extra={<span className="text-micro text-muted-foreground">{view.audience === "mine" ? t(($) => $.work_overview.your_primary) : t(($) => $.work_overview.team_primary)}</span>} />

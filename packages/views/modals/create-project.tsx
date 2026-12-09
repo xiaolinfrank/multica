@@ -1,8 +1,7 @@
 "use client";
 
 import { useState, useRef } from "react";
-import { FolderTree } from "lucide-react";
-import { CalendarClock, CalendarDays, ChevronRight, FolderOpen, GitBranch, Maximize2, Minimize2, MoreHorizontal, Pencil, Search, X as XIcon, User, UserMinus } from "@multica/ui/icons";
+import { CalendarClock, CalendarDays, Check, ChevronRight, FolderOpen, GitBranch, ListTree, Maximize2, Minimize2, MoreHorizontal, Pencil, Search, X as XIcon, User, UserMinus } from "@multica/ui/icons";
 
 /**
  * GitHub mark — lucide-react v1 dropped brand icons, so we inline the
@@ -74,7 +73,7 @@ import {
   collabPathTail,
 } from "../projects/components/collab-path";
 import { WorkflowPill } from "../workflows/workflow-pill";
-import { githubShortLabel } from "../common/github-url";
+import { repoShortLabel } from "../common/github-url";
 import {
   GithubRefField,
   githubRefHasError,
@@ -137,7 +136,7 @@ function RepoUrlText({
       <TooltipTrigger
         render={
           <span className={cn("min-w-0 flex-1 text-left", className)}>
-            <span className="block truncate">{githubShortLabel(url)}</span>
+            <span className="block truncate">{repoShortLabel(url)}</span>
             {label && (
               <span className="block truncate text-micro text-muted-foreground">
                 {label}
@@ -181,11 +180,18 @@ export function CreateProjectModal({
   const projectStatusLabels = useProjectStatusLabels();
   const projectPriorityLabels = useProjectPriorityLabels();
 
-  const draft = useProjectDraftStore((s) => s.draft);
+  // Read once, not subscribed: the draft only seeds this form's local state
+  // and the editors' initial text. A subscription re-rendered the whole form
+  // on every title input event (IME composition updates included), which made
+  // typing lag on slower machines (MUL-10485).
+  const [draft] = useState(() => useProjectDraftStore.getState().draft);
   const setDraft = useProjectDraftStore((s) => s.setDraft);
   const clearDraft = useProjectDraftStore((s) => s.clearDraft);
 
-  const [title, setTitle] = useState(draft.title);
+  // The title editor owns its text. The form keeps the latest value in a ref
+  // and re-renders only when the title flips between empty and non-empty.
+  const titleRef = useRef(draft.title);
+  const [hasTitle, setHasTitle] = useState(() => draft.title.trim() !== "");
   const descEditorRef = useRef<ContentEditorRef>(null);
   const [status, setStatus] = useState<ProjectStatus>(draft.status);
   const [priority, setPriority] = useState<ProjectPriority>(draft.priority);
@@ -350,7 +356,11 @@ export function CreateProjectModal({
   );
 
   // Sync field changes to draft store
-  const updateTitle = (v: string) => { setTitle(v); setDraft({ title: v }); };
+  const updateTitle = (v: string) => {
+    titleRef.current = v;
+    setHasTitle(v.trim() !== "");
+    setDraft({ title: v });
+  };
   const updateStatus = (v: ProjectStatus) => { setStatus(v); setDraft({ status: v }); };
   const updatePriority = (v: ProjectPriority) => { setPriority(v); setDraft({ priority: v }); };
   const updateLead = (type?: "member" | "agent", id?: string) => {
@@ -398,7 +408,7 @@ export function CreateProjectModal({
   const handleSubmit = async () => {
     // Checked here as well as on the button: TitleEditor's onSubmit calls this
     // directly, so a disabled button alone leaves the keyboard path open.
-    if (!title.trim() || submitting) return;
+    if (!titleRef.current.trim() || submitting) return;
     // Validated before anything is sent: the path travels in the same call as
     // the project (and its resources), so a rejected path would fail the whole
     // creation rather than one field. Reopen the pill so the message is on
@@ -446,7 +456,7 @@ export function CreateProjectModal({
     setSubmitting(true);
     try {
       const project = await createProject.mutateAsync({
-        title: title.trim(),
+        title: titleRef.current.trim(),
         description: descEditorRef.current?.getMarkdown()?.trim() || undefined,
         icon,
         status,
@@ -825,7 +835,7 @@ export function CreateProjectModal({
                     title={collabPath || undefined}
                     aria-label={t(($) => $.create_project.collab_path_pill)}
                   >
-                    <FolderTree className="size-3 shrink-0" />
+                    <ListTree className="size-3 shrink-0" />
                     <span className="truncate">
                       {collabPath
                         ? collabPathTail(collabPath)
@@ -894,7 +904,7 @@ export function CreateProjectModal({
                     className={cn(
                       "rounded-xs px-2 py-1 text-caption transition-colors",
                       sourceMode === "repos"
-                        ? "bg-background shadow-sm font-medium"
+                        ? "bg-background shadow-surface font-medium"
                         : "text-muted-foreground hover:text-foreground",
                     )}
                   >
@@ -906,7 +916,7 @@ export function CreateProjectModal({
                     className={cn(
                       "rounded-xs px-2 py-1 text-caption transition-colors",
                       sourceMode === "local"
-                        ? "bg-background shadow-sm font-medium"
+                        ? "bg-background shadow-surface font-medium"
                         : "text-muted-foreground hover:text-foreground",
                     )}
                   >
@@ -951,12 +961,17 @@ export function CreateProjectModal({
                                 checked && "bg-accent",
                               )}
                             >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                readOnly
-                                className="size-3.5"
-                              />
+                              <span
+                                aria-hidden
+                                className={cn(
+                                  "flex size-3.5 shrink-0 items-center justify-center rounded-xs border transition-colors",
+                                  checked
+                                    ? "border-primary bg-primary text-primary-foreground"
+                                    : "border-input dark:bg-input/30",
+                                )}
+                              >
+                                {checked && <Check className="size-3" />}
+                              </span>
                               <GithubIcon className="size-3.5" />
                               <RepoUrlText url={repo.url} description={repo.description} />
                             </button>
@@ -1050,7 +1065,7 @@ export function CreateProjectModal({
                               }}
                               className="shrink-0 text-muted-foreground hover:text-foreground"
                               aria-label={t(($) => $.create_project.repos_remove_aria, {
-                                repo: githubShortLabel(url),
+                                repo: repoShortLabel(url),
                               })}
                             >
                               <XIcon className="size-3" />
@@ -1087,7 +1102,7 @@ export function CreateProjectModal({
                       })}
                     </p>
                   ) : (
-                    <p className="text-micro text-amber-600 dark:text-amber-400">
+                    <p className="text-micro text-warning">
                       {t(($) => $.create_project.local_daemon_offline)}
                     </p>
                   )}
@@ -1236,7 +1251,7 @@ export function CreateProjectModal({
                 )}
                 {nasEnabled && !collabPath && (
                   <DropdownMenuItem onClick={() => setCollabPathOpen(true)}>
-                    <FolderTree className="h-3.5 w-3.5" />
+                    <ListTree className="h-3.5 w-3.5" />
                     {t(($) => $.create_project.set_collab_path)}
                   </DropdownMenuItem>
                 )}
@@ -1252,7 +1267,7 @@ export function CreateProjectModal({
             size="sm"
             onClick={handleSubmit}
             disabled={
-              !title.trim() ||
+              !hasTitle ||
               submitting ||
               (sourceMode === "repos" && hasRejectedRepoRef)
             }

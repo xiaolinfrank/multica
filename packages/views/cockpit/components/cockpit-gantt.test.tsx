@@ -41,7 +41,7 @@ vi.mock("@multica/core/api", async () => {
     moveCockpitWorkItem: mocks.moveCockpitWorkItem,
   }, setApiInstance: () => {} };
 });
-vi.mock("motion/react", () => ({ useReducedMotion: () => mocks.reduced }));
+vi.mock("@multica/core/appearance", () => ({ useReducedMotion: () => mocks.reduced }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
 vi.mock("../../navigation", () => ({
   useNavigation: () => ({ pathname: "/ws/cockpit", searchParams: new URLSearchParams() }),

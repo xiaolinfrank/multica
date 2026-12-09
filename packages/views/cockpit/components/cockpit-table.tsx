@@ -105,7 +105,7 @@ function Derived({ value }: { value: string }) {
 function IssueCell({ count, onOpen }: { count: CockpitPlanTaskCount | undefined; onOpen: () => void }) {
   const { t } = useT("cockpit");
   if (!count) return <span className="text-caption text-faint-foreground">—</span>;
-  return <button type="button" onClick={onOpen} className="rounded text-caption text-primary hover:underline">
+  return <button type="button" onClick={onOpen} className="rounded-sm text-caption text-primary hover:underline">
     {t(($) => $.plan_views.task_counts, { primary: count.primary_total, reference: count.reference_total })}
   </button>;
 }

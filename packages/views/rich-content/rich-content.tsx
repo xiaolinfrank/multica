@@ -71,7 +71,10 @@ import {
 } from "../editor/utils/link-handler";
 import { preprocessMarkdown } from "../editor/utils/preprocess";
 import { highlightToHtml } from "../editor/utils/highlight-markdown";
-import { AttachmentDownloadProvider } from "../editor/attachment-download-context";
+import {
+  AttachmentDownloadProvider,
+  useAttachmentDownloadResolver,
+} from "../editor/attachment-download-context";
 import { useOpenAttachmentLink } from "../editor/use-open-attachment-link";
 import { Attachment as AttachmentRenderer } from "../editor/attachment";
 import { computeClosedFences, type ClosedFence } from "./streaming-fence";
@@ -88,7 +91,10 @@ import { getTextContent } from "./rich-table-model";
 import { rendersAsPlainText } from "./markdown-limit";
 import { downloadBlob } from "../editor/utils/mermaid-export";
 import { useT } from "../i18n";
-import { Download } from "@multica/ui/icons";
+import { Download, ChevronRight } from "@multica/ui/icons";
+import { CALLOUT_TONE_ICONS } from "../editor/extensions/callout";
+import { isCalloutTone, type CalloutTone } from "../editor/schema/callout";
+import { remarkCallout } from "./remark-callout";
 import "katex/dist/katex.min.css";
 import "../editor/styles/index.css";
 import "./rich-content.css";
@@ -227,6 +233,7 @@ function RichLink({ href, children }: { href?: string; children?: ReactNode }) {
   const slug = useWorkspaceSlug();
   const appOrigin = useAppOrigin();
   const attachmentLink = useOpenAttachmentLink();
+  const { resolveAttachment } = useAttachmentDownloadResolver();
   // Platform probe only: `openInNewTab` present means desktop, where native
   // anchor behavior is a dead end and every click must be intercepted. Absent
   // (web), modified clicks are left to the browser — the only way to get a
@@ -247,11 +254,7 @@ function RichLink({ href, children }: { href?: string; children?: ReactNode }) {
   // credentialed download hook.
   const isAttachmentLink = href ? !!attachmentLink.resolve(href) : false;
 
-  // TS 6.0 flow bug: the negated `href is string` predicate narrows the
-  // optional `href` binding to `never` afterwards. Binding the predicate to a
-  // local boolean keeps the later attachment branches typeable.
-  const mentionHref = isMentionHref(href);
-  if (mentionHref) {
+  if (isMentionHref(href)) {
     const match = href.match(/^mention:\/\/(member|agent|issue|project|doc|all)\/(.+)$/);
     if (match?.[1] === "issue" && match[2]) {
       // A bare identifier (from the autolink preprocessor) is carried as the id
@@ -287,23 +290,18 @@ function RichLink({ href, children }: { href?: string; children?: ReactNode }) {
     return <LocalPathLink path={localPath}>{children}</LocalPathLink>;
   }
 
-  // Attachment download links — `[file.csv](/api/attachments/<id>/download)`.
-  // Must be checked before the regular-link branch: openLink treats any
-  // "/"-prefixed href as an in-app route, so the link would dispatch a
-  // navigation that matches nothing and clicking would do nothing at all. The
-  // <Attachment> renderer resolves the id through the surrounding
-  // AttachmentDownloadProvider and renders a real download/preview card. This
-  // is how agents surface produced files (CSVs, plots, reports) into a comment
-  // — see the guard in editor/readonly-content.test.tsx.
-  // Site-RELATIVE hrefs only: an absolute URL to this deployment's API host is
-  // a plain persisted link (buildMarkdownURL) and belongs on the re-sign
-  // download path below (WK-11 / MUL-7991) — wrapping it in a card here would
-  // swallow its credential-bearing click.
-  const hrefText = href as string | undefined;
-  if (hrefText && hrefText.startsWith("/") && !hrefText.startsWith("//") && attachmentIdFromDownloadURL(hrefText)) {
+  // Keep the file card for site-relative download links backed by the
+  // surface's attachment inventory. Other attachment links use the opener
+  // below to fetch the content type and a fresh signed URL on click.
+  if (
+    href?.startsWith("/") &&
+    !href.startsWith("//") &&
+    attachmentIdFromDownloadURL(href) &&
+    resolveAttachment(href)
+  ) {
     return (
       <AttachmentRenderer
-        attachment={{ kind: "url", url: hrefText, filename: childrenToLabel(children) ?? "" }}
+        attachment={{ kind: "url", url: href, filename: childrenToLabel(children) ?? "" }}
       />
     );
   }
@@ -495,11 +493,117 @@ function RichPre({ children }: RichPreProps) {
   );
 }
 
+function RichSummary({
+  children,
+  node: _node,
+  ...props
+}: ComponentPropsWithoutRef<"summary"> & ExtraProps) {
+  return (
+    <summary {...props} className="toggle-readonly-summary">
+      <span className="toggle-readonly-chevron-wrap" aria-hidden="true">
+        <ChevronRight className="toggle-chevron size-3.5" />
+      </span>
+      <span className="min-w-0 flex-1">{children}</span>
+    </summary>
+  );
+}
+
+function RichDetails({
+  children,
+  node: _node,
+  ...props
+}: ComponentPropsWithoutRef<"details"> & ExtraProps) {
+  const childArray = Array.isArray(children) ? children : [children];
+  const summaryChildren: ReactNode[] = [];
+  const bodyChildren: ReactNode[] = [];
+  for (const child of childArray) {
+    if (isValidElement(child) && (child.type === RichSummary || child.type === "summary")) {
+      summaryChildren.push(child);
+    } else if (child !== "\n" && child !== null && child !== undefined) {
+      bodyChildren.push(child);
+    }
+  }
+  return (
+    <details {...props} className="toggle-readonly">
+      {summaryChildren}
+      {bodyChildren.length > 0 && (
+        <div className="toggle-readonly-body">{bodyChildren}</div>
+      )}
+    </details>
+  );
+}
+
+type HastChild = NonNullable<ExtraProps["node"]>["children"][number];
+
+/**
+ * True when a remark-gfm `li.task-list-item` starts (after its checkbox input
+ * and whitespace) with an issue mention link AND has non-whitespace inline
+ * content following it (ignoring nested lists). Matches the editor's
+ * `TaskPrefixChipExtension` rule so readonly and editable renders stay aligned.
+ */
+function hasLeadingTaskIssuePrefix(node: ExtraProps["node"]): boolean {
+  if (!node?.children?.length) return false;
+  const firstEl = node.children.find(
+    (c): c is Extract<HastChild, { type: "element" }> => c.type === "element",
+  );
+  // Loose task items wrap their inline content in a leading `<p>`.
+  const inlineChildren: HastChild[] =
+    firstEl?.tagName === "p" ? firstEl.children : node.children;
+
+  let sawLeadingIssue = false;
+  for (const child of inlineChildren) {
+    if (child.type === "element" && child.tagName === "input") continue;
+    if (child.type === "element" && (child.tagName === "ul" || child.tagName === "ol")) {
+      break;
+    }
+    if (!sawLeadingIssue) {
+      if (child.type === "text" && !child.value.trim()) continue;
+      if (
+        child.type === "element" &&
+        child.tagName === "a" &&
+        typeof child.properties?.href === "string" &&
+        child.properties.href.startsWith("mention://issue/")
+      ) {
+        sawLeadingIssue = true;
+        continue;
+      }
+      return false;
+    }
+    if (child.type === "text") {
+      if (child.value.trim().length > 0) return true;
+    } else if (child.type === "element") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function RichListItem({
+  node,
+  className,
+  children,
+  ...props
+}: ComponentPropsWithoutRef<"li"> & ExtraProps) {
+  const isTaskItem =
+    typeof className === "string" && className.split(/\s+/).includes("task-list-item");
+  const hasPrefixChip = isTaskItem && hasLeadingTaskIssuePrefix(node);
+  return (
+    <li
+      {...props}
+      className={className}
+      data-task-prefix-chip={hasPrefixChip ? "true" : undefined}
+    >
+      {children}
+    </li>
+  );
+}
+
 // The components map is module-level and static: it never depends on density,
 // phase or the fence gate, so its identity is stable for the lifetime of the
 // app and react-markdown can bail out of unchanged subtrees.
 const COMPONENTS: Partial<Components> = {
   a: RichLink,
+  li: RichListItem,
 
   // Images — unified through <Attachment>. The resolver context provided by
   // AttachmentDownloadProvider turns a CDN URL into a full record when
@@ -507,20 +611,33 @@ const COMPONENTS: Partial<Components> = {
   // -modal. forceKind is mandatory: markdown `![]()` carries no content-type
   // and alt is commonly empty, so without it images fall through to file-card
   // chrome.
-  img: ({ src, alt }) => (
-    <AttachmentRenderer
-      attachment={{
-        kind: "url",
-        url: typeof src === "string" ? src : "",
-        filename: alt ?? "",
-        forceKind: "image",
-      }}
-    />
-  ),
+  img: ({ src, alt, title, width }) => {
+    const parsedWidth =
+      typeof width === "number"
+        ? width
+        : typeof width === "string"
+          ? parseInt(width, 10)
+          : NaN;
+    const displayWidth =
+      Number.isFinite(parsedWidth) && parsedWidth > 0 ? parsedWidth : undefined;
+    return (
+      <AttachmentRenderer
+        attachment={{
+          kind: "url",
+          url: typeof src === "string" ? src : "",
+          filename: alt ?? "",
+          displayWidth,
+          caption: typeof title === "string" && title.trim() ? title : undefined,
+          forceKind: "image",
+        }}
+      />
+    );
+  },
 
-  // FileCard — intercept <div data-type="fileCard"> from preprocessMarkdown
+  // FileCard & Callout — intercept <div data-type="...">
   div: ({ node, children, ...props }) => {
-    if (stringProperty(node, "dataType") === "fileCard") {
+    const dataType = stringProperty(node, "dataType");
+    if (dataType === "fileCard") {
       const rawHref = stringProperty(node, "dataHref");
       const href = isAllowedFileCardHref(rawHref) ? rawHref : "";
       return (
@@ -533,8 +650,27 @@ const COMPONENTS: Partial<Components> = {
         />
       );
     }
+    if (dataType === "callout") {
+      const rawTone = stringProperty(node, "dataTone");
+      const tone: CalloutTone = isCalloutTone(rawTone) ? rawTone : "note";
+      const Icon = CALLOUT_TONE_ICONS[tone];
+      return (
+        <div className="callout-node" data-type="callout" data-tone={tone}>
+          <span className="callout-icon-slot" aria-hidden="true">
+            <span className="callout-icon-static">
+              <Icon className="size-4" />
+            </span>
+          </span>
+          <div className="callout-content">{children}</div>
+        </div>
+      );
+    }
     return <div {...props}>{children}</div>;
   },
+
+  // Toggle (<details> / <summary>) — mirrors the editor's frameless disclosure.
+  details: RichDetails,
+  summary: RichSummary,
 
   // Tables keep Tiptap's tableWrapper (border/radius/scroll) and add column
   // resizing, an expanded view and copy.
@@ -549,6 +685,7 @@ const COMPONENTS: Partial<Components> = {
 // being silenced.
 const REMARK_PLUGINS = [
   [remarkMath, { singleDollarTextMath: false }],
+  remarkCallout,
   remarkBreaks,
   [remarkGfm, { singleTilde: false }],
   remarkCjkFriendly,
@@ -631,6 +768,8 @@ export interface RichContentProps {
    * render busts the memo.
    */
   attachments?: Attachment[];
+  /** True while the caller's attachment inventory is still being fetched. */
+  attachmentsLoading?: boolean;
   /** CSS density only — never changes the semantic DOM. */
   density?: RichContentDensity;
   /**
@@ -692,7 +831,7 @@ function PlainTextContent(props: RichContentProps) {
 }
 
 function MarkdownContent(props: RichContentProps) {
-  const { content, attachments, phase = "settled" } = props;
+  const { content, attachments, attachmentsLoading = false, phase = "settled" } = props;
   // Subscribed, not read once. The CDN config is fetched asynchronously after
   // auth, so content that renders first would otherwise keep its legacy CDN
   // links as plain anchors permanently — the preprocess step that turns them
@@ -730,7 +869,7 @@ function MarkdownContent(props: RichContentProps) {
   );
 
   return (
-    <AttachmentDownloadProvider attachments={attachments}>
+    <AttachmentDownloadProvider attachments={attachments} loading={attachmentsLoading}>
       <div ref={wrapperRef} {...contentWrapperProps(props)}>
         {markdown}
         <LinkHoverCard {...hover} />

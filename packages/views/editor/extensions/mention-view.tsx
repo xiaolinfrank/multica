@@ -45,6 +45,7 @@ export function MentionView({ node }: NodeViewProps) {
       <NodeViewWrapper
         as="span"
         className="inline"
+        data-issue-id={id}
         onClick={(e: React.MouseEvent) => e.stopPropagation()}
       >
         <IssueMentionCard issueId={id} fallbackLabel={label} />
@@ -164,7 +165,7 @@ function FileMentionChip({ id, label }: { id: string; label: string }) {
     <NodeViewWrapper as="span" className="inline">
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
-          className="file-mention align-middle inline-flex items-center gap-1 rounded border border-border bg-muted px-1 py-0.5 text-caption hover:bg-accent"
+          className="file-mention align-middle inline-flex items-center gap-1 rounded-sm border border-border bg-muted px-1 py-0.5 text-caption hover:bg-accent"
           onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
         >
           <File className="h-3 w-3" />

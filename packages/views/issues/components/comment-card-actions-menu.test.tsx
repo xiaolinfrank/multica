@@ -6,9 +6,9 @@ import type { TimelineEntry } from "@multica/core/types";
 import { renderWithI18n } from "../../test/i18n";
 
 // Comment "more actions" menu layout, in four groups: respond (Reply, Add
-// reaction, Edit), act on the thread (Resolve, Create sub-issue), share (Copy,
-// Copy link), and Delete alone at the bottom. Edit and Delete only show on
-// comments the viewer may change.
+// reaction, Edit), act on the thread (Resolve, Pin, Create sub-issue, Turn
+// into a todo), share (Open in reading mode, Copy, Copy link), and Delete alone
+// at the bottom. Edit and Delete only show on comments the viewer may change.
 
 vi.mock("@multica/core/permissions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/permissions")>()),
@@ -81,7 +81,15 @@ function comment(
 function renderThread(
   root: TimelineEntry,
   replies: TimelineEntry[],
-  { resolvable = true, canCreateSubIssue = true }: { resolvable?: boolean; canCreateSubIssue?: boolean } = {},
+  {
+    resolvable = true,
+    canCreateSubIssue = true,
+    onPinToggle,
+  }: {
+    resolvable?: boolean;
+    canCreateSubIssue?: boolean;
+    onPinToggle?: (commentId: string, pinned: boolean) => void;
+  } = {},
 ) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderWithI18n(
@@ -98,6 +106,7 @@ function renderThread(
         onCopyLink={vi.fn()}
         onCreateSubIssue={canCreateSubIssue ? vi.fn() : undefined}
         onResolveToggle={resolvable ? vi.fn() : undefined}
+        onPinToggle={onPinToggle}
       />
     </QueryClientProvider>,
   );
@@ -130,6 +139,7 @@ describe("CommentCard — actions menu layout", () => {
       "Create sub-issue from here",
       "Turn into a todo",
       SEPARATOR,
+      "Open in reading mode",
       "Copy",
       "Copy link",
       SEPARATOR,
@@ -150,6 +160,7 @@ describe("CommentCard — actions menu layout", () => {
       "Create sub-issue from here",
       "Turn into a todo",
       SEPARATOR,
+      "Open in reading mode",
       "Copy",
       "Copy link",
       SEPARATOR,
@@ -168,6 +179,7 @@ describe("CommentCard — actions menu layout", () => {
       "Create sub-issue from here",
       "Turn into a todo",
       SEPARATOR,
+      "Open in reading mode",
       "Copy",
       "Copy link",
     ]);
@@ -186,6 +198,7 @@ describe("CommentCard — actions menu layout", () => {
       "Resolve thread",
       "Turn into a todo",
       SEPARATOR,
+      "Open in reading mode",
       "Copy",
       "Copy link",
       SEPARATOR,
@@ -205,6 +218,7 @@ describe("CommentCard — actions menu layout", () => {
       "Resolve thread",
       "Turn into a todo",
       SEPARATOR,
+      "Open in reading mode",
       "Copy",
       "Copy link",
     ]);
@@ -220,6 +234,7 @@ describe("CommentCard — actions menu layout", () => {
       "Create sub-issue from here",
       "Turn into a todo",
       SEPARATOR,
+      "Open in reading mode",
       "Copy",
       "Copy link",
     ]);
@@ -243,6 +258,7 @@ describe("CommentCard — right-click", () => {
       "Resolve thread",
       "Create sub-issue from here",
       "Turn into a todo",
+      "Open in reading mode",
       "Copy",
       "Copy link",
       "Delete",
@@ -272,6 +288,7 @@ describe("CommentCard — menus opened inside a comment", () => {
       "Resolve thread with comment",
       "Create sub-issue from here",
       "Turn into a todo",
+      "Open in reading mode",
       "Copy",
       "Copy link",
       "Delete",
@@ -280,5 +297,48 @@ describe("CommentCard — menus opened inside a comment", () => {
       "Add to reply",
       "Create sub-issue from selection",
     ]);
+  });
+});
+
+describe("CommentCard — pinning", () => {
+  it("puts Pin to top after Resolve and pins the row it was opened on", async () => {
+    const onPinToggle = vi.fn();
+    renderThread(comment("root", null, agentAuthor), [comment("reply", "root")], { onPinToggle });
+
+    expect(await openMenuLayout(1)).toEqual([
+      "Reply",
+      "Add reaction",
+      "Edit",
+      SEPARATOR,
+      "Resolve thread with comment",
+      "Pin to top",
+      "Create sub-issue from here",
+      "Turn into a todo",
+      SEPARATOR,
+      "Open in reading mode",
+      "Copy",
+      "Copy link",
+      SEPARATOR,
+      "Delete",
+    ]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Pin to top" }));
+    expect(onPinToggle).toHaveBeenCalledWith("reply", true);
+  });
+
+  it("marks a pinned comment and offers Unpin", async () => {
+    const onPinToggle = vi.fn();
+    const pinned = { ...comment("root", null), pinned_at: "2026-09-11T08:00:00Z", pinned_by_type: "member" as const, pinned_by_id: "user-1" };
+    renderThread(pinned, [], { onPinToggle });
+
+    expect(screen.getByText("Pinned")).toBeTruthy();
+    await openMenuLayout(0);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unpin" }));
+    expect(onPinToggle).toHaveBeenCalledWith("root", false);
+  });
+
+  it("offers no pinning without a handler (guests)", async () => {
+    renderThread(comment("root", null), []);
+    expect(await openMenuLayout(0)).not.toContain("Pin to top");
+    expect(screen.queryByText("Pinned")).toBeNull();
   });
 });

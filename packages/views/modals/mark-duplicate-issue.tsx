@@ -125,7 +125,7 @@ export function MarkDuplicateIssueModal({
         } catch (cause) {
           if (errorCode(cause) === "duplicate_target_is_duplicate") throw new Error(t(($) => $.mark_duplicate.error_target_is_duplicate, { identifier: selected.identifier }));
           if (errorCode(cause) === "issue_has_duplicates") throw new Error(t(($) => $.mark_duplicate.error_has_duplicates));
-          throw cause;
+          throw new Error(cause instanceof Error && cause.message ? cause.message : t(($) => $.mark_duplicate.toast_failed));
         }
       }}
     />

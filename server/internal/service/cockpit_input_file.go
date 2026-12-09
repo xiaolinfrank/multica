@@ -26,6 +26,13 @@ func (s *IssueService) ReadCockpitInputFile(ctx context.Context, p CockpitInputQ
 		return out, err
 	}
 	defer tx.Rollback(ctx)
+	hidden, err := inputHiddenProjects(ctx, q, p.CockpitInputRead, a)
+	if err != nil {
+		return out, err
+	}
+	if err := checkCockpitInputProjectAccess(ctx, q, p, hidden); err != nil {
+		return out, err
+	}
 	v, err := q.GetCockpitInputVersion(ctx, db.GetCockpitInputVersionParams{WorkspaceID: p.WorkspaceID, InputID: p.InputID, ID: p.VersionID})
 	if err != nil {
 		return out, inputReadNotFound(err)

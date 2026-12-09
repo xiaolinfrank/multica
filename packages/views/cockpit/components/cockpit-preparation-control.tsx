@@ -61,7 +61,7 @@ function ControlForm({ wsId, header, effect, transition, draftKey, permitted, on
     });
     if (result) { clearCockpitPreparationForm(draftKey, value); if (result.stillCurrent()) onDone(false); }
   };
-  return <DialogContent className="max-h-[85dvh] overflow-y-auto"><DialogHeader><DialogTitle>{t(($) => $.meeting_preparation[transition])}</DialogTitle><DialogDescription>{t(($) => $.meeting_preparation[`${transition}_hint`])}</DialogDescription></DialogHeader>
+  return <DialogContent className="max-h-[85%] overflow-y-auto"><DialogHeader><DialogTitle>{t(($) => $.meeting_preparation[transition])}</DialogTitle><DialogDescription>{t(($) => $.meeting_preparation[`${transition}_hint`])}</DialogDescription></DialogHeader>
     {effect && <p className="line-clamp-3 break-words text-caption" title={effect.label}>{effect.label}</p>}
     <label className="block space-y-1 text-caption">{t(($) => $.meeting_lifecycle.reason)}<Textarea value={value.reason} className="max-h-56 resize-y overflow-y-auto" disabled={request.busy || Boolean(original)} onChange={(event) => setCockpitPreparationForm(draftKey, { ...value, reason: event.target.value })} /></label>
     {changed && !original && <div role="alert" className="space-y-2 text-caption"><p>{t(($) => $.meeting_preparation.changed)}</p><Button size="sm" variant="outline" disabled={!permitted} onClick={() => setCockpitPreparationForm(draftKey, { ...value, observedRevision: header.revision })}>{t(($) => $.meeting_lifecycle.rebase)}</Button></div>}

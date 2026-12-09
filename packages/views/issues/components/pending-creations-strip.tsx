@@ -193,7 +193,7 @@ function PendingCreationRow({
         {terminal ? (
           <AlertCircle className="size-3.5 text-destructive" />
         ) : (
-          <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+          <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none text-muted-foreground" />
         )}
       </span>
       <ActorAvatar actorType="agent" actorId={row.agentId} size="xs" />

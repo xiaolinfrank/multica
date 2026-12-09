@@ -13,6 +13,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/artifactcapture"
 	"github.com/multica-ai/multica/server/internal/cockpitnas"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -210,12 +211,25 @@ func (s *IssueService) CreateCockpitInput(ctx context.Context, p CockpitInputRea
 }
 func (s *IssueService) GetCockpitInputCreateCommand(ctx context.Context, p CockpitInputQuery) (CockpitInputCreateResult, error) {
 	var out CockpitInputCreateResult
-	if _, err := inputMembership(ctx, s.Queries, p.CockpitInputRead); err != nil {
+	member, err := inputMembership(ctx, s.Queries, p.CockpitInputRead)
+	if err != nil {
 		return out, err
 	}
 	row, err := s.Queries.GetCockpitInputByCreationKey(ctx, db.GetCockpitInputByCreationKeyParams{WorkspaceID: p.WorkspaceID, CreationKey: p.CommandKey})
 	if err != nil {
 		return out, inputConvertError(err)
+	}
+	hidden, err := projectaccess.ForMember(ctx, s.Queries, member)
+	if err != nil {
+		return out, err
+	}
+	p.InputID = row.ID
+	if err = checkCockpitInputProjectAccess(ctx, s.Queries, p, hidden); err != nil {
+		var denial *CockpitInputError
+		if errors.As(err, &denial) && denial.Code == "not_found" {
+			return out, inputConvertError(pgx.ErrNoRows)
+		}
+		return out, err
 	}
 	if !inputPrincipalMatches(p.CockpitInputRead, row.ActorType, row.ActorID, row.CredentialOwnerUserID, row.AuthorizingUserID, row.SourceRunID) {
 		return out, inputError("permission_revoked", "Only the original command principal can reconcile this registration.")

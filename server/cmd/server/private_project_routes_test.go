@@ -55,9 +55,31 @@ var projectScopedRouteParams = map[string]privateRouteResolver{
 	"triggers/{triggerId}":             func(f *privateRouteFixture, _ string) string { return f.autopilotTrigger() },
 	"deliveries/{deliveryId}":          func(f *privateRouteFixture, _ string) string { return f.webhookDelivery() },
 	"inbox/{id}":                       func(f *privateRouteFixture, caller string) string { return f.inboxItem(caller) },
-	// The inbox is where a member route names an issue as {issueId}; the
-	// caller has a notification about it, so marking it read has an effect.
-	"issues/{issueId}": func(f *privateRouteFixture, caller string) string { f.inboxItem(caller); return f.issue() },
+	// Keep the notification fixture for the inbox's mark-read route.
+	"issues/{issueId}":                     func(f *privateRouteFixture, caller string) string { f.inboxItem(caller); return f.issue() },
+	"artifacts/{artifactId}":               func(f *privateRouteFixture, _ string) string { return f.artifact() },
+	"artifacts/versions/{versionId}":       func(f *privateRouteFixture, _ string) string { return f.artifactVersion() },
+	"node-references/{referenceId}":        func(f *privateRouteFixture, _ string) string { return f.artifactReference() },
+	"nodes/{id}":                           func(f *privateRouteFixture, _ string) string { return f.cockpitNode() },
+	"nodes/{nodeId}":                       func(f *privateRouteFixture, _ string) string { return f.cockpitNode() },
+	"modules/{id}":                         func(f *privateRouteFixture, _ string) string { return f.cockpitModule() },
+	"payments/{paymentId}":                 func(f *privateRouteFixture, _ string) string { return f.cockpitFinance("payment") },
+	"milestones/{milestoneId}":             func(f *privateRouteFixture, _ string) string { return f.cockpitFinance("milestone") },
+	"requests/{requestId}":                 func(f *privateRouteFixture, _ string) string { return f.acceptanceRequest() },
+	"cancellation-impact/{issueId}":        func(f *privateRouteFixture, _ string) string { return f.issue() },
+	"bindings/{issueId}":                   func(f *privateRouteFixture, _ string) string { return f.issue() },
+	"changes/{changeId}":                   func(f *privateRouteFixture, _ string) string { return f.cockpitChange() },
+	"inputs/{inputId}":                     func(f *privateRouteFixture, _ string) string { return f.input() },
+	"inputs/commands/{commandKey}":         func(f *privateRouteFixture, _ string) string { f.input(); return f.ids["input-command"] },
+	"inputs/versions/{versionId}":          func(f *privateRouteFixture, _ string) string { return f.inputVersion() },
+	"version-commands/{commandKey}":        func(f *privateRouteFixture, _ string) string { f.inputVersion(); return f.ids["input-version-command"] },
+	"transfers/{transferId}":               func(f *privateRouteFixture, _ string) string { f.inputVersion(); return f.ids["input-transfer"] },
+	"transfer-commands/{commandKey}":       func(f *privateRouteFixture, _ string) string { return f.inputTransferCommand() },
+	"transfers/commands/{commandKey}":      func(f *privateRouteFixture, _ string) string { return f.inputTransferCommand() },
+	"input-manifest/commands/{commandKey}": func(f *privateRouteFixture, _ string) string { f.manifestVersion(); return f.ids["manifest-command"] },
+	"versions/{manifestVersionId}":         func(f *privateRouteFixture, _ string) string { return f.manifestVersion() },
+	"artifact-files/{versionId}":           func(f *privateRouteFixture, _ string) string { return f.artifactVersion() },
+	"input-files/{versionId}":              func(f *privateRouteFixture, _ string) string { return f.inputVersion() },
 }
 
 // outsideProjectParam is a route parameter that cannot name an object inside a
@@ -72,70 +94,87 @@ type outsideProjectParam struct {
 // it cannot name a private project's object. A route declaring only these is
 // not probed.
 var routeParamsOutsideProjects = map[string]outsideProjectParam{
-	"workspaces/{id}":                {why: "the workspace itself"},
-	"members/{memberId}":             {why: "a workspace membership"},
-	"invitations/{id}":               {why: "the caller's own workspace invitation"},
-	"invitations/{invitationId}":     {why: "a workspace invitation"},
-	"share-links/{code}":             {why: "a workspace join link"},
-	"share-links/{linkId}":           {why: "a workspace join link"},
-	"tokens/{id}":                    {why: "the caller's own access token"},
-	"checkout-sessions/{sessionId}":  {why: "a billing checkout"},
-	"themes/{themeId}":               {why: "a theme store entry"},
-	"screenshots/{mode}":             {why: "a theme screenshot variant"},
-	"avatars/{sig}":                  {why: "a signed avatar URL"},
-	"assets/{slug}":                  {why: "a workspace gallery slug, authenticated by a signed capability URL"},
-	"assets/{file}":                  {why: "a workspace gallery asset filename, authenticated by a signed capability URL"},
-	"plugin-surfaces/{token}":        {why: "a signed plugin surface URL"},
-	"runtimes/{runtimeId}":           {why: "a workspace runtime; its runs are listed, not fetched through it"},
-	"update/{updateId}":              {why: "a runtime update request"},
-	"models/{requestId}":             {why: "a runtime model-list request"},
-	"local-skills/{requestId}":       {why: "a runtime local-skill request"},
-	"import/{requestId}":             {why: "a runtime local-skill import request"},
-	"runtime-profiles/{profileId}":   {why: "a workspace runtime profile"},
-	"agents/{id}":                    {why: "a workspace agent; its runs are listed, not fetched through it"},
-	"pinned-agents/{agentId}":        {why: "the caller's pinned agent"},
-	"skills/{id}":                    {why: "a workspace skill"},
-	"skills/{skillId}":               {why: "a workspace skill"},
-	"files/{fileId}":                 {why: "a skill file"},
-	"versions/{version}":             {why: "a skill version"},
-	"mcp-servers/{serverId}":         {why: "a workspace MCP server"},
-	"squads/{id}":                    {why: "a workspace squad"},
-	"labels/{id}":                    {why: "a workspace label"},
-	"labels/{labelId}":               {why: "a workspace label", value: func(f *privateRouteFixture) string { return f.shared.labelID }},
-	"properties/{id}":                {why: "a workspace issue property definition"},
-	"properties/{propertyId}":        {why: "a workspace issue property definition", value: func(f *privateRouteFixture) string { return f.shared.propertyID }},
-	"quick-actions/{id}":             {why: "a workspace quick action"},
-	"quick-actions/{quickActionId}":  {why: "a workspace quick action", value: func(f *privateRouteFixture) string { return f.shared.quickActionID }},
-	"issue-statuses/{id}":            {why: "a workspace issue status"},
-	"issue-workflows/{id}":           {why: "a workspace workflow; the projects using it are filtered out of its payload"},
-	"handoffs/{status}":              {why: "a workflow handoff status key"},
-	"project-folders/{id}":           {why: "a workspace folder of projects"},
-	"docs/{id}":                      {why: "a workspace doc"},
-	"doc-folders/{id}":               {why: "a workspace folder of docs"},
-	"comments/{docCommentId}":        {why: "a discussion on a workspace doc"},
-	"versions/{number}":              {why: "a version of a workspace doc; the run that wrote it is recorded by id only"},
-	"metadata/{key}":                 {why: "a metadata key", value: func(*privateRouteFixture) string { return "route-probe" }},
-	"system-wakeups/{rule}":          {why: "a system wakeup rule name", value: func(*privateRouteFixture) string { return "child_done" }},
-	"members/{userId}":               {why: "a user", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
-	"collaborators/{userId}":         {why: "a user", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
-	"sessions/{sessionId}":           {why: "a chat or agent-builder session, which only its creator reaches; a hidden project drops out of its runs' context instead"},
-	"queued-tasks/{taskId}":          {why: "a run of the caller's own chat session"},
-	"draft-restores/{restoreId}":     {why: "a draft of the caller's own chat session"},
-	"wakeups/{wakeupId}":             {why: "a wakeup of the caller's own chat session"},
-	"pins/{itemType}":                {why: "the caller's own pin, removed without reading what it names"},
-	"pins/{itemId}":                  {why: "the caller's own pin, removed without reading what it names"},
-	"app-requests/{id}":              {why: "an app action request, answered only by the human it was raised for"},
-	"connections/{id}":               {why: "an app or Composio connection"},
-	"connections/{connectionId}":     {why: "a VCS connection"},
-	"installations/{installationId}": {why: "a chat or VCS integration installation"},
-	"plugins/{installationId}":       {why: "a plugin installation"},
-	"packages/{packageId}":           {why: "a plugin package"},
-	"mcp/{hookKey}":                  {why: "a plugin MCP hook"},
-	"mcp/{app}":                      {why: "a built-in remote MCP app slug, reached with a task token"},
-	"surfaces/{surfaceKey}":          {why: "a plugin surface"},
-	"groups/{conversationId}":        {why: "a DingTalk group"},
-	"install/{sessionId}":            {why: "an integration install session"},
-	"logins/{loginId}":               {why: "a Weixin login session"},
+	"workspaces/{id}":                      {why: "the workspace itself"},
+	"members/{memberId}":                   {why: "a workspace membership"},
+	"invitations/{id}":                     {why: "the caller's own workspace invitation"},
+	"invitations/{invitationId}":           {why: "a workspace invitation"},
+	"share-links/{code}":                   {why: "a workspace join link"},
+	"share-links/{linkId}":                 {why: "a workspace join link"},
+	"tokens/{id}":                          {why: "the caller's own access token"},
+	"checkout-sessions/{sessionId}":        {why: "a billing checkout"},
+	"themes/{themeId}":                     {why: "a theme store entry"},
+	"screenshots/{mode}":                   {why: "a theme screenshot variant"},
+	"avatars/{sig}":                        {why: "a signed avatar URL"},
+	"assets/{slug}":                        {why: "a workspace gallery slug, authenticated by a signed capability URL"},
+	"assets/{file}":                        {why: "a workspace gallery asset filename, authenticated by a signed capability URL"},
+	"plugin-surfaces/{token}":              {why: "a signed plugin surface URL"},
+	"runtimes/{runtimeId}":                 {why: "a workspace runtime; its runs are listed, not fetched through it"},
+	"update/{updateId}":                    {why: "a runtime update request"},
+	"models/{requestId}":                   {why: "a runtime model-list request"},
+	"local-skills/{requestId}":             {why: "a runtime local-skill request"},
+	"import/{requestId}":                   {why: "a runtime local-skill import request"},
+	"runtime-profiles/{profileId}":         {why: "a workspace runtime profile"},
+	"agents/{id}":                          {why: "a workspace agent; its runs are listed, not fetched through it"},
+	"pinned-agents/{agentId}":              {why: "the caller's pinned agent"},
+	"skills/{id}":                          {why: "a workspace skill"},
+	"skills/{skillId}":                     {why: "a workspace skill"},
+	"files/{fileId}":                       {why: "a skill file"},
+	"versions/{version}":                   {why: "a skill version"},
+	"mcp-servers/{serverId}":               {why: "a workspace MCP server"},
+	"squads/{id}":                          {why: "a workspace squad"},
+	"labels/{id}":                          {why: "a workspace label"},
+	"labels/{labelId}":                     {why: "a workspace label", value: func(f *privateRouteFixture) string { return f.shared.labelID }},
+	"properties/{id}":                      {why: "a workspace issue property definition"},
+	"properties/{propertyId}":              {why: "a workspace issue property definition", value: func(f *privateRouteFixture) string { return f.shared.propertyID }},
+	"quick-actions/{id}":                   {why: "a workspace quick action"},
+	"quick-actions/{quickActionId}":        {why: "a workspace quick action", value: func(f *privateRouteFixture) string { return f.shared.quickActionID }},
+	"issue-statuses/{id}":                  {why: "a workspace issue status"},
+	"issue-workflows/{id}":                 {why: "a workspace workflow; the projects using it are filtered out of its payload"},
+	"handoffs/{status}":                    {why: "a workflow handoff status key"},
+	"project-folders/{id}":                 {why: "a workspace folder of projects"},
+	"docs/{id}":                            {why: "a workspace doc"},
+	"doc-folders/{id}":                     {why: "a workspace folder of docs"},
+	"comments/{docCommentId}":              {why: "a discussion on a workspace doc"},
+	"versions/{number}":                    {why: "a version of a workspace doc; the run that wrote it is recorded by id only"},
+	"metadata/{key}":                       {why: "a metadata key", value: func(*privateRouteFixture) string { return "route-probe" }},
+	"system-wakeups/{rule}":                {why: "a system wakeup rule name", value: func(*privateRouteFixture) string { return "child_done" }},
+	"members/{userId}":                     {why: "a user", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
+	"collaborators/{userId}":               {why: "a user", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
+	"sessions/{sessionId}":                 {why: "a chat or agent-builder session, which only its creator reaches; a hidden project drops out of its runs' context instead"},
+	"queued-tasks/{taskId}":                {why: "a run of the caller's own chat session"},
+	"draft-restores/{restoreId}":           {why: "a draft of the caller's own chat session"},
+	"wakeups/{wakeupId}":                   {why: "a wakeup of the caller's own chat session"},
+	"pins/{itemType}":                      {why: "the caller's own pin, removed without reading what it names"},
+	"pins/{itemId}":                        {why: "the caller's own pin, removed without reading what it names"},
+	"app-requests/{id}":                    {why: "an app action request, answered only by the human it was raised for"},
+	"connections/{id}":                     {why: "an app or Composio connection"},
+	"connections/{connectionId}":           {why: "a VCS connection"},
+	"installations/{installationId}":       {why: "a chat or VCS integration installation"},
+	"plugins/{installationId}":             {why: "a plugin installation"},
+	"packages/{packageId}":                 {why: "a plugin package"},
+	"mcp/{hookKey}":                        {why: "a plugin MCP hook"},
+	"mcp/{app}":                            {why: "a built-in remote MCP app slug, reached with a task token"},
+	"surfaces/{surfaceKey}":                {why: "a plugin surface"},
+	"groups/{conversationId}":              {why: "a DingTalk group"},
+	"install/{sessionId}":                  {why: "an integration install session"},
+	"logins/{loginId}":                     {why: "a Weixin login session"},
+	"policies/{userId}":                    {why: "an account-level AI gateway policy managed by gateway operators"},
+	"users/{userId}":                       {why: "an account's desktop tunnel registration managed by operators"},
+	"directory-roots/{rootId}":             {why: "the configured workspace NAS directory preparation root"},
+	"input-spaces/{rootId}":                {why: "the configured workspace NAS input browse root"},
+	"join-requests/{id}":                   {why: "a request to join a workspace"},
+	"join-requests/{requestId}":            {why: "a request to join a workspace"},
+	"snapshots/{snapshotId}":               {why: "a snapshot of the entire workspace board, without a project owner"},
+	"meetings/{meetingId}":                 {why: "a workspace meeting that can link issues across projects", value: func(f *privateRouteFixture) string { return f.cockpitMeeting() }},
+	"directory-preparations/{operationId}": {why: "a workspace meeting's NAS preparation operation"},
+	"preparation-operations/{operationId}": {why: "a workspace meeting's preparation operation"},
+	"steps/{stepId}":                       {why: "a workspace meeting's directory preparation step"},
+	"attempts/{attemptId}":                 {why: "a workspace meeting's directory preparation attempt"},
+	"effects/{effectId}":                   {why: "a workspace meeting's preparation effect"},
+	"commands/{commandKey}":                {why: "a command receipt for a workspace meeting lifecycle"},
+	"actions/{actionId}":                   {why: "an action on a workspace meeting"},
+	"exports/{exportId}":                   {why: "a workspace meeting's minutes export"},
+	"versions/{versionId}":                 {why: "a fixed workspace meeting minutes version"},
 }
 
 // routePrefixesNotProbed are route trees a member session cannot probe, each
@@ -150,8 +189,11 @@ var routePrefixesNotProbed = map[string]string{
 // privateProjectRoutesNotProbed lists routes ("METHOD pattern") declaring a
 // project-scoped parameter that the probe cannot judge, each with the reason.
 var privateProjectRoutesNotProbed = map[string]string{
-	"GET /api/attachments/{id}/signed-download": "the signed URL is the credential, not a session; it is minted only by the attachment routes probed here",
-	"POST /api/projects/{id}/join":              "the workspace owner's way into a private project they cannot see; TestWorkspaceOwnerJoinsPrivateProject covers who may call it",
+	"POST /api/tasks/{taskId}/input-preparation":           "requires an exact authenticated runtime claim, which a member session cannot supply",
+	"GET /api/attachments/{id}/signed-download":            "the signed URL is the credential, not a session; it is minted only by the attachment routes probed here",
+	"GET /api/cockpit/artifact-files/{versionId}/download": "the capability binds the artifact version and issuer; the authenticated link route and current project access govern redemption",
+	"GET /api/cockpit/input-files/{versionId}/download":    "the capability binds the input version and principal; the authenticated link route and current project access govern redemption",
+	"POST /api/projects/{id}/join":                         "the workspace owner's way into a private project they cannot see; TestWorkspaceOwnerJoinsPrivateProject covers who may call it",
 }
 
 // privateRouteRequest shapes the probe for a route an empty request cannot
@@ -173,6 +215,9 @@ var privateProjectRouteRequests = map[string]privateRouteRequest{
 	"POST /api/tasks/{taskId}/retry-source-context": {params: map[string]privateRouteResolver{
 		"tasks/{taskId}": func(f *privateRouteFixture, caller string) string { return f.quickCreateRun(caller) },
 	}},
+	"POST /api/tasks/{taskId}/reassign": {body: func(f *privateRouteFixture, _ string) string {
+		return fmt.Sprintf(`{"agent_id":%q}`, f.shared.agentID)
+	}},
 }
 
 type privateRouteShared struct {
@@ -180,6 +225,8 @@ type privateRouteShared struct {
 	agentID, runtimeID                 string
 	labelID, propertyID, quickActionID string
 	uploadDir                          string
+	cockpitID                          string
+	issues                             *service.IssueService
 }
 
 // privateRouteFixture is one route's private project: the insider is its
@@ -430,7 +477,20 @@ func routeParams(pattern string) []routeParamRef {
 			literal = segment
 			continue
 		}
-		params = append(params, routeParamRef{literal, m[1]})
+		resource := literal
+		switch {
+		case literal == "versions" && strings.HasPrefix(pattern, "/api/cockpit/artifacts/"):
+			resource = "artifacts/versions"
+		case literal == "versions" && strings.HasPrefix(pattern, "/api/cockpit/inputs/"):
+			resource = "inputs/versions"
+		case literal == "commands" && strings.HasPrefix(pattern, "/api/cockpit/inputs/commands/"):
+			resource = "inputs/commands"
+		case literal == "commands" && strings.Contains(pattern, "/transfers/{transferId}/commands/"):
+			resource = "transfers/commands"
+		case literal == "commands" && strings.Contains(pattern, "/input-manifest/commands/"):
+			resource = "input-manifest/commands"
+		}
+		params = append(params, routeParamRef{resource, m[1]})
 	}
 	return params
 }
@@ -511,7 +571,16 @@ func TestEveryRouteByProjectObjectIDHidesPrivateProjects(t *testing.T) {
 	t.Setenv("LOCAL_UPLOAD_BASE_URL", "")
 	shared.uploadDir = t.TempDir()
 	t.Setenv("LOCAL_UPLOAD_DIR", shared.uploadDir)
-	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
+	router, h := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
+	if !enableCockpitArtifactRuntime(h) {
+		t.Fatal("Cockpit artifact backend unavailable")
+	}
+	configureCockpitInputRuntime(h, nil, "")
+	if !h.IssueService.CockpitInputBackendReady || !h.IssueService.CockpitRunInputManifestBackendReady {
+		t.Fatal("Cockpit input backend unavailable")
+	}
+	shared.issues = h.IssueService
+	shared.cockpitID = fx.Insert(t, "cockpit", dbfx.Cols{"workspace_id": fx.WorkspaceID})
 	call := func(token, method, path, body string) routeAnswer {
 		var req *http.Request
 		switch method {

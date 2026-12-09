@@ -9,6 +9,7 @@ import {
 } from "@multica/core/cockpit";
 import type { CockpitMeetingOperationBasis } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import { Spinner } from "@multica/ui/components/ui/spinner";
 import { useT } from "../../i18n";
@@ -68,7 +69,7 @@ export function CockpitMeetingCancellation({ wsId, basis, disabled, onBusy, onCr
       {!append && preview.data.directory_impact && <CockpitDirectoryCancellationPreview meetingId={meetingId} value={preview.data.directory_impact} />}
       <div className="space-y-1 rounded-lg border border-border p-3 text-caption"><p>{t(($) => $.meeting_disposition.kept_issues, { count: preview.data.unselected_issue_total })}</p><p>{t(($) => $.meeting_disposition.kept_runs, { count: preview.data.unselected_run_total })}</p></div>
       <CockpitMeetingPendingResponsibilities basis={basis} />
-      <label className="flex items-start gap-2 text-caption"><input type="checkbox" checked={confirmed} disabled={busy || Boolean(pending) || reviewRequired || !preview.data.can_confirm} onChange={(event) => setConfirmed(event.target.checked)} />{append ? t(($) => $.meeting_disposition.confirm_append) : t(($) => $.meeting_disposition.confirm_cancel)}</label>
+      <label className="flex items-start gap-2 text-caption"><Checkbox checked={confirmed} disabled={busy || Boolean(pending) || reviewRequired || !preview.data.can_confirm} onCheckedChange={setConfirmed} />{append ? t(($) => $.meeting_disposition.confirm_append) : t(($) => $.meeting_disposition.confirm_cancel)}</label>
       {preview.data.lifecycle_revision !== basis.lifecycle_revision && <p role="alert" className="text-caption">{t(($) => $.meeting_preparation.reason_context)}</p>}
       <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy || Boolean(pending)} onClick={() => { setStage("choices"); setConfirmed(false); preview.reset(); }}>{t(($) => $.meeting_disposition.back_actions)}</Button><Button variant="outline" disabled={busy || Boolean(pending) || !permitted} onClick={() => void makePreview()}>{t(($) => $.meeting_lifecycle.refresh)}</Button>
         <Button variant="destructive" disabled={busy || Boolean(pending) || !permitted || !confirmed || !preview.data.can_confirm || preview.data.lifecycle_revision !== basis.lifecycle_revision} onClick={() => void save()}>{append ? t(($) => $.meeting_disposition.append_disposition) : t(($) => $.meeting_disposition.cancel)}</Button></div>

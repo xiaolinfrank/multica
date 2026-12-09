@@ -84,7 +84,7 @@ export function CockpitReviewerHandoffControl({ wsId, workflow, members, canTran
       {canTransfer && <AlertDialogTrigger render={<Button type="button" size="sm" variant="outline" disabled={disabled} />}>
         {draft.pending ? t(($) => $.workflow.handoff_retry) : t(($) => $.workflow.handoff_action)}
       </AlertDialogTrigger>}
-      <AlertDialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100%-2rem)] overflow-y-auto sm:max-w-md">
+      <AlertDialogContent className="max-h-[calc(100%-2rem)] max-w-[calc(100%-2rem)] overflow-y-auto sm:max-w-md">
         <AlertDialogHeader>
           <AlertDialogTitle>{t(($) => $.workflow.handoff_action)}</AlertDialogTitle>
           <AlertDialogDescription>{draft.pending ? t(($) => $.workflow.handoff_unconfirmed)

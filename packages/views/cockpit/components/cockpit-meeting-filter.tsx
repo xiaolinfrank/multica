@@ -78,7 +78,7 @@ function ChipSection({
               aria-pressed={on}
               onClick={() => onToggle(value)}
               className={cn(
-                "flex h-6 items-center gap-1 rounded-full border px-2 text-micro transition-colors",
+                "flex h-6 items-center gap-1 rounded-md border px-2 text-micro transition-colors",
                 on
                   ? "border-brand/40 bg-brand/10 font-medium text-foreground"
                   : "border-border text-muted-foreground hover:border-foreground/25 hover:text-foreground",
@@ -212,7 +212,7 @@ export function CockpitMeetingFilterBar({
             <X className="size-3" />
           </button>
         ) : (
-          <kbd className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 rounded border border-border px-1 text-micro leading-3 text-faint-foreground">
+          <kbd className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 rounded-sm border border-border px-1 text-micro leading-3 text-faint-foreground">
             /
           </kbd>
         )}
@@ -272,7 +272,7 @@ export function CockpitMeetingFilterBar({
                     aria-pressed={on}
                     onClick={() => patch(on ? { from: "", to: "" } : range)}
                     className={cn(
-                      "flex h-6 items-center gap-1 rounded-full border px-2 text-micro transition-colors",
+                      "flex h-6 items-center gap-1 rounded-md border px-2 text-micro transition-colors",
                       on
                         ? "border-brand/40 bg-brand/10 font-medium text-foreground"
                         : "border-border text-muted-foreground hover:border-foreground/25 hover:text-foreground",
@@ -409,14 +409,14 @@ export function CockpitMeetingFilterChips({
       {chips.map((chip) => (
         <span
           key={chip.key}
-          className="flex h-5 items-center gap-1 rounded-full border border-brand/30 bg-brand/10 px-2 text-micro"
+          className="flex h-5 items-center gap-1 rounded-md border border-brand/30 bg-brand/10 px-2 text-micro"
         >
           {chip.text}
           <button
             type="button"
             aria-label={t(($) => $.meetings.chip_remove, { label: chip.text })}
             onClick={chip.clear}
-            className="rounded-full text-muted-foreground hover:text-foreground"
+            className="rounded-md text-muted-foreground hover:text-foreground"
           >
             <X className="size-2.5" />
           </button>

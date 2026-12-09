@@ -63,7 +63,7 @@ func TestGetWorkspaceSharedEnv_ForbidsNonAdminMember(t *testing.T) {
 		t.Skip("database not available")
 	}
 
-	memberID := insertWorkspaceMemberForTest(t, "ws-env-plain-member@multica.test", "member")
+	memberID := insertWorkspaceMemberForTest(t, "member")
 
 	w := httptest.NewRecorder()
 	testHandler.GetWorkspaceSharedEnv(w, newRequestAs(memberID, "GET", "/api/env/shared", nil))

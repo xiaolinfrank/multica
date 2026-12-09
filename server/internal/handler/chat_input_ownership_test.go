@@ -220,10 +220,11 @@ func TestDirectChat_ClaimKeepsQueuedTurnsPairedWithReplies(t *testing.T) {
 		t.Fatalf("age B dispatch for reclaim: %v", err)
 	}
 	reclaimed, err := testHandler.Queries.ReclaimStaleDispatchedTaskForRuntime(ctx, db.ReclaimStaleDispatchedTaskForRuntimeParams{
-		RuntimeID:         parseUUID(runtimeID),
-		ClaimRecoverySecs: 0,
-		PrepareLeaseSecs:  60,
-		RuntimeStaleSecs:  service.RuntimeClaimFreshnessSeconds,
+		RuntimeID:          parseUUID(runtimeID),
+		ClaimRecoverySecs:  0,
+		PrepareLeaseSecs:   60,
+		DeliveryWindowSecs: service.DispatchDeliveryWindow.Seconds(),
+		RuntimeStaleSecs:   service.RuntimeClaimFreshnessSeconds,
 	})
 	if err != nil {
 		t.Fatalf("reclaim B dispatch: %v", err)
@@ -256,6 +257,9 @@ func TestDirectChat_ClaimKeepsQueuedTurnsPairedWithReplies(t *testing.T) {
 	}
 	assertChatTranscriptContents(t, transcript, []string{"user A", "assistant A", "user B", "assistant B", "user C"})
 
+	// Model the clock moving backward after the visible input was saved.
+	dbfx.Exec(t, `UPDATE chat_message SET created_at = GREATEST(created_at, now()) + interval '1 minute'
+		WHERE chat_session_id=$1 AND task_id=$2 AND role='user'`, sessionID, t3)
 	markTaskRunning(t, ctx, t3)
 	if _, err := testHandler.TaskService.CompleteTask(ctx, parseUUID(t3), completeResult(t, "assistant C"), "", "", "", false, "", ""); err != nil {
 		t.Fatalf("complete turn C: %v", err)

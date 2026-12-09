@@ -29,20 +29,6 @@ vi.mock("@multica/core/issue-statuses/hooks", () => ({
 // The sidebar context menu resolves per-issue operation basis through the
 // workspace id; the harness mounts no workspace route, so pin it here.
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
-vi.mock("@dnd-kit/core", () => ({
-  DndContext: ({ children }: { children: ReactNode }) => <>{children}</>,
-  PointerSensor: vi.fn(),
-  closestCenter: vi.fn(),
-  useSensor: vi.fn(),
-  useSensors: vi.fn(),
-}));
-vi.mock("@dnd-kit/sortable", () => ({
-  SortableContext: ({ children }: { children: ReactNode }) => <>{children}</>,
-  useSortable: () => ({ attributes: {}, listeners: {}, setNodeRef: vi.fn() }),
-  verticalListSortingStrategy: vi.fn(),
-  arrayMove: vi.fn(),
-}));
-vi.mock("@dnd-kit/utilities", () => ({ CSS: { Translate: { toString: () => undefined } } }));
 vi.mock("../../navigation", () => ({
   AppLink: ({ children, href, ...props }: { children: ReactNode; href: string } & React.ComponentProps<"a">) => (
     <a href={href} {...props}>

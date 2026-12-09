@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -62,6 +63,17 @@ func inputTaskReadable(ctx context.Context, q *db.Queries, p CockpitInputQuery, 
 	task, err := q.GetAgentTaskInWorkspace(ctx, db.GetAgentTaskInWorkspaceParams{WorkspaceID: p.WorkspaceID, ID: p.TaskID})
 	if err != nil {
 		return task, inputConvertError(err)
+	}
+	hidden, err := inputHiddenProjects(ctx, q, p.CockpitInputRead, a)
+	if err != nil {
+		return task, err
+	}
+	projects, err := projectaccess.TaskProjects(ctx, q, task)
+	if err != nil {
+		return task, err
+	}
+	if !hidden.CanSeeProjects(projects) {
+		return task, inputConvertError(pgx.ErrNoRows)
 	}
 	if p.ActorSource != "human" {
 		if p.TaskID != a.Run.ID {

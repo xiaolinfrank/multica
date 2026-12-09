@@ -66,6 +66,13 @@ func inputManifestCounts(ctx context.Context, q *db.Queries, ws, manifest pgtype
 	return CockpitInputManifestCounts{Total: row.Total, Required: row.Required, AvailableRequired: row.AvailableRequired, UnavailableRequired: row.UnavailableRequired, UnknownRequired: row.UnknownRequired}, nil
 }
 func inputReadManifestVersion(ctx context.Context, q *db.Queries, p CockpitInputQuery, a cockpitInputAuthority) (db.CockpitIssueInputManifestVersion, error) {
+	hidden, err := inputHiddenProjects(ctx, q, p.CockpitInputRead, a)
+	if err != nil {
+		return db.CockpitIssueInputManifestVersion{}, err
+	}
+	if err := checkCockpitInputProjectAccess(ctx, q, p, hidden); err != nil {
+		return db.CockpitIssueInputManifestVersion{}, err
+	}
 	if _, err := inputReadIssue(ctx, q, p, a, false); err != nil {
 		return db.CockpitIssueInputManifestVersion{}, err
 	}

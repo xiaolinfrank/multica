@@ -1,6 +1,6 @@
 ---
 name: multica-platform
-description: "For Multica actions this brief does not fully cover: issue contracts, sub-issues, batch changes, saved views, comment charts, mentions, team todos, inbox, docs, agents, squads, autopilots, projects, modules/work items, workspaces, runtimes, local environments, skills, themes. Not for code."
+description: "Multica platform actions: issue and PR contracts, sub-issues, batch changes, saved views, comment charts and files, mentions, team todos, inbox, docs, agents, squads, autopilots, projects, modules and work items, workspaces, runtimes, local environments, skill import, themes."
 user-invocable: false
 allowed-tools: Bash(multica *), Bash(git *), Bash(gh *)
 ---
@@ -25,11 +25,11 @@ Read the invariants below, then open the reference(s) your task actually needs
 | `references/sub-issues.md` | Sub-issues: whether to split an issue at all, `todo` vs `backlog` children, ordering them with stages, and the parent wakeups stages drive |
 | `references/mentions.md` | Writing a `mention://` link: which types enqueue a run, which are inert, why one silently did nothing; steering another agent's running turn (`comment add --steer`); how a human `@member` becomes a todo |
 | `references/todos.md` | Team todos: linked project/module/work-item/cockpit-node ownership, inheriting an issue's scope, visibility and private projects, filtering views, `todo summary`, completing/reopening, and promoting a todo to an issue |
-| `references/docs.md` | Docs (the workspace knowledge base): reading, searching, editing a doc people may be editing live, folders, review comment threads, version history and restore, which doc actions are human-only |
+| `references/docs.md` | Docs (the workspace knowledge base / SSOT): when to create a doc vs deliver on an issue, reading, searching, editing a doc people may be editing live, folders, review comment threads, version history and restore, which doc actions are human-only |
 | `references/agents.md` | Creating, copying or debugging an agent definition: fields, secrets, MCP config, skill binding |
-| `references/squads.md` | Squads: leader routing, roster, recording leader activity, why a squad did or did not run |
+| `references/squads.md` | Squads: leader routing, roster, member briefs and handoff mode (`leader` / `direct`), recording leader activity, why a squad did or did not run |
 | `references/autopilots.md` | Autopilots: schedule / webhook / manual triggers, `create_issue` vs `run_only`, why one did not fire |
-| `references/projects.md` | Projects, their durable resources (`github_repo`, `local_directory`, worktree mode), and the project collaboration space a deliverable is written to; project workflows — status columns, handoffs, a `[Project workflow]` block in your prompt, reading or changing a workflow (`multica workflow`, `multica project workflow`) |
+| `references/projects.md` | Projects, their durable resources (`github_repo`, `local_directory`, worktree mode), and the project collaboration space a deliverable is written to; project workflows — status columns, handoffs, a `[Project workflow]` block in your prompt, reading or changing a workflow (`multica workflow`, `multica project workflow`); progress, activity and overview (`multica project progress` / `activity` / `overview`) |
 | `references/modules.md` | Filing issues into a project's ownership hierarchy (`project → module → work item`): `module_id` and `work_item_id` rules, sub-issue inheritance, `child_module_mismatch` / `child_work_item_mismatch`, module filtering and grouping, `multica issue directory` |
 | `references/workspaces.md` | Workspace reads and membership, the NAS and discoverable settings a task may rely on, and which governance commands (`leave`, `transfer-ownership`, `member role/remove`, `join-requests`) are human-only |
 | `references/runtimes.md` | Runtimes, daemons, `repo checkout`, and the task CLI boundary |

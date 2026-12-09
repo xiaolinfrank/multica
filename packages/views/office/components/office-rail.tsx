@@ -85,7 +85,7 @@ export const OfficeRail = memo(function OfficeRail({
                   className={cn(
                     "size-1.5 shrink-0 rounded-full",
                     e.kind === "completed" && "bg-success",
-                    e.kind === "running" && "bg-brand animate-pulse",
+                    e.kind === "running" && "bg-brand animate-pulse motion-reduce:animate-none",
                     e.kind === "failed" && "bg-destructive",
                   )}
                   aria-hidden="true"

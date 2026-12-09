@@ -24,9 +24,9 @@ import {
   LazyMotion,
   domAnimation,
   m,
-  useReducedMotion,
   type Variants,
 } from "motion/react";
+import { useReducedMotion } from "@multica/core/appearance";
 import { fleetStatusOptions } from "@multica/core/fleet";
 import type { FleetDevice, FleetDockerState } from "@multica/core/types";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
@@ -171,7 +171,7 @@ function StatusDot({ online, size = "md" }: { online: boolean; size?: "sm" | "md
   return (
     <span className={cn("relative flex", dim)}>
       {online && (
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-60" />
+        <span className="absolute inline-flex h-full w-full animate-ping motion-reduce:animate-none rounded-full bg-success opacity-60" />
       )}
       <span
         className={cn(
@@ -361,12 +361,12 @@ function DeviceCard({
                   {device.name}
                 </span>
                 {device.local ? (
-                  <span className="flex shrink-0 items-center gap-0.5 rounded border border-brand/30 bg-brand/10 px-1.5 py-0.5 text-micro font-medium uppercase tracking-wider text-brand">
+                  <span className="flex shrink-0 items-center gap-0.5 rounded-sm border border-brand/30 bg-brand/10 px-1.5 py-0.5 text-micro font-medium uppercase tracking-wider text-brand">
                     <Radio className="h-2.5 w-2.5" />
                     {t(($) => $.coordinator)}
                   </span>
                 ) : (
-                  <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-micro font-medium uppercase tracking-wider text-muted-foreground">
+                  <span className="shrink-0 rounded-sm border border-border px-1.5 py-0.5 text-micro font-medium uppercase tracking-wider text-muted-foreground">
                     {t(($) => $.runtime.label)}
                   </span>
                 )}
@@ -374,7 +374,7 @@ function DeviceCard({
               <div className="flex items-center gap-1.5 pl-[18px]">
                 {device.chip && (
                   <span
-                    className="flex shrink-0 items-center gap-1 rounded border border-brand/20 bg-brand/5 px-1.5 py-0.5 text-micro font-medium text-brand"
+                    className="flex shrink-0 items-center gap-1 rounded-sm border border-brand/20 bg-brand/5 px-1.5 py-0.5 text-micro font-medium text-brand"
                     title={t(($) => $.hw.chip)}
                   >
                     <Cpu className="h-2.5 w-2.5" />
@@ -416,7 +416,7 @@ function DeviceCard({
                   {device.providers.map((p) => (
                     <span
                       key={p}
-                      className="rounded border border-brand/30 bg-brand/10 px-1 font-mono text-micro font-medium text-brand"
+                      className="rounded-sm border border-brand/30 bg-brand/10 px-1 font-mono text-micro font-medium text-brand"
                     >
                       {p}
                     </span>
@@ -702,7 +702,7 @@ export function FleetPage() {
                             <h1 className="fleet-display text-title-lg font-bold uppercase tracking-[0.18em] text-foreground">
                               {t(($) => $.title)}
                             </h1>
-                            <span className="rounded border border-brand/30 bg-brand/10 px-1.5 py-0.5 font-mono text-micro font-medium uppercase tracking-[0.2em] text-brand">
+                            <span className="rounded-sm border border-brand/30 bg-brand/10 px-1.5 py-0.5 font-mono text-micro font-medium uppercase tracking-[0.2em] text-brand">
                               {t(($) => $.console_tag)}
                             </span>
                           </span>
@@ -725,7 +725,7 @@ export function FleetPage() {
                       </span>
                       <span className="flex items-center gap-1.5 font-mono text-micro uppercase tracking-[0.2em] text-muted-foreground">
                         <span className="relative flex h-1.5 w-1.5">
-                          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-60" />
+                          <span className="absolute inline-flex h-full w-full animate-ping motion-reduce:animate-none rounded-full bg-success opacity-60" />
                           <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-success" />
                         </span>
                         {t(($) => $.live)}

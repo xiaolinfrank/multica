@@ -272,7 +272,7 @@ describe("StarPrompt after the source survey", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
-    expect(screen.getByText("How did you hear about Multica?")).toBeInTheDocument();
+    expect(screen.getByText(enOnboarding.questions.source.question)).toBeInTheDocument();
 
     await finishSurvey();
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -315,7 +315,7 @@ describe("StarPrompt for a workspace that finishes work in custom done statuses"
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
-    expect(screen.getByText("How did you hear about Multica?")).toBeInTheDocument();
+    expect(screen.getByText(enOnboarding.questions.source.question)).toBeInTheDocument();
     await finishSurvey();
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     await agentFinishesIssue();
@@ -329,6 +329,6 @@ describe("StarPrompt for a workspace that finishes work in custom done statuses"
     await agentFinishesIssue();
 
     expect(await screen.findByText("Lambda has completed 3 issues")).toBeInTheDocument();
-    expect(screen.queryByText("How did you hear about Multica?")).not.toBeInTheDocument();
+    expect(screen.queryByText(enOnboarding.questions.source.question)).not.toBeInTheDocument();
   });
 });

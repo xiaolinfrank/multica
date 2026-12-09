@@ -92,7 +92,7 @@ export function GraphLegend(props: {
           {props.edgeGroups.execution ? (
             <li className="flex items-center gap-1.5">
               <span
-                className="inline-block size-2.5 rounded-[3px]"
+                className="inline-block size-2.5 rounded-xs"
                 style={{ backgroundColor: "var(--graph-edge-execution)" }}
                 aria-hidden
               />

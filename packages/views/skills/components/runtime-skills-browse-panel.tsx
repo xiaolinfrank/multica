@@ -231,7 +231,7 @@ export function RuntimeSkillsBrowsePanel() {
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${
-                  skillsQuery.isFetching ? "animate-spin" : ""
+                  skillsQuery.isFetching ? "animate-spin motion-reduce:animate-none" : ""
                 }`}
               />
             </Button>

@@ -7,6 +7,7 @@ import type { CockpitMeetingLifecycleHeader, CockpitOccurrenceTransition, Cockpi
 import { issueRouteRef, useWorkspacePaths } from "@multica/core/paths";
 import { useWorkspaceNasEnabled } from "@multica/core/workspace";
 import { Button, buttonVariants } from "@multica/ui/components/ui/button";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@multica/ui/components/ui/dialog";
 import { Input } from "@multica/ui/components/ui/input";
 import { Textarea } from "@multica/ui/components/ui/textarea";
@@ -95,7 +96,7 @@ function CockpitOccurrenceForm({ wsId, header, transition, onDone, refresh, read
     setCockpitMeetingFormDraft(formKey, value);
     const response = await command.run({ kind: "occurrence", body }); if (response) { clearCockpitMeetingFormDraft(formKey, value); if (response.stillCurrent()) onDone(); }
   };
-  return <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg"><DialogHeader><DialogTitle>{t(($) => $.meeting_lifecycle[currentTransition])}</DialogTitle><DialogDescription>{currentTransition === "reopen" ? t(($) => $.meeting_lifecycle.reopen_hint) : currentTransition === "unschedule" ? t(($) => $.meeting_lifecycle.unschedule_hint) : t(($) => $.meeting_lifecycle.occurrence_hint)}</DialogDescription></DialogHeader>
+  return <DialogContent className="max-h-[85%] overflow-y-auto sm:max-w-lg"><DialogHeader><DialogTitle>{t(($) => $.meeting_lifecycle[currentTransition])}</DialogTitle><DialogDescription>{currentTransition === "reopen" ? t(($) => $.meeting_lifecycle.reopen_hint) : currentTransition === "unschedule" ? t(($) => $.meeting_lifecycle.unschedule_hint) : t(($) => $.meeting_lifecycle.occurrence_hint)}</DialogDescription></DialogHeader>
     <CockpitMeetingCommandRecovery command={command} onConfirmed={() => clearCockpitMeetingFormDraft(formKey, value)} onCurrentConfirmed={onDone} />
     {currentTransition !== "schedule" && currentTransition !== "reopen" && currentTransition !== "unschedule" && <div className="space-y-3"><p className="text-caption text-muted-foreground">{t(($) => $.meeting_lifecycle.time_hint)}</p>
       <label className="block space-y-1 text-caption">{t(($) => $.meeting_lifecycle.actual_started)}<Input type="datetime-local" value={start} disabled={Boolean(original) || command.busy} onChange={(event) => change({ start: event.target.value })} /></label>
@@ -118,7 +119,7 @@ export function CockpitMeetingMaterialsConfirmation({ wsId, header, resourcesHre
     <h3 className="text-body font-medium">{t(($) => $.meeting_lifecycle.materials)}</h3><p className="text-caption text-muted-foreground">{t(($) => (nasEnabled ? $.meeting_lifecycle.materials_hint : $.meeting_lifecycle.materials_hint_no_nas))}</p>
     {nasEnabled && <div className="flex flex-wrap gap-2"><AppLink className={buttonVariants({ variant: "outline", size: "sm" })} href={resourcesHref}>{t(($) => $.meeting_lifecycle.open_directory)}</AppLink></div>}
     {!header.materials ? <p className="text-caption text-muted-foreground">{t(($) => $.meeting_lifecycle.workflow_needed)}</p> : <>
-      <label className="flex items-start gap-2 text-caption"><input type="checkbox" checked={ready} disabled={command.busy || Boolean(command.pending) || readOnly || !header.can_confirm_materials} onChange={save} className="mt-0.5 size-4 accent-primary" />{t(($) => $.meeting_lifecycle.materials_ready)}</label>
+      <label className="flex items-start gap-2 text-caption"><Checkbox checked={ready} disabled={command.busy || Boolean(command.pending) || readOnly || !header.can_confirm_materials} onCheckedChange={save} className="mt-0.5" />{t(($) => $.meeting_lifecycle.materials_ready)}</label>
       {header.materials.released && <p className="text-caption text-muted-foreground">{t(($) => $.meeting_lifecycle.released)}</p>}
       {!header.can_confirm_materials && !header.materials.released && <p className="text-caption text-muted-foreground">{t(($) => $.meeting_lifecycle.manager_required)}</p>}
     </>}
@@ -155,7 +156,7 @@ function CockpitMeetingCommandHistory({ wsId, meetingId }: { wsId: string; meeti
     {page.items.length === 0 && <p className="text-caption text-muted-foreground">{t(($) => $.meeting_lifecycle.history_empty)}</p>}
     <CockpitFlowPaging page={cursors.length} shown={page.items.length} total={page.total} hasNext={Boolean(page.next_cursor)} busy={query.isFetching} onPrevious={() => setCursors(cursors.slice(0, -1))} onNext={() => { if (page.next_cursor) setCursors([...cursors, page.next_cursor]); }} />
   </>}{cursors.length > 1 && <Button size="sm" variant="outline" onClick={() => void refresh()}>{t(($) => $.task_flow.first_page)}</Button>}
-    <Dialog open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelected(""); }}><DialogContent className="max-h-[85dvh] overflow-y-auto"><DialogHeader><DialogTitle>{t(($) => $.meeting_lifecycle.history_detail)}</DialogTitle></DialogHeader>
+    <Dialog open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelected(""); }}><DialogContent className="max-h-[85%] overflow-y-auto"><DialogHeader><DialogTitle>{t(($) => $.meeting_lifecycle.history_detail)}</DialogTitle></DialogHeader>
       {detail.isPending ? <Spinner /> : detail.isError || !detail.data ? <CockpitFlowError onRetry={() => void detail.refetch()} /> : <div className="space-y-4"><h4 className="text-body font-medium">{label(detail.data.action)}</h4><p className="text-caption text-muted-foreground">{detail.data.actor_name || detail.data.actor_id} · {displayTime(detail.data.created_at, locale)}</p>
         <MeetingCommandResult detail={detail.data} />
         {detail.data.receipt.previous_occurrence && <section className="space-y-2"><h4 className="text-caption font-medium">{t(($) => $.meeting_lifecycle.before)}</h4><CockpitOccurrenceTimes value={detail.data.receipt.previous_occurrence} /></section>}

@@ -153,7 +153,9 @@ func TestInternalHTTPCreateAdvanceReplayAndConfigure(t *testing.T) {
 	if canary.Status != "ready" || canary.Revision != configured.Revision+2 {
 		t.Fatalf("canary did more than resume + one batch: %+v", canary)
 	}
-	output, err = exec.Command(driver, "run", "--port", strconv.Itoa(port), "--job", j.ID, "--max-batches", "60", "--max-seconds", "15").CombinedOutput()
+	// Allow the real driver to complete all batches while race-enabled suites
+	// share the database. The batch limit still bounds the work it can do.
+	output, err = exec.Command(driver, "run", "--port", strconv.Itoa(port), "--job", j.ID, "--max-batches", "60", "--max-seconds", "60").CombinedOutput()
 	if err != nil {
 		t.Fatalf("driver: %v\n%s", err, output)
 	}

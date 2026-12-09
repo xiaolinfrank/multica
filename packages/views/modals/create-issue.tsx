@@ -62,8 +62,7 @@ import { seedIssueScope } from "../issues/components/pickers/seed-issue-scope";
 import { useRecordAssigneePick } from "../issues/components/pickers/assignee-picker";
 import { maxSiblingStage } from "../issues/components/pickers/stage-picker";
 import { cockpitKeys, cockpitReadKeys } from "@multica/core/cockpit";
-import { useIssueTriggerPreview } from "../issues/hooks/use-issue-trigger-preview";
-import { useActorName } from "@multica/core/workspace/hooks";
+import { CreateRunHint } from "../issues/components/create-run-hint";
 import { useCurrentWorkspace, useWorkspacePaths, issueRouteRef } from "@multica/core/paths";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
@@ -115,96 +114,6 @@ import { CopyParentFields } from "./copy-parent-fields";
 // remounting the Dialog Root (no overlay flash). `onSwitchMode` flips the
 // shell's local mode state.
 
-// CreateRunHint is the create modal's passive pre-trigger label (MUL-3375 §4):
-// whether saving will start a run, driven by the unified backend predicate
-// (preview, isCreate) — never a frontend guess. No dialog, no blocking.
-//
-// Visually it borrows the comment header's avatar+text line, minus the
-// interactivity — purely a caption, never a link/hover-card. It renders its own
-// reveal band (a grid 0fr→1fr collapse) so it sits on a dedicated row above the
-// property toolbar without reflowing anything: collapsed it is 0px (the flex-1
-// editor absorbs the delta), and it expands only once the predicate resolves,
-// animating straight to the correct copy.
-function CreateRunHint({
-  assigneeType,
-  assigneeId,
-  status,
-}: {
-  assigneeType?: IssueAssigneeType;
-  assigneeId?: string;
-  status: IssueStatus;
-}) {
-  const { t } = useT("modals");
-  const { getActorName } = useActorName();
-  const isAgentLike = assigneeType === "agent" || assigneeType === "squad";
-  const preview = useIssueTriggerPreview({
-    isCreate: true,
-    assigneeType: assigneeType ?? null,
-    assigneeId: assigneeId ?? null,
-    status,
-    enabled: isAgentLike && !!assigneeId,
-  });
-
-  // Reveal only after the predicate resolves so the band animates to the final
-  // copy instead of flashing "parked" before the run preview lands.
-  const ready = isAgentLike && !!assigneeId && !preview.isLoading;
-  const willStart = preview.totalCount > 0;
-  const isSquad = assigneeType === "squad";
-  const triggerAgentId = preview.triggers[0]?.agent_id ?? assigneeId;
-
-  // Avatar + copy mirror the flow. A squad doesn't "work" — its leader
-  // evaluates and delegates — so the squad path keeps the squad as the subject
-  // (avatar + name) and uses the leader-delegates copy. A single agent picks
-  // the issue up directly; a parked issue shows whoever it was assigned to.
-  let avatarType: string;
-  let avatarId: string | undefined;
-  let text: string;
-  if (!willStart) {
-    avatarType = assigneeType ?? "agent";
-    avatarId = assigneeId;
-    text = t(($) => $.run_confirm.create_parked);
-  } else if (isSquad) {
-    avatarType = "squad";
-    avatarId = assigneeId;
-    text = t(($) => $.run_confirm.create_will_start_squad, {
-      name: getActorName("squad", assigneeId ?? ""),
-    });
-  } else {
-    avatarType = "agent";
-    avatarId = triggerAgentId;
-    text = t(($) => $.run_confirm.create_will_start, {
-      name: getActorName("agent", triggerAgentId ?? assigneeId ?? ""),
-    });
-  }
-
-  return (
-    <div
-      className={cn(
-        "grid shrink-0 transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
-        ready ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
-      )}
-      aria-hidden={!ready}
-    >
-      <div className="overflow-hidden">
-        <div
-          aria-live="polite"
-          className="flex items-center gap-1.5 px-4 pb-1 pt-0.5 text-micro text-muted-foreground"
-        >
-          {avatarId && (
-            <ActorAvatar
-              actorType={avatarType}
-              actorId={avatarId}
-              size="sm"
-              profileLink={false}
-            />
-          )}
-          <span className="truncate">{text}</span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 /**
  * Names who a new issue will be handed to when its project's workflow starts
  * it on a step with a handler and no assignee was picked. (MUL-7420)
@@ -235,7 +144,7 @@ function WorkflowHandoffHint({ projectId, status }: { projectId?: string; status
   return (
     <div
       className={cn(
-        "grid shrink-0 transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+        "grid shrink-0 transition-[grid-template-rows,opacity] duration-200 ease-ui-out motion-reduce:transition-none",
         ready ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
       )}
       aria-hidden={!ready}
@@ -285,7 +194,11 @@ export function ManualCreatePanel({
   const onSourceContextExpandedChange = data?.source_context_on_expanded_change as ((expanded: boolean) => void) | undefined;
   const sourceContextFailureMessage = useSourceContextFailureMessage();
 
-  const draft = useIssueDraftStore((s) => s.draft);
+  // Read once, not subscribed: the draft only seeds this form's local state
+  // and the editors' initial text. A subscription re-rendered the whole form
+  // on every title input event (IME composition updates included), which made
+  // typing lag on slower machines (MUL-10485).
+  const [draft] = useState(() => useIssueDraftStore.getState().draft);
   const setManual = useIssueDraftStore((s) => s.setManual);
   const setShared = useIssueDraftStore((s) => s.setShared);
   const setAgent = useIssueDraftStore((s) => s.setAgent);
@@ -299,17 +212,14 @@ export function ManualCreatePanel({
   const manualFields = useIssueCreateSettingsStore((s) => s.manualCreateFields);
 
   const sendShortcut = useShortcut("send");
-  // An opener may still seed the title with a sentence ("Review the contract").
-  // The persisted draft wins over it: that is a sentence the user started
-  // typing, and seeding over it would delete their text. A work item's plan
-  // number is deliberately NOT a seed — it lives in the ownership pill.
-  const [title, setTitle] = useState(() =>
-    draft.manual.title.trim()
-      ? draft.manual.title
-      : typeof data?.title === "string"
-        ? data.title
-        : "",
-  );
+  // A persisted draft takes precedence over an opener's title. The editor
+  // owns the text, and the form only needs to know whether it is empty.
+  const initialTitle = draft.manual.title.trim()
+    ? draft.manual.title
+    : typeof data?.title === "string" ? data.title : "";
+  const titleRef = useRef(initialTitle);
+  const [hasTitle, setHasTitle] = useState(() => initialTitle.trim() !== "");
+  const [titleSeed, setTitleSeed] = useState(initialTitle);
   const [formResetKey, setFormResetKey] = useState(0);
   const titleEditorRef = useRef<TitleEditorRef>(null);
   const descEditorRef = useRef<ContentEditorRef>(null);
@@ -451,7 +361,11 @@ export function ManualCreatePanel({
 
   // Sync field changes to the draft store — manual-only fields to the manual
   // slot, project / priority / due date to the shared slot.
-  const updateTitle = (v: string) => { setTitle(v); setManual({ title: v }); };
+  const updateTitle = (v: string) => {
+    titleRef.current = v;
+    setHasTitle(v.trim() !== "");
+    setManual({ title: v });
+  };
   const updateStatus = (v: IssueStatus) => { setStatus(v); setManual({ status: v }); };
   const updatePriority = (v: IssuePriority) => { setPriority(v); setShared({ priority: v }); };
   const updateAssignee = (type?: IssueAssigneeType, id?: string) => {
@@ -567,7 +481,9 @@ export function ManualCreatePanel({
     // usually belongs to the same row. `scope` is left untouched on purpose —
     // it is not derived from the title any more, so there is nothing to
     // re-seed. Status carries over into the next issue (upstream).
-    setTitle("");
+    titleRef.current = "";
+    setHasTitle(false);
+    setTitleSeed("");
     setStatus(status);
     setPriority("none");
     setStartDate(null);
@@ -640,7 +556,7 @@ export function ManualCreatePanel({
   const composer = useComposerSubmit({
     editorRef: descEditorRef,
     uploadGate: gate,
-    normalize: () => title.trim(),
+    normalize: () => titleRef.current.trim(),
     onSubmit: async (): Promise<boolean> => {
       setUnavailablePropertyRemoved(false);
       // Flush the description editor's pending debounce into the store BEFORE
@@ -669,7 +585,7 @@ export function ManualCreatePanel({
             mode: "manual",
             capture_token: sourcePreview.capture_token,
             issue: {
-              title: title.trim(),
+              title: titleRef.current.trim(),
               description,
               status,
               priority,
@@ -691,7 +607,7 @@ export function ManualCreatePanel({
         });
       } else {
         issue = await createIssueMutation.mutateAsync({
-          title: title.trim(),
+          title: titleRef.current.trim(),
           description,
           status,
           priority,
@@ -724,25 +640,6 @@ export function ManualCreatePanel({
       if (scope.work_item_id) {
         void queryClient.invalidateQueries({ queryKey: cockpitReadKeys.all(wsId) });
         void queryClient.invalidateQueries({ queryKey: cockpitKeys.nodeTasks(wsId, scope.work_item_id) });
-      }
-
-      // An opener that files the new issue somewhere of its own — the cockpit's
-      // "New issue" on a work item, which attaches it to that row — is told the
-      // moment the issue exists. It reports its own failures; the issue is
-      // already committed, so one here must not read as a failed create.
-      const onCreated = data?.on_created;
-      if (typeof onCreated === "function") {
-        try {
-          // The dialog's own answer travels with the issue: the work item may
-          // have been changed here, and the opener files against what the user
-          // ended on, not what it proposed.
-          await (onCreated as (
-            created: Issue,
-            state: { cockpit_node_id: string | null },
-          ) => unknown)(issue, { cockpit_node_id: scope.work_item_id });
-        } catch (err) {
-          console.error("[create-issue] on_created hook failed", err);
-        }
       }
 
       // Link queued children to the new parent. Deferred to after create
@@ -805,14 +702,28 @@ export function ManualCreatePanel({
         }
       }
 
+      // The opener can link the new issue back to its source. Include the final
+      // work item selection and keep follow-up failures separate from creation.
+      const onCreated = data?.on_created;
+      if (typeof onCreated === "function") {
+        try {
+          await (onCreated as (
+            created: Issue,
+            state: { cockpit_node_id: string | null },
+          ) => unknown)(issue, { cockpit_node_id: scope.work_item_id });
+        } catch (err) {
+          console.error("[create-issue] on_created hook failed", err);
+        }
+      }
+
       // The old post-create "agent paused in Backlog" blocking panel is gone —
       // a passive inline hint now warns before submit (MUL-3375). The draft
       // reset + close/keep-open happens in onAccepted once we report success.
       {
         toast.custom((toastId) => (
-          <div className="bg-popover text-popover-foreground border rounded-lg shadow-lg p-4 w-[360px]">
+          <div className="bg-popover text-popover-foreground border rounded-lg shadow-floating p-4 w-[360px]">
             <div className="flex items-center gap-2 mb-2">
-              <div className="flex items-center justify-center size-5 rounded-full bg-emerald-500/15 text-emerald-500">
+              <div className="flex items-center justify-center size-5 rounded-full bg-success/15 text-success">
                 <Check className="size-3" />
               </div>
               <span className="text-body font-medium">{t(($) => $.create_issue.toast_created)}</span>
@@ -927,9 +838,9 @@ export function ManualCreatePanel({
         if (dup) {
           toast.custom(
             (toastId) => (
-              <div className="bg-popover text-popover-foreground border rounded-lg shadow-lg p-4 w-[360px]">
+              <div className="bg-popover text-popover-foreground border rounded-lg shadow-floating p-4 w-[360px]">
                 <div className="flex items-center gap-2 mb-2">
-                  <div className="flex items-center justify-center size-5 rounded-full bg-amber-500/15 text-amber-500">
+                  <div className="flex items-center justify-center size-5 rounded-full bg-warning/15 text-warning">
                     <AlertTriangle className="size-3" />
                   </div>
                   <span className="text-body font-medium">
@@ -1004,7 +915,7 @@ export function ManualCreatePanel({
   // there).
   const handleSubmit = () => {
     if (anchorCommentId && !sourcePreview) return;
-    if (!title.trim()) {
+    if (!titleRef.current.trim()) {
       titleEditorRef.current?.focus();
       return;
     }
@@ -1032,14 +943,15 @@ export function ManualCreatePanel({
     // picker, and the next open restores from the draft.
     setShared({ projectId, priority, dueDate });
     setManual({ assigneeType, assigneeId });
-    const existingPrompt = draft.agent.prompt;
+    const agentDraft = useIssueDraftStore.getState().draft.agent;
+    const existingPrompt = agentDraft.prompt;
     if (!existingPrompt.trim()) {
       const desc = descEditorRef.current?.getMarkdown()?.trim() ?? "";
-      const seeded = [title.trim(), desc].filter(Boolean).join("\n\n");
+      const seeded = [titleRef.current.trim(), desc].filter(Boolean).join("\n\n");
       if (seeded) setAgent({ prompt: seeded });
     }
     if (
-      !draft.agent.actorId &&
+      !agentDraft.actorId &&
       assigneeId &&
       (assigneeType === "agent" || assigneeType === "squad")
     ) {
@@ -1079,7 +991,7 @@ export function ManualCreatePanel({
         ? "uploading"
         : anchorCommentId && !sourcePreview
           ? "source_unavailable"
-          : !title.trim()
+          : !hasTitle
             ? "missing_title"
             : "ready";
   const submitBusy = submitState === "submitting" || submitState === "uploading";
@@ -1199,14 +1111,7 @@ export function ManualCreatePanel({
                 key={formResetKey}
                 ref={titleEditorRef}
                 autoFocus
-                // `title`, not the draft: the draft is only one of the two
-                // things this field can open on. An opener's seeded title is
-                // never written to the persisted draft — it belongs to this
-                // invocation, not to the next one — so reading the draft here
-                // left the field looking empty while the issue would have been
-                // created under the seed. Keystrokes round-trip through
-                // `title` and arrive back equal, which the editor ignores.
-                defaultValue={title}
+                defaultValue={titleSeed}
                 placeholder={t(($) => $.create_issue.title_placeholder)}
                 className="text-title font-semibold"
                 onChange={(v) => updateTitle(v)}
@@ -1226,6 +1131,8 @@ export function ManualCreatePanel({
                 ref={descEditorRef}
                 defaultValue={draft.manual.description}
                 placeholder={t(($) => $.create_issue.description_placeholder)}
+                enableSlashCommands
+                slashCommandMode="blocks"
                 onUpdate={(md) => setManual({ description: md })}
                 onSubmit={handleSubmit}
                 onUploadFile={handleUpload}
@@ -1768,15 +1675,17 @@ export function manualDialogContentClass(isExpanded: boolean) {
 // import this module's modal version. Equivalent runtime behavior to the
 // pre-refactor component when used standalone.
 import { Dialog as DialogRoot } from "@multica/ui/components/ui/dialog";
+import { useDialogReturnFocus } from "../common/use-dialog-return-focus";
 export function CreateIssueModal(props: {
   onClose: () => void;
   data?: Record<string, unknown> | null;
 }) {
   const [isExpanded, setIsExpanded] = useState(false);
+  const finalFocus = useDialogReturnFocus(true);
   return (
     <DialogRoot open onOpenChange={(v) => { if (!v) props.onClose(); }}>
       <DialogContent
-        finalFocus={false}
+        finalFocus={finalFocus}
         showCloseButton={false}
         className={manualDialogContentClass(isExpanded)}
       >

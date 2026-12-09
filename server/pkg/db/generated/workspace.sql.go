@@ -34,7 +34,7 @@ func (q *Queries) CountDiscoverableWorkspaces(ctx context.Context, searchQuery s
 const createWorkspace = `-- name: CreateWorkspace :one
 INSERT INTO workspace (name, slug, description, context, issue_prefix, discoverable)
 VALUES ($1, $2, $3, $4, $5, COALESCE($6::boolean, TRUE))
-RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, discoverable
+RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, deletion_pending_at, discoverable
 `
 
 type CreateWorkspaceParams struct {
@@ -73,6 +73,7 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 		&i.AvatarUrl,
 		&i.SharedEnv,
 		&i.AttributionFailClosed,
+		&i.DeletionPendingAt,
 		&i.Discoverable,
 	)
 	return i, err
@@ -273,7 +274,7 @@ func (q *Queries) GetDaemonWorkspace(ctx context.Context, id pgtype.UUID) (GetDa
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, discoverable FROM workspace
+SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, deletion_pending_at, discoverable FROM workspace
 WHERE id = $1
 `
 
@@ -295,6 +296,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, id pgtype.UUID) (Workspace, 
 		&i.AvatarUrl,
 		&i.SharedEnv,
 		&i.AttributionFailClosed,
+		&i.DeletionPendingAt,
 		&i.Discoverable,
 	)
 	return i, err
@@ -315,7 +317,7 @@ func (q *Queries) GetWorkspaceAttributionFailClosed(ctx context.Context, id pgty
 }
 
 const getWorkspaceBySlug = `-- name: GetWorkspaceBySlug :one
-SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, discoverable FROM workspace
+SELECT id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, deletion_pending_at, discoverable FROM workspace
 WHERE slug = $1
 `
 
@@ -337,6 +339,7 @@ func (q *Queries) GetWorkspaceBySlug(ctx context.Context, slug string) (Workspac
 		&i.AvatarUrl,
 		&i.SharedEnv,
 		&i.AttributionFailClosed,
+		&i.DeletionPendingAt,
 		&i.Discoverable,
 	)
 	return i, err
@@ -697,7 +700,7 @@ UPDATE workspace SET
     discoverable = COALESCE($9, discoverable),
     updated_at = now()
 WHERE id = $1
-RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, discoverable
+RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, deletion_pending_at, discoverable
 `
 
 type UpdateWorkspaceParams struct {
@@ -740,6 +743,7 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		&i.AvatarUrl,
 		&i.SharedEnv,
 		&i.AttributionFailClosed,
+		&i.DeletionPendingAt,
 		&i.Discoverable,
 	)
 	return i, err
@@ -749,7 +753,7 @@ const updateWorkspaceSharedEnv = `-- name: UpdateWorkspaceSharedEnv :one
 UPDATE workspace
 SET shared_env = $2, updated_at = now()
 WHERE id = $1
-RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, discoverable
+RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, shared_env, attribution_fail_closed, deletion_pending_at, discoverable
 `
 
 type UpdateWorkspaceSharedEnvParams struct {
@@ -777,6 +781,7 @@ func (q *Queries) UpdateWorkspaceSharedEnv(ctx context.Context, arg UpdateWorksp
 		&i.AvatarUrl,
 		&i.SharedEnv,
 		&i.AttributionFailClosed,
+		&i.DeletionPendingAt,
 		&i.Discoverable,
 	)
 	return i, err

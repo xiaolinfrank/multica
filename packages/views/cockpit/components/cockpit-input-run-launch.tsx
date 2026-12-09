@@ -8,6 +8,7 @@ import { issueOperationAllowed, useIssueOperationBasis } from "@multica/core/iss
 import { issueTasksOptions } from "@multica/core/issues/queries";
 import type { CockpitInputManifestHeader, CockpitInputManifestVersionMetadata } from "@multica/core/types/cockpit-input";
 import { Button } from "@multica/ui/components/ui/button";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@multica/ui/components/ui/dialog";
 import { useT } from "../../i18n";
 import { IssueRunsDialog } from "../../issues/components/issue-runs-dialog";
@@ -63,12 +64,12 @@ export function CockpitInputRunLaunch({ wsId, accountId, header, hasDraft, onRef
     </div>
     {header.issue.assigneeType !== "agent" && <p className="text-caption text-muted-foreground">{t(($) => $.input_materials.run_assign_agent)}</p>}
     <IssueOperationRestriction observation={{ basis, pending: policy.isPending, error: policy.isError, retry: () => void policy.refetch() }} operation="execution" />
-    <Dialog open={Boolean(confirming)} onOpenChange={(open) => { if (!open) setConfirming(null); }}><DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.run_with_manifest)}</DialogTitle></DialogHeader>
+    <Dialog open={Boolean(confirming)} onOpenChange={(open) => { if (!open) setConfirming(null); }}><DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{t(($) => $.input_materials.run_with_manifest)}</DialogTitle></DialogHeader>
       {confirming && <div className="space-y-3"><p className="break-words text-caption font-medium">{header.issue.identifier} {header.issue.title}</p>
         <p className="text-caption text-muted-foreground">{t(($) => $.input_materials.run_authorization_effect)}</p>
         <CockpitInputManifestItems key={confirming.id} wsId={wsId} version={confirming} onInspect={onInspect} />
         {changed && <p role="alert" className="text-caption text-destructive">{t(($) => $.input_materials.run_manifest_changed)}</p>}
-        {additionalRequired && <label className="flex items-start gap-2 text-caption"><input type="checkbox" checked={additional} disabled={launch.isPending} onChange={(event) => setAdditional(event.target.checked)} />{t(($) => $.input_materials.run_additional_ack)}</label>}
+        {additionalRequired && <label className="flex items-start gap-2 text-caption"><Checkbox checked={additional} disabled={launch.isPending} onCheckedChange={setAdditional} />{t(($) => $.input_materials.run_additional_ack)}</label>}
         <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => setConfirming(null)}>{t(($) => $.task_create.cancel)}</Button><Button type="button" disabled={launch.isPending || !canLaunch || changed || Boolean(unresolved && !additional)} aria-busy={launch.isPending} onClick={() => void submit()}>{t(($) => $.input_materials.run_confirm)}</Button></div>
       </div>}
     </DialogContent></Dialog>

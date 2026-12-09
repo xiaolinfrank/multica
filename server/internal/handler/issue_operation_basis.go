@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/service"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // This POST is a bounded read and does not initialize a cockpit.
@@ -60,6 +61,15 @@ func (h *Handler) readContainerOperationBasis(w http.ResponseWriter, r *http.Req
 	id, ok := parseUUIDOrBadRequest(w, chi.URLParam(r, "id"), kind+" id")
 	if !ok {
 		return
+	}
+	if kind == "project" {
+		if _, err := h.Queries.GetProjectInWorkspace(r.Context(), db.GetProjectInWorkspaceParams{WorkspaceID: p.WorkspaceID, ID: id}); err != nil {
+			writeError(w, http.StatusNotFound, "project not found")
+			return
+		}
+		if !h.requireProjectVisible(w, r, uuidToString(p.WorkspaceID), id, http.StatusNotFound, "project not found") {
+			return
+		}
 	}
 	out, err := h.IssueService.GetContainerOperationBasis(r.Context(), service.ContainerOperationBasisQuery{WorkspaceID: p.WorkspaceID, ActorID: p.ActorID, Human: p.Human, ResourceID: id, ResourceKind: kind})
 	if !writeCockpitSurfaceError(w, r, err) {

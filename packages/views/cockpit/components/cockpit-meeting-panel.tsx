@@ -356,7 +356,7 @@ export function CockpitMeetingPanel({
                           type="button"
                           onClick={() => onUnlinkNode(link.node_id)}
                           aria-label={t(($) => $.meeting.unlink_node, { label })}
-                          className="rounded-full p-0.5 text-muted-foreground opacity-0 group-hover/node:opacity-100 hover:text-foreground focus-visible:opacity-100"
+                          className="rounded-md p-0.5 text-muted-foreground opacity-0 group-hover/node:opacity-100 hover:text-foreground focus-visible:opacity-100"
                         >
                           <X className="size-3" />
                         </button>

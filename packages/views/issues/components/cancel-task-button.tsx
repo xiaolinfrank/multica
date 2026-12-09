@@ -72,12 +72,12 @@ export function CancelTaskButton({
             />
           }
           className={cn(
-            "flex items-center justify-center rounded p-1 text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50",
+            "flex items-center justify-center rounded-sm p-1 text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50",
             className,
           )}
         >
           {cancelling ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
           ) : (
             <Square className="h-3.5 w-3.5" />
           )}

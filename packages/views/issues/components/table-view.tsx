@@ -8,6 +8,7 @@ import {
   subIssueCreateDefaults,
 } from "@multica/core/issues";
 import { IssueOperationRestriction, type IssueOperationObservation } from "./issue-operation-restriction";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { useStatusLabel } from "../utils/status-label";
 import {
   useCallback,
@@ -370,26 +371,19 @@ function SelectAllCheckbox({
   label: string;
 }) {
   const selection = useIssueSurfaceSelection();
-  const ref = useRef<HTMLInputElement>(null);
   const selectedCount = issueIds.filter((id) => selection.selectedIds.has(id)).length;
   const checked = issueIds.length > 0 && selectedCount === issueIds.length;
-
-  useEffect(() => {
-    if (ref.current) {
-      ref.current.indeterminate = selectedCount > 0 && !checked;
-    }
-  }, [checked, selectedCount]);
+  const indeterminate = selectedCount > 0 && !checked;
 
   return (
-    <input
-      ref={ref}
-      type="checkbox"
+    <Checkbox
       aria-label={label}
       checked={checked}
-      onChange={() =>
+      indeterminate={indeterminate}
+      onCheckedChange={() =>
         checked ? selection.deselect(issueIds) : selection.select(issueIds)
       }
-      className="size-3.5 cursor-pointer accent-primary"
+      className="size-3.5 cursor-pointer"
     />
   );
 }
@@ -403,19 +397,30 @@ function IssueCheckbox({
   label: string;
   onToggle: (shiftKey: boolean) => void;
 }) {
+  const shiftRef = useRef(false);
+
   return (
-    <input
-      type="checkbox"
-      aria-label={label}
-      checked={checked}
-      onClick={(event) => {
-        event.stopPropagation();
-        onToggle(event.shiftKey);
+    <span
+      className="inline-flex"
+      onClickCapture={(event) => {
+        if (event.target instanceof HTMLElement && event.target.tagName !== "INPUT") {
+          shiftRef.current = event.shiftKey;
+        }
       }}
+      onClick={stopRowNavigation}
       onAuxClick={stopRowNavigation}
-      onChange={() => undefined}
-      className="size-3.5 cursor-pointer accent-primary"
-    />
+    >
+      <Checkbox
+        aria-label={label}
+        checked={checked}
+        onCheckedChange={() => {
+          const shiftKey = shiftRef.current;
+          shiftRef.current = false;
+          onToggle(shiftKey);
+        }}
+        className="size-3.5 cursor-pointer"
+      />
+    </span>
   );
 }
 
@@ -467,7 +472,7 @@ function SortableColumnHeader({
     const cell = nodeRef.current?.closest("th");
     if (!cell || !isReordering) return;
     cell.style.overflow = "visible";
-    if (isDragging) cell.style.zIndex = "20";
+    if (isDragging) cell.style.zIndex = "var(--z-chrome)";
     return () => {
       cell.style.removeProperty("overflow");
       cell.style.removeProperty("z-index");
@@ -784,7 +789,7 @@ export function InlineTitle({
             >
               <ChevronRight
                 className={cn(
-                  "size-3.5 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+                  "size-3.5 transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
                   !row.collapsed && "rotate-90",
                 )}
               />
@@ -794,7 +799,7 @@ export function InlineTitle({
       ) : (
         <span className="w-4 shrink-0" />
       )}
-      <span className="min-w-16 shrink-0 text-caption text-muted-foreground">
+      <span className="min-w-[10ch] shrink-0 whitespace-nowrap text-caption tabular-nums text-muted-foreground">
         {row.issue.identifier}
       </span>
       <IssueAgentActivityIndicator issueId={row.issue.id} />
@@ -981,7 +986,7 @@ export function IssueTableGroupRow({
           >
             <ChevronRight
               className={cn(
-                "size-3.5 transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+                "size-3.5 transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
                 !group.collapsed && "rotate-90",
               )}
             />
@@ -997,7 +1002,7 @@ export function IssueTableGroupRow({
               aria-label={t(($) => $.table.group_add_issue, {
                 group: group.label,
               })}
-              className="rounded-full text-muted-foreground opacity-0 transition-opacity group-hover/table-group:opacity-100 focus-visible:opacity-100"
+              className="text-muted-foreground opacity-0 transition-opacity motion-reduce:transition-none group-hover/table-group:opacity-100 focus-visible:opacity-100"
               onClick={(event) => {
                 event.stopPropagation();
                 onCreate();
@@ -2113,7 +2118,7 @@ export function TableView({
           ?.name ?? String(value.value ?? "")
       );
     },
-    [getActorName, groupModuleMap, groupProjectMap, propertyById, t, workItemLabelById],
+    [getActorName, groupModuleMap, groupProjectMap, propertyById, resolveStatusLabel, t, workItemLabelById],
   );
 
   const serverDisplayRows = useMemo<IssueTableDisplayRow[]>(() => {
@@ -2912,7 +2917,7 @@ export function TableView({
                 disabled={exporting !== null}
               >
                 {exporting ? (
-                  <Loader2 className="size-3.5 animate-spin" />
+                  <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
                 ) : (
                   <Download className="size-3.5" />
                 )}
@@ -3078,7 +3083,7 @@ export function TableView({
             so the pointer carries a chip naming what is in hand. */}
         <DragOverlay dropAnimation={null}>
           {draggingRowIssue ? (
-            <div className="pointer-events-none max-w-80 truncate rounded-md border bg-background px-3 py-1.5 text-caption shadow-md">
+            <div className="pointer-events-none max-w-80 truncate rounded-md border bg-background px-3 py-1.5 text-caption shadow-floating">
               {draggingRowIssue.title}
             </div>
           ) : null}

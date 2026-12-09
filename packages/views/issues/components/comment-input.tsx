@@ -9,10 +9,11 @@ import { StorageLimitNotice } from "../../billing/storage-limit-notice";
 import { ContentEditor, type ContentEditorRef, useFileDropZone, FileDropOverlay, useLazyEditor, useUploadGate, useComposerSubmit } from "../../editor";
 import { SubmitButton } from "@multica/ui/components/common/submit-button";
 import { Button } from "@multica/ui/components/ui/button";
-import { contentReferencesAttachment, type AgentTask } from "@multica/core/types";
+import { contentReferencesAttachment, type AgentTask, type Attachment } from "@multica/core/types";
 import { useShortcut } from "@multica/core/shortcuts";
 import { ShortcutKeycaps } from "../../common/shortcut-keycaps";
 import { useCommentDraftStore } from "@multica/core/issues/stores";
+import { usePendingCommentsStore } from "@multica/core/issues/stores/pending-comments-store";
 import { composeAnnotatedReply, hasReplyIntent } from "@multica/core/drafts/reply-annotation";
 import { annotationsWithPending, type AnnotationComposerSlot } from "./annotation-composer";
 import { ReplyAnnotations } from "./reply-annotations";
@@ -33,7 +34,6 @@ import {
 } from "./composer-frame";
 import { commentTriggerPreviewSignature, useCommentTriggerPreview } from "../hooks/use-comment-trigger-preview";
 import { useRecipientActions } from "../hooks/use-recipient-actions";
-import { SteerAttachmentNotice } from "./steer-attachment-notice";
 import { useStopRunsBeforeSend } from "./use-stop-runs-before-send";
 import { useCommentUploads } from "./use-comment-uploads";
 import { useQuickActionMenu } from "../hooks/use-quick-action-menu";
@@ -44,12 +44,29 @@ interface CommentInputProps {
   issueId: string;
   /** The viewing member; used to leave their own mentions out of todo chips. */
   currentUserId?: string | null;
-  /** Resolves true on success, false on failure. The composer keeps the text
-   *  (editor locked + button spinning) until this settles, then clears only on
-   *  success — a failed send must not silently discard the user's draft. */
-  onSubmit: (content: string, attachmentIds?: string[], suppressAgentIds?: string[], steerTaskIds?: string[], suppressTodoMemberIds?: string[]) => Promise<string | boolean>;
+  /** Resolves the created comment id (or true) on success, false on failure.
+   *  When `optimistic` is false (default), the composer holds the draft until
+   *  this settles. When `optimistic` is true, the host timeline immediately
+   *  takes ownership via a pending bubble (with failure Retry / Edit recovery),
+   *  so the composer clears as soon as pre-send gates pass and dispatch starts. */
+  onSubmit: (
+    content: string,
+    attachmentIds?: string[],
+    suppressAgentIds?: string[],
+    steerTaskIds?: string[],
+    attachments?: Attachment[],
+    suppressTodoMemberIds?: string[],
+  ) => Promise<string | boolean>;
   /** Called after the server accepts the comment and the composer is cleared. */
   onAccepted?: (commentId: string) => void;
+  /**
+   * Enable 0ms optimistic handoff to the issue timeline's pending comment
+   * bubble. Upload gate (`useUploadGate`) and `stopRunsBeforeSend` still run
+   * before clearing the composer.
+   */
+  optimistic?: boolean;
+  /** Called immediately when an optimistic send hands off to the timeline. */
+  onOptimisticSend?: () => void;
   onEditAnnotation?: (id: string) => boolean;
   annotationComposer?: AnnotationComposerSlot;
 }
@@ -60,7 +77,16 @@ function steerTopLevelByDefault(task: AgentTask): boolean {
   return !task.trigger_comment_id;
 }
 
-function CommentInput({ issueId, currentUserId, onSubmit, onAccepted, onEditAnnotation, annotationComposer }: CommentInputProps) {
+function CommentInput({
+  issueId,
+  currentUserId,
+  onSubmit,
+  onAccepted,
+  optimistic = false,
+  onOptimisticSend,
+  onEditAnnotation,
+  annotationComposer,
+}: CommentInputProps) {
   const { t } = useT("issues");
   const { t: tEditor } = useT("editor");
   const sendShortcut = useShortcut("send");
@@ -100,15 +126,10 @@ function CommentInput({ issueId, currentUserId, onSubmit, onAccepted, onEditAnno
   // composer reopened over a still-in-flight upload cannot send past it.
   const { attachments: pendingAttachments, handleUpload, gate, storageRefusal, dismissStorageRefusal } =
     useCommentUploads(draftKey, { issueId }, uploadGate, editorRef);
-  const hasAttachments = useMemo(
-    () => pendingAttachments.some((a) => contentReferencesAttachment(content, a)) || gate.uploading,
-    [pendingAttachments, content, gate.uploading],
-  );
-  const { recipients, attachmentsBlockSteer, routing, setAction, reset: resetRecipients } = useRecipientActions({
+  const { recipients, routing, setAction, reset: resetRecipients } = useRecipientActions({
     issueId,
     agents: triggerPreview.agents,
     allowSteer: true,
-    hasAttachments,
     steerByDefault: steerTopLevelByDefault,
     resetKey: issueId,
   });
@@ -152,6 +173,9 @@ function CommentInput({ issueId, currentUserId, onSubmit, onAccepted, onEditAnno
     setContent(next);
     setIsEmpty(!next.trim());
     if (next.trim()) lazy.activate();
+    if (!editorRef.current?.hasActiveUploads?.()) {
+      editorRef.current?.adoptContent?.(next);
+    }
   }, [content, lazy, persistedDraft]);
   useEffect(() => {
     const flush = () => {
@@ -217,19 +241,54 @@ function CommentInput({ issueId, currentUserId, onSubmit, onAccepted, onEditAnno
       // inline image really unbinds it. Uploads that finished after a close
       // are written back into the body by the settle handler, so surviving
       // files are referenced too — never silently attached.
-      const activeIds = pendingAttachments
-        .filter((a) => contentReferencesAttachment(content, a))
-        .map((a) => a.id);
-      // The 5th argument is only sent when there is something to suppress, so
-      // an ordinary comment's submit call stays exactly as it was.
-      const submitArgs: [string, string[] | undefined, string[] | undefined, string[] | undefined, string[]?] = [
+      const activeAttachments = pendingAttachments.filter((a) =>
+        contentReferencesAttachment(content, a),
+      );
+      const activeIds = activeAttachments.map((a) => a.id);
+      const pendingBefore = optimistic
+        ? usePendingCommentsStore.getState().byIssue[issueId]?.at(-1)?.clientId
+        : undefined;
+      const submitArgs = [
         content,
         activeIds.length > 0 ? activeIds : undefined,
         suppressAgentIds.length > 0 ? suppressAgentIds : undefined,
         steerTaskIds.length > 0 ? steerTaskIds : undefined,
-      ];
-      if (todoChips.suppressedMemberIds.length > 0) submitArgs.push(todoChips.suppressedMemberIds);
-      return onSubmit(...submitArgs).then((commentId) => {
+      ] as const;
+      const attachments = optimistic && activeAttachments.length > 0 ? activeAttachments : undefined;
+      const suppressedMembers = todoChips.suppressedMemberIds;
+      const request = suppressedMembers.length > 0
+        ? onSubmit(...submitArgs, attachments, suppressedMembers)
+        : attachments
+          ? onSubmit(...submitArgs, attachments)
+          : onSubmit(...submitArgs);
+      if (optimistic) {
+        const pendingAfter = usePendingCommentsStore.getState().byIssue[issueId]?.at(-1)?.clientId;
+        const enqueuedPending = pendingAfter !== undefined && pendingAfter !== pendingBefore;
+        if (!enqueuedPending) {
+          // Pre-send guards (e.g. missing authenticated user) return an
+          // already-resolved `false` without enqueueing a pending bubble.
+          // Preserve the user's draft rather than clearing the composer.
+          const STILL_PENDING = Symbol("still-pending");
+          try {
+            const immediate = await Promise.race([request, Promise.resolve(STILL_PENDING)]);
+            if (immediate === false) return false;
+          } catch {
+            return false;
+          }
+        }
+        // Optimistic handoff: `useCreateComment.onMutate` has already inserted
+        // the pending bubble into the timeline store (and owns retry/edit
+        // recovery on failure), so clear the composer immediately without
+        // blocking on the network round-trip.
+        acceptedCommentIdRef.current = null;
+        void request.then((commentId) => {
+          if (typeof commentId === "string" && mountedRef.current) {
+            onAccepted?.(commentId);
+          }
+        });
+        return true;
+      }
+      return request.then((commentId) => {
         acceptedCommentIdRef.current = typeof commentId === "string" ? commentId : null;
         return !!commentId;
       });
@@ -253,7 +312,11 @@ function CommentInput({ issueId, currentUserId, onSubmit, onAccepted, onEditAnno
       resetRecipients();
       todoChips.clear();
       editorScrubbedRef.current = true;
-      if (acceptedCommentIdRef.current) onAccepted?.(acceptedCommentIdRef.current);
+      if (optimistic) {
+        onOptimisticSend?.();
+      } else if (acceptedCommentIdRef.current) {
+        onAccepted?.(acceptedCommentIdRef.current);
+      }
     },
   });
 
@@ -286,9 +349,6 @@ function CommentInput({ issueId, currentUserId, onSubmit, onAccepted, onEditAnno
       ref={voice.rootRef}
       onFocusCapture={voice.onFocusCapture}
     >
-      {attachmentsBlockSteer && <div className="px-3 pt-2">
-        <SteerAttachmentNotice />
-      </div>}
       {annotations.length > 0 && <div className="px-3 pt-2">
         <ReplyAnnotations draftKey={draftKey} annotations={annotations} disabled={submitting}
           onEditAnnotation={onEditAnnotation} />

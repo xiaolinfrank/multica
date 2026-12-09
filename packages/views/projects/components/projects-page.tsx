@@ -42,6 +42,7 @@ import {
   memberListOptions,
 } from "@multica/core/workspace/queries";
 import { canDeleteProject } from "@multica/core/projects/deletion-permissions";
+import { folderPathName } from "@multica/core/projects/folder-tree";
 import { useModalStore } from "@multica/core/modals";
 import { ActorAvatar } from "../../common/actor-avatar";
 import { FILTER_ITEM_CLASS, HoverCheck } from "../../common/hover-check";
@@ -236,16 +237,18 @@ function ProjectBatchToolbar({
   pinnedIds,
   canDelete,
   onClear,
+  onApplied,
 }: {
   rows: Project[];
   pinnedIds: Set<string>;
   canDelete: boolean;
   onClear: () => void;
-  onApplied: (ids: string[]) => void;
+  onApplied: (id: string) => void;
 }) {
   const { t } = useT("projects");
   const createPin = useCreatePin();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteRows, setDeleteRows] = useState<Project[]>([]);
   const { requestArchive, dialog: archiveDialog } = useArchiveProjects();
   const restore = useRestoreProjects();
 
@@ -295,7 +298,10 @@ function ProjectBatchToolbar({
             variant="ghost"
             size="sm"
             className="text-destructive hover:text-destructive"
-            onClick={() => setConfirmDelete(true)}
+            onClick={() => {
+              setDeleteRows(rows);
+              setConfirmDelete(true);
+            }}
           >
             <Trash2 className="mr-1 size-3.5" />
             {t(($) => $.page.delete)}
@@ -303,13 +309,21 @@ function ProjectBatchToolbar({
         )}
       </CollectionBatchBar>
 
-      <DeleteProjectsDialog
-        rows={rows}
-        open={confirmDelete}
-        onOpenChange={setConfirmDelete}
-        onDeleted={onClear}
-        onArchiveInstead={() => requestArchive(rows, { onArchived: onClear, immediate: true })}
-      />
+      {deleteRows.length > 0 && (
+        <DeleteProjectsDialog
+          rows={deleteRows}
+          open={confirmDelete}
+          onOpenChange={setConfirmDelete}
+          onOpenChangeComplete={(open) => { if (!open) setDeleteRows([]); }}
+          onDeleted={onClear}
+          onApplied={(id) => {
+            onApplied(id);
+            // Keep the final target visible through the dialog's exit.
+            setDeleteRows((remaining) => remaining.length === 1 ? remaining : remaining.filter((row) => row.id !== id));
+          }}
+          onArchiveInstead={() => requestArchive(deleteRows, { onArchived: onClear, immediate: true })}
+        />
+      )}
       {archiveDialog}
     </>
   );
@@ -536,7 +550,11 @@ export function ProjectsPage() {
       if (field === "folder") {
         const folder = folders.folders.find((f) => f.id === key);
         return folder
-          ? { label: folder.name, icon: <Folder className="size-4 shrink-0 text-muted-foreground" /> }
+          ? {
+              // Subfolders' names repeat across parents, so a group names the whole path.
+              label: folderPathName(folder.id, folders.folders),
+              icon: <Folder className="size-4 shrink-0 text-muted-foreground" />,
+            }
           : {
               label: folders.labels.noFolder,
               icon: <FolderMinus className="size-4 shrink-0 text-muted-foreground" />,
@@ -938,7 +956,7 @@ export function ProjectsPage() {
                       key={option}
                       pressed={layout === option}
                       onPressedChange={() => changeLayout(option)}
-                      className="h-auto min-w-0 flex-col gap-1 rounded-md px-0.5 py-1.5 text-caption font-normal text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm aria-pressed:hover:bg-background"
+                      className="h-auto min-w-0 flex-col gap-1 rounded-md px-0.5 py-1.5 text-caption font-normal text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-surface aria-pressed:hover:bg-background"
                     >
                       <Icon className="size-4" />
                       <span className="max-w-full truncate">
@@ -997,15 +1015,19 @@ export function ProjectsPage() {
             />
           )}
 
-          <ProjectBatchToolbar
-            rows={selectedProjects}
-            pinnedIds={pinnedProjectIds}
-            canDelete={selectedProjects.length > 0 && selectedProjects.every(mayDelete)}
-            onClear={() => setSelectedIds(new Set())}
-            onApplied={(ids) => setSelectedIds((previous) => new Set([...previous].filter((id) => !ids.includes(id))))}
-          />
         </>
       )}
+      <ProjectBatchToolbar
+        rows={selectedProjects}
+        pinnedIds={pinnedProjectIds}
+        canDelete={selectedProjects.length > 0 && selectedProjects.every(mayDelete)}
+        onClear={() => setSelectedIds(new Set())}
+        onApplied={(id) => setSelectedIds((previous) => {
+          const remaining = new Set(previous);
+          remaining.delete(id);
+          return remaining;
+        })}
+      />
     </div>
   );
 }

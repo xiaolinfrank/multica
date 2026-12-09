@@ -338,7 +338,7 @@ export function CockpitMeetingCreate({
 
   return (
     <Dialog open={open} onOpenChange={(next) => (submitting ? undefined : onOpenChange(next))}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="max-h-[90%] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t(($) => $.meetings.create_title)}</DialogTitle>
           <DialogDescription>{t(($) => (nasEnabled ? $.meetings.create_description : $.meetings.create_description_no_nas))}</DialogDescription>

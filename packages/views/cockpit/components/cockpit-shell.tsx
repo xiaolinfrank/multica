@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useId, useRef } from "react";
-import { LayoutGroup, motion, useReducedMotion } from "motion/react";
+import { LayoutGroup, motion } from "motion/react";
+import { useReducedMotion } from "@multica/core/appearance";
 import { cockpitSurfacePath, type CockpitScope, type CockpitSurface } from "@multica/core/cockpit";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { buttonVariants } from "@multica/ui/components/ui/button";

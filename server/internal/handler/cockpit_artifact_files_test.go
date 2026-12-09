@@ -166,6 +166,19 @@ func TestCockpitArtifactFileHTTPRefusesCrossScopeAndRevokedMembership(t *testing
 	}
 }
 
+func TestCockpitArtifactFileHTTPRechecksProjectVisibility(t *testing.T) {
+	f := newCockpitArtifactFileFixture(t)
+	var link service.CockpitArtifactDownloadLink
+	f.authenticated(t, f.handler.GetCockpitArtifactDownloadLink, "download-link").Want(http.StatusOK).JSON(&link)
+	dbfx.Exec(t, `UPDATE project SET visibility = 'private'
+		WHERE id = (SELECT project_id FROM cockpit_artifact WHERE id = $1)`, f.artifact)
+	f.authenticated(t, f.handler.GetCockpitArtifactDownloadLink, "download-link").Want(http.StatusNotFound)
+	testutil.Call(t, f.handler.DownloadCockpitArtifactSignedFile, f.signedRequest(link.URL)).Want(http.StatusForbidden)
+	if f.store.reads != 0 {
+		t.Fatal("revoked project visibility allowed storage access")
+	}
+}
+
 func TestCockpitArtifactFileHTTPRejectsChangedBytesAndRechecksAfterVerification(t *testing.T) {
 	f := newCockpitArtifactFileFixture(t)
 	var link service.CockpitArtifactDownloadLink

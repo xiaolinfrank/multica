@@ -15,7 +15,10 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
+import { workspaceKeys } from "@multica/core/workspace/queries";
 import { renderWithI18n } from "../test/i18n";
 
 const mocks = vi.hoisted(() => ({
@@ -54,6 +57,12 @@ import { RichContent } from "./rich-content";
 
 const PATH = "/Volumes/人机协作空间/AI医药联合创新平台/01高质量数据集";
 
+function renderContent(content: ReactElement) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  queryClient.setQueryData(workspaceKeys.list(), []);
+  return renderWithI18n(<QueryClientProvider client={queryClient}>{content}</QueryClientProvider>);
+}
+
 beforeEach(() => {
   mocks.copyText.mockReset().mockResolvedValue(true);
   mocks.toastSuccess.mockReset();
@@ -62,14 +71,14 @@ beforeEach(() => {
 
 describe("local paths in rendered content", () => {
   it("turns a path written in prose into an actionable control", () => {
-    renderWithI18n(<RichContent content={`报告已写入 ${PATH}，请查收。`} />);
+    renderContent(<RichContent content={`报告已写入 ${PATH}，请查收。`} />);
 
     expect(screen.getByRole("button", { name: PATH })).toBeInTheDocument();
   });
 
   it("does not leave a path as a link that navigates nowhere", () => {
     const path = "/Volumes/share/report.md";
-    const { container } = renderWithI18n(
+    const { container } = renderContent(
       <RichContent content={`写到 ${path} 了`} />,
     );
 
@@ -79,7 +88,7 @@ describe("local paths in rendered content", () => {
 
   it("acts on the path when clicked", async () => {
     const user = userEvent.setup();
-    renderWithI18n(<RichContent content={`报告在 ${PATH}`} />);
+    renderContent(<RichContent content={`报告在 ${PATH}`} />);
 
     await user.click(screen.getByRole("button", { name: PATH }));
 
@@ -88,7 +97,7 @@ describe("local paths in rendered content", () => {
   });
 
   it("leaves a path inside inline code as code", () => {
-    const { container } = renderWithI18n(
+    const { container } = renderContent(
       <RichContent content={`run \`ls ${PATH}\``} />,
     );
 
@@ -97,7 +106,7 @@ describe("local paths in rendered content", () => {
   });
 
   it("leaves a machine-local path as plain text", () => {
-    renderWithI18n(<RichContent content="config lives at /etc/hosts" />);
+    renderContent(<RichContent content="config lives at /etc/hosts" />);
 
     expect(
       screen.queryByRole("button", { name: "/etc/hosts" }),
@@ -107,7 +116,7 @@ describe("local paths in rendered content", () => {
   // The href the detector emits must survive rehype-sanitize; an unlisted
   // scheme is stripped to nothing and the path would render as bare text.
   it("keeps the detected path through the sanitizer", () => {
-    renderWithI18n(<RichContent content={`见 ${PATH}`} />);
+    renderContent(<RichContent content={`见 ${PATH}`} />);
 
     const button = screen.getByRole("button", { name: PATH });
     expect(button).toHaveAttribute("data-local-path");

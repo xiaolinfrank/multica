@@ -41,7 +41,8 @@ describe("acceptance decision availability", () => {
     expect(screen.getByText(enCockpit.artifact_runtime.evidence_missing)).toBeVisible();
     expect(screen.getByRole("button", { name: "Verify again" })).toBeEnabled();
     const user = userEvent.setup();
-    await user.click(screen.getByRole("combobox", { name: enCockpit.workflow.decision })); await user.click(screen.getByRole("option", { name: "Rejected" }));
+    await user.click(screen.getByRole("combobox", { name: enCockpit.workflow.decision }));
+    await user.click(await screen.findByRole("option", { name: "Rejected" }));
     await waitFor(() => expect(screen.getByRole("combobox", { name: enCockpit.workflow.decision })).toHaveTextContent("Rejected"));
     expect(submit).toBeDisabled(); fireEvent.change(screen.getByRole("textbox", { name: enCockpit.workflow.feedback }), { target: { value: "Replace the unavailable evidence." } });
     await waitFor(() => expect(screen.getByRole("button", { name: enCockpit.acceptance.submit_review })).toBeEnabled());

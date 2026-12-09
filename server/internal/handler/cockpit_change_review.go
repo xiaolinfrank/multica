@@ -140,6 +140,9 @@ func (h *Handler) GetCockpitChangePreview(w http.ResponseWriter, r *http.Request
 		writeError(w, 500, "failed to read review preview")
 		return
 	}
+	if !h.requireCockpitChangeVisible(w, r, q, cc, change) {
+		return
+	}
 	if change.Status != "pending" {
 		writeError(w, 409, "this change has already been decided")
 		return

@@ -162,7 +162,7 @@ function MeetingImportSession({
 
   return (
     <><Dialog open={open} onOpenChange={(next) => (submitting ? undefined : onOpenChange(next))}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent className="max-h-[90%] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{t(($) => $.meetings.scan_title)}</DialogTitle>
           <DialogDescription>{t(($) => $.meetings.scan_description)}</DialogDescription>

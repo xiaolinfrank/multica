@@ -206,6 +206,11 @@ WHERE cockpit_id = sqlc.arg('cockpit_id')::uuid
 -- Used only by import, which replaces the whole board in one transaction.
 DELETE FROM cockpit_node WHERE cockpit_id = sqlc.arg('cockpit_id')::uuid;
 
+-- name: GetCockpitFinanceNode :one
+SELECT p.node_id::uuid FROM cockpit_payment p WHERE p.workspace_id = sqlc.arg(workspace_id)::uuid AND p.id = sqlc.arg(id)::uuid AND sqlc.arg(kind)::text = 'payment'
+UNION ALL
+SELECT m.node_id::uuid FROM cockpit_milestone m WHERE m.workspace_id = sqlc.arg(workspace_id)::uuid AND m.id = sqlc.arg(id)::uuid AND sqlc.arg(kind)::text = 'milestone';
+
 -- name: ListCockpitPayments :many
 SELECT p.* FROM cockpit_payment p
 JOIN cockpit_node n ON n.id = p.node_id

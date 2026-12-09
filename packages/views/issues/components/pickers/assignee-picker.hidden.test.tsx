@@ -54,7 +54,8 @@ vi.mock("@multica/core/auth", () => {
     ),
   };
 });
-vi.mock("@multica/core/agents", () => ({
+vi.mock("@multica/core/agents", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@multica/core/agents")>()),
   isAgentRuntimeBound: (a: { runtime_id: string | null }) => !!a.runtime_id,
 }));
 vi.mock("@multica/core/permissions", async () => ({
