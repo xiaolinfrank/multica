@@ -6117,6 +6117,22 @@ function registerIpcHandlers(): void {
   );
 
   // Star bridge: reachable only from the Star view on a trusted Star origin.
+  ipcMain.handle(
+    "star:open-local-path",
+    async (event, rawPath: unknown): Promise<OpenLocalPathResult> => {
+      const frame = event.senderFrame;
+      const { workbenchPort } = starStatus;
+      if (
+        !frame || frame !== event.sender.mainFrame ||
+        workbenchPort === null || !isTrustedStarSender(event) ||
+        !isTrustedStarOrigin(frame.url, [`http://127.0.0.1:${workbenchPort}`])
+      ) {
+        return { ok: false, reason: "untrusted_origin" };
+      }
+      // A message path can refer to this machine or an already mounted volume.
+      return openNasPathSafely(rawPath, { source: "ipc", trustedHost: "" });
+    },
+  );
   ipcMain.handle("star:open-system-permissions", async (event) => {
     if (!isTrustedStarSender(event)) return { ok: false };
     await showSetupWindow({ section: "permissions" });

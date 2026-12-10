@@ -10,6 +10,7 @@ import type {
   LocalRunSpecResult,
   ManualDispatchRequest,
   MonitorSnapshot,
+  OpenLocalPathResult,
   PtyAttachRequest,
   PtyAttachResult,
   PtyClosedEvent,
@@ -137,8 +138,8 @@ const windowAttention: StarDesktopWindowAPI = {
  * The bridge attached only to the Star (HelixHelm) view. Star may open a
  * same-window team link, inspect narrow local-agent card summaries, operate the
  * sender-verified local-agents bridge on loopback Star origins, raise a native
- * banner, or open the System Permissions section without access to settings
- * data or filesystem probes.
+ * banner, open the System Permissions section, or reveal a local message path
+ * from the local workbench.
  */
 const starDesktopAPI = {
   shellKind: "bayclaw-unified" as const,
@@ -152,6 +153,8 @@ const starDesktopAPI = {
     ipcRenderer.invoke("star:open-team-url", url),
   openTeamPath: (relativePath: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke("star:open-team-path", relativePath),
+  openLocalPath: (targetPath: string): Promise<OpenLocalPathResult> =>
+    ipcRenderer.invoke("star:open-local-path", targetPath),
   getStarStatus: (): Promise<StarRuntimeStatus> =>
     ipcRenderer.invoke("star:get-status"),
   getLocalAgents: (): Promise<LocalAgentRegistryFile | null> =>

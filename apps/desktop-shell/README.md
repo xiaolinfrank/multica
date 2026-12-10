@@ -530,8 +530,10 @@ Rules:
   executable/shortcut extension. Both the clicked path and the `realpath`
   result are checked. Files, bundles, symlinks into bundles, `.app`, `.pkg`,
   `.exe`, `.lnk`, `.ps1`, and similar are revealed in the file manager instead.
-- **Same-origin IPC.** Every IPC handler checks the sender frame's origin
-  against `serverUrl` first. A foreign frame gets `untrusted_origin`.
+- **Same-origin IPC.** BayClaw path requests are restricted to the configured
+  `serverUrl`. Star message links use a separate channel restricted to the local
+  Star workbench's main frame. It opens local folders and reveals files in the
+  file manager, including on already mounted volumes.
 - **Scoped session permissions.** `notifications`, `clipboard-read`,
   `clipboard-sanitized-write`, and `fullscreen` are granted only to the
   configured origin (including any embedding frame). Star also permits
