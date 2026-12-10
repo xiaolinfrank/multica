@@ -1034,6 +1034,9 @@ export function buildStarChildEnv(
 ): NodeJS.ProcessEnv {
   const base = options.baseEnv ?? process.env;
   const env: NodeJS.ProcessEnv = { ...base };
+  // Prevent inherited Herdr terminal context from parenting independent tasks
+  // dispatched by the managed Star runtime via `hc run`.
+  delete env.HC_TERMINAL_ID;
   env.OPENCLAW_PATH_BOOTSTRAPPED = "1";
   env.NO_PROXY = "127.0.0.1,localhost,::1";
   env.no_proxy = "127.0.0.1,localhost,::1";
