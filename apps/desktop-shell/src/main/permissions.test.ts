@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ALLOWED_PERMISSIONS,
   installSessionPermissionHandlers,
@@ -179,6 +179,29 @@ describe("isPermissionAllowedForOrigin", () => {
 });
 
 describe("installSessionPermissionHandlers", () => {
+  it("allows audio only for the main Star view and floating chat on the shared session", () => {
+    const { session, record } = createMockSession();
+    const mainContents = { getURL: () => serverUrl };
+    const chatContents = { getURL: () => `${serverUrl}/star?floating=chat` };
+    const orbContents = { getURL: () => `${serverUrl}/star?floating=orb` };
+    installSessionPermissionHandlers(session, () => serverUrl, { allowAudioCapture: true });
+    installSessionPermissionHandlers(session, () => serverUrl, {
+      allowAudioCapture: true,
+      allowWebContents: (contents) => contents === mainContents || contents === chatContents,
+    });
+    const check = record.checkHandler as CheckHandler;
+    const request = record.requestHandler as RequestHandler;
+    const details: CheckDetails = { securityOrigin: serverUrl, mediaType: "audio" };
+    expect(check(null, "media", serverUrl, details)).toBe(false);
+    for (const [contents, allowed] of [[mainContents, true], [chatContents, true], [orbContents, false]] as const) {
+      expect(check(contents, "media", serverUrl, details)).toBe(allowed);
+      const callback = vi.fn();
+      request(contents, "media", callback, { requestingUrl: serverUrl, mediaTypes: ["audio"] });
+      expect(callback).toHaveBeenCalledExactlyOnceWith(allowed);
+    }
+    expect(check(orbContents, "notifications", serverUrl, details)).toBe(false);
+  });
+
   it("allows microphone capture for the trusted Star origin", () => {
     const { session, runCheck, runRequest } = createMockSession();
     installSessionPermissionHandlers(session, () => serverUrl, { allowAudioCapture: true });

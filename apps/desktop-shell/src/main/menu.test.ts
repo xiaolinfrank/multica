@@ -43,6 +43,27 @@ function invoke(item: MenuItemConstructorOptions): void {
   (item.click as unknown as () => void)();
 }
 
+describe("Star Floating Orb in the View menu", () => {
+  it.each([
+    { available: false, enabled: false },
+    { available: true, enabled: false },
+    { available: true, enabled: true },
+  ])("reflects $available availability and $enabled checked state", (starFloating) => {
+    const actions = { ...createActions(), selectView: vi.fn(), toggleStarFloating: vi.fn() };
+    const template = buildApplicationMenuTemplate({ platform: "darwin", appName: "BayClaw", starEnabled: true, starFloating, actions });
+    const view = findMenu(template, "View");
+    const item = findItem(view, "Star Floating Orb");
+    expect(submenuOf(view).slice(0, 3).map((entry) => entry.label))
+      .toEqual(["Star Assistant", "Team Space", "Star Floating Orb"]);
+    expect(item).toMatchObject({ type: "checkbox", checked: starFloating.enabled, enabled: starFloating.available });
+    expect(item.accelerator).toBeUndefined();
+    if (item.enabled) {
+      invoke(item);
+      expect(actions.toggleStarFloating).toHaveBeenCalledOnce();
+    }
+  });
+});
+
 function roles(menu: MenuItemConstructorOptions): string[] {
   return submenuOf(menu)
     .map((item) => item.role)

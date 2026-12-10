@@ -569,11 +569,13 @@ describe("managed runtime helpers", () => {
       gatewayPort: 5001,
       workbenchPort: 5000,
       platform: "darwin",
-      baseEnv: { PATH: "/usr/bin", HOME: "/Users/example" },
+      baseEnv: { PATH: "/usr/bin", HOME: "/Users/example", HC_TERMINAL_ID: "t121" },
       caCertPath: "/Users/example/.multica/certs/bayclaw-ca.pem",
       multicaIntegrationPath: "/tmp/star-data/private/multica-integration.json",
       bayclawProxyFile: "/tmp/user-data/netd-state/proxy-endpoint.json",
     });
+
+    expect(env.HC_TERMINAL_ID).toBeUndefined();
     expect(env.OPENCLAW_PATH_BOOTSTRAPPED).toBe("1");
     expect(env.NO_PROXY).toBe("127.0.0.1,localhost,::1");
     expect(env.no_proxy).toBe("127.0.0.1,localhost,::1");
