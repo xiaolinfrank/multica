@@ -131,7 +131,7 @@ function configureFloatingWindow(
   win: BrowserWindow,
   url: string,
   fail: () => void,
-  onOpenExternal?: (targetUrl: string) => void,
+  onOpenLink?: (targetUrl: string) => void,
 ): void {
   win.removeMenu();
   if (process.platform === "darwin") {
@@ -140,13 +140,19 @@ function configureFloatingWindow(
   }
 
   const contents = win.webContents;
-  contents.on("will-frame-navigate", (event) => event.preventDefault());
+  contents.on("will-frame-navigate", (event) => {
+    // Electron skips will-navigate when will-frame-navigate is canceled.
+    if (!event.isMainFrame || !onOpenLink) event.preventDefault();
+  });
+  contents.on("will-navigate", (event, targetUrl) => {
+    event.preventDefault();
+    const destination = event.url ?? targetUrl;
+    if (typeof destination === "string" && destination !== url) onOpenLink?.(destination);
+  });
   contents.on("will-redirect", (event) => event.preventDefault());
   contents.on("will-attach-webview", (event) => event.preventDefault());
   contents.setWindowOpenHandler(({ url: targetUrl }) => {
-    if (onOpenExternal && isAllowedFloatingExternalUrl(targetUrl)) {
-      onOpenExternal(targetUrl);
-    }
+    onOpenLink?.(targetUrl);
     return { action: "deny" };
   });
   contents.on("render-process-gone", fail);
@@ -209,10 +215,14 @@ export interface StarFloatingOptions {
   onOpenMainStar: () => void;
   onOpenLocalPath?: (rawPath: string) => Promise<{ ok: boolean; reason?: string }>;
   onOpenExternal?: (url: string) => void;
+  onOpenBayClawLink?: (url: string) => boolean;
+  autoShow?: boolean;
+  onUserVisibilityChange?: (enabled: boolean) => void;
 }
 
 export class StarFloatingController {
   private urls: FloatingEntryUrls | null = null;
+  private autoShow: boolean;
   private orb: BrowserWindow | null = null;
   private chat: BrowserWindow | null = null;
   private chatReady = false;
@@ -221,7 +231,9 @@ export class StarFloatingController {
   private anchoredChatSize: Size | undefined;
   private drag: { window: Point; cursor: Point } | null = null;
 
-  constructor(private readonly options: StarFloatingOptions) {}
+  constructor(private readonly options: StarFloatingOptions) {
+    this.autoShow = options.autoShow ?? false;
+  }
 
   get state(): { enabled: boolean; available: boolean } {
     return { enabled: this.orb !== null, available: this.urls !== null };
@@ -231,20 +243,39 @@ export class StarFloatingController {
     return this.chat !== null && this.chat.webContents === contents;
   }
 
+  setAutoShow(enabled: boolean): void {
+    if (this.autoShow === enabled) return;
+    this.autoShow = enabled;
+    if (enabled && this.urls && !this.orb) void this.openOrb(this.urls, { silent: true });
+    if (!enabled && this.orb) this.disable();
+  }
+
   setEntryUrls(urls: FloatingEntryUrls | null): void {
     if (urls?.orbUrl === this.urls?.orbUrl && urls?.chatUrl === this.urls?.chatUrl) return;
     this.urls = urls;
     this.disable();
+    if (urls && this.autoShow) void this.openOrb(urls, { silent: true });
   }
 
   toggle(): void {
-    if (this.orb) this.disable();
-    else this.show();
+    if (this.orb) {
+      this.hideByUser();
+    } else if (this.urls) {
+      this.autoShow = true;
+      this.show();
+      this.options.onUserVisibilityChange?.(true);
+    }
   }
 
   show(): void {
     if (this.chat?.isVisible()) this.chat.focus();
-    else if (!this.orb && this.urls) void this.openOrb(this.urls);
+    else if (!this.orb && this.urls) void this.openOrb(this.urls, { silent: false });
+  }
+
+  private hideByUser(): void {
+    this.autoShow = false;
+    this.disable();
+    this.options.onUserVisibilityChange?.(false);
   }
 
   disable(): void {
@@ -276,12 +307,20 @@ export class StarFloatingController {
     this.options.onOpenMainStar();
   }
 
-  private async openOrb(urls: FloatingEntryUrls): Promise<void> {
+  private handleChatLink(targetUrl: string): void {
+    if (this.options.onOpenBayClawLink?.(targetUrl)) {
+      this.collapseChatToOrb();
+      return;
+    }
+    if (isAllowedFloatingExternalUrl(targetUrl)) this.options.onOpenExternal?.(targetUrl);
+  }
+
+  private async openOrb(urls: FloatingEntryUrls, { silent }: { silent: boolean }): Promise<void> {
     let orb: BrowserWindow | null = null;
     const fail = (): void => {
       if (this.orb !== orb || this.urls !== urls) return;
       this.disable();
-      this.options.onFailure(ORB_FAILURE);
+      if (!silent) this.options.onFailure(ORB_FAILURE);
     };
     try {
       const display = screen.getDisplayNearestPoint(this.orbPosition ?? screen.getCursorScreenPoint());
@@ -335,11 +374,11 @@ export class StarFloatingController {
         { label: "打开星舵聊天", click: () => { if (active()) void this.openChat(orb); } },
         { label: "打开星舵主界面", click: () => { if (active()) this.openMainStar(); } },
         { type: "separator" },
-        { label: "隐藏星舵浮窗", click: () => { if (active()) this.disable(); } },
+        { label: "隐藏星舵浮窗", click: () => { if (active()) this.hideByUser(); } },
       ]).popup({ window: orb });
     });
     contents.ipc.on("star-floating:orb-hide", (event) => {
-      if (trusted(event)) this.disable();
+      if (trusted(event)) this.hideByUser();
     });
   }
 
@@ -373,7 +412,7 @@ export class StarFloatingController {
         this.chatReady = false;
         this.showOrb(orb);
       });
-      configureFloatingWindow(win, chatUrl, fail, this.options.onOpenExternal);
+      configureFloatingWindow(win, chatUrl, fail, (targetUrl) => this.handleChatLink(targetUrl));
       this.bindChat(win, chatUrl);
       const supported = await loadFloatingPage(win, chatUrl);
       if (this.chat !== win) return;

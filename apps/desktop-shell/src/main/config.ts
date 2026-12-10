@@ -145,6 +145,9 @@ export function coerceStarConfig(value: unknown): StarConfig | null {
   if (typeof value.autoUpdate === "boolean") {
     star.autoUpdate = value.autoUpdate;
   }
+  if (typeof value.floatingEnabled === "boolean") {
+    star.floatingEnabled = value.floatingEnabled;
+  }
   if (isPlainRecord(value.capabilities)) {
     star.capabilities = coerceStarCapabilities(value.capabilities);
   }
@@ -412,6 +415,9 @@ function validateStarPayload(
       ok: false,
       error: "Invalid Star configuration: autoUpdate must be a boolean.",
     };
+  }
+  if (rawStar.floatingEnabled !== undefined && typeof rawStar.floatingEnabled !== "boolean") {
+    return { ok: false, error: "Invalid Star configuration: floatingEnabled must be a boolean." };
   }
   if (
     rawStar.instanceDir !== undefined &&

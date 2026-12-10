@@ -22,6 +22,7 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import type {
   ActivityBarSnapshot,
   BayClawTabBarState,
@@ -248,6 +249,7 @@ import {
   loadShellConfig,
   saveShellConfig,
   validateShellConfigPayload,
+  type ShellConfigSource,
 } from "./config";
 import { installContextMenu } from "./context-menu";
 import { downloadUrlSafely, installDownloadHandler } from "./downloads";
@@ -336,6 +338,8 @@ const APP_USER_MODEL_ID = "ai.bayclaw.shell";
 const MAX_ACTIVE_NOTIFICATIONS = 50;
 
 let currentConfig: ShellConfig | null = null;
+let configSource: ShellConfigSource = "none";
+let starFloatingPreferenceSave = Promise.resolve();
 let collabSpaceHostCache = "";
 let collabSpaceHostPromise: Promise<string> | null = null;
 let mainWindow: BrowserWindow | null = null;
@@ -405,8 +409,10 @@ const starFloating = new StarFloatingController({
   onFailure: (message) => {
     void dialog.showMessageBox({ type: "warning", title: "星舵浮窗", message });
   },
+  onUserVisibilityChange: persistStarFloatingPreference,
   onOpenMainStar: openStarFromTray,
   onOpenLocalPath: (rawPath) => openNasPathSafely(rawPath, { source: "ipc", trustedHost: "" }),
+  onOpenBayClawLink: (url) => handleStarAppNavigation(url, { focusLocalRun: true }) === "handled",
   onOpenExternal: (url) => {
     void openExternalSafely(url);
   },
@@ -1234,8 +1240,24 @@ function isStarNativeUiActive(): boolean {
   return false;
 }
 
+function starFloatingDefaultEnabled(config: ShellConfig | null = currentConfig): boolean {
+  return config?.star?.floatingEnabled !== false;
+}
+
 function refreshFloatingStarEntry(): void {
+  starFloating.setAutoShow(starFloatingDefaultEnabled());
   starFloating.setEntryUrls(bayclawAuthUnlocked && !isQuitting && starEnabled() ? floatingStarEntry : null);
+}
+
+function persistStarFloatingPreference(enabled: boolean): void {
+  if (!currentConfig?.star) return;
+  currentConfig.star = { ...currentConfig.star, floatingEnabled: enabled };
+  if (configSource === "cli") return;
+
+  const config = { ...currentConfig };
+  starFloatingPreferenceSave = starFloatingPreferenceSave
+    .then(async () => { await saveShellConfig(configPath(), config); })
+    .catch(() => undefined);
 }
 
 function invalidateStarEntry(): void {
@@ -3800,11 +3822,15 @@ function setActiveView(viewId: DesktopViewId): void {
   if (target === "star") void broadcastStarStatus();
 }
 
-function handleStarNavigation(targetUrl: string): boolean {
+function handleStarAppNavigation(
+  targetUrl: string,
+  { focusLocalRun = false } = {},
+): "allow" | "handled" | "external" | "block" {
   const localRunId = extractLocalAgentRunIdFromUrl(targetUrl);
   if (localRunId) {
+    if (focusLocalRun) focusMainWindow();
     openDrawerForTask(localRunId);
-    return false;
+    return "handled";
   }
   const config = currentConfig;
   const supervisorOptions = {
@@ -3815,24 +3841,21 @@ function handleStarNavigation(targetUrl: string): boolean {
     bayclawAliasOrigins: bayclawAliasOrigins(config?.tunnel),
   };
   const decision = decideStarNavigation(targetUrl, supervisorOptions);
-  if (decision === "allow") return true;
-  if (decision === "switch-to-bayclaw") {
-    // Same path as a deep link: reuse an open tab for the resource and route
-    // inside the loaded app instead of reloading the active tab.
-    const path = bayclawNavigationPath(targetUrl);
-    if (path) openProtocolNavigate(path);
-    return false;
+  if (decision === "allow") return decision;
+  const path = decision === "switch-to-bayclaw"
+    ? bayclawNavigationPath(targetUrl)
+    : config && resolveBayClawHandoffPath(targetUrl, config);
+  if (path) {
+    openProtocolNavigate(path);
+    return "handled";
   }
-  const handoffPath = config && resolveBayClawHandoffPath(targetUrl, config);
-  if (handoffPath) {
-    openProtocolNavigate(handoffPath);
-    return false;
-  }
-  if (decision === "external") {
-    void openExternalSafely(targetUrl);
-    return false;
-  }
-  return false;
+  return decision === "external" ? "external" : "block";
+}
+
+function handleStarNavigation(targetUrl: string): boolean {
+  const decision = handleStarAppNavigation(targetUrl);
+  if (decision === "external") void openExternalSafely(targetUrl);
+  return decision === "allow";
 }
 
 function publishStarRuntimeStatus(status: StarRuntimeStatus): void {
@@ -5626,7 +5649,20 @@ function stopUpdateScheduler(): void {
 }
 
 async function applyConfig(config: ShellConfig): Promise<void> {
+  const previous = currentConfig;
   currentConfig = config;
+  if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
+  setupWindow = null;
+
+  if (previous?.star && config.star && previous.star.floatingEnabled !== config.star.floatingEnabled) {
+    const before = { ...previous, star: { ...previous.star, floatingEnabled: undefined } };
+    const after = { ...config, star: { ...config.star, floatingEnabled: undefined } };
+    if (isDeepStrictEqual(before, after)) {
+      refreshFloatingStarEntry();
+      return;
+    }
+  }
+
   collabSpaceHostCache = "";
   collabSpaceHostPromise = null;
 
@@ -5645,8 +5681,6 @@ async function applyConfig(config: ShellConfig): Promise<void> {
   applyUnreadBadge();
 
   stopUpdateScheduler();
-  if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
-  setupWindow = null;
 
   // Tear down the previous runtime first so no stale view keeps reporting.
   stopUnifiedAuth();
@@ -8410,6 +8444,7 @@ async function start(): Promise<void> {
     env: process.env,
     argv: process.argv,
   });
+  configSource = loaded.source;
 
   if (loaded.config && loaded.tunnelMigratedFrom) {
     await saveShellConfig(configPath(), loaded.config).catch((error) => {
@@ -8518,7 +8553,7 @@ if (!gotSingleInstanceLock) {
 
     let quitDeadline: ReturnType<typeof setTimeout> | undefined;
     quitCleanupPromise = Promise.race([
-      Promise.allSettled([stopStarAndHerdr(), stopNetd(), stopLocalAiProxy()]),
+      Promise.allSettled([stopStarAndHerdr(), stopNetd(), stopLocalAiProxy(), starFloatingPreferenceSave]),
       new Promise<void>((resolve) => {
         quitDeadline = setTimeout(resolve, 3500);
       }),

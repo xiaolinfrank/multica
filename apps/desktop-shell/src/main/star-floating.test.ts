@@ -94,18 +94,21 @@ function reportResponse(win: FakeWindow, url: string, status = 200): void {
   win.webContents.emit("did-navigate", {}, url, status);
 }
 
-function setup() {
+function setup(autoShow = false) {
   const onChange = vi.fn();
   const onFailure = vi.fn();
   const onOpenMainStar = vi.fn();
   const onOpenLocalPath = vi.fn(async (_path: string) => ({ ok: true }));
   const onOpenExternal = vi.fn();
+  const onOpenBayClawLink = vi.fn((_url: string) => false);
+  const onUserVisibilityChange = vi.fn();
   const controller = new StarFloatingController({
-    orbPreload: "/preload/orb.js", chatPreload: "/preload/chat.js",
+    orbPreload: "/preload/orb.js", chatPreload: "/preload/chat.js", autoShow,
     onChange, onFailure, onOpenMainStar, onOpenLocalPath, onOpenExternal,
+    onOpenBayClawLink, onUserVisibilityChange,
   });
   controllers.push(controller);
-  return { controller, onChange, onFailure, onOpenMainStar, onOpenLocalPath, onOpenExternal };
+  return { controller, onChange, onFailure, onOpenMainStar, onOpenLocalPath, onOpenExternal, onOpenBayClawLink, onUserVisibilityChange };
 }
 
 async function startOrb() {
@@ -213,6 +216,59 @@ describe("StarFloatingController", () => {
     expect(windows).toEqual([orb]);
   });
 
+  it("shows the orb automatically on initial entry and after a runtime restart", async () => {
+    const { controller, onUserVisibilityChange } = setup(true);
+    expect(windows).toHaveLength(0);
+    controller.setEntryUrls(urls);
+    const [firstOrb] = windows;
+    await expect.poll(() => firstOrb.visible).toBe(true);
+
+    controller.setEntryUrls(null);
+    expect(firstOrb.destroy).toHaveBeenCalledOnce();
+    controller.setEntryUrls(urls);
+    await expect.poll(() => windows[1].visible).toBe(true);
+
+    controller.setAutoShow(false);
+    expect(windows[1].destroy).toHaveBeenCalledOnce();
+    controller.setAutoShow(true);
+    await expect.poll(() => windows[2].visible).toBe(true);
+    expect(onUserVisibilityChange).not.toHaveBeenCalled();
+  });
+
+  it.each(["failed load", "unsupported runtime"])("keeps an automatic orb %s quiet but reports a manual retry", async (failure) => {
+    const { controller, onFailure, onUserVisibilityChange } = setup(true);
+    loadPage = async (win, url) => {
+      if (failure === "failed load") throw new Error("load aborted");
+      win.webContents.executeJavaScript.mockResolvedValue(false);
+      reportResponse(win, url);
+    };
+    controller.setEntryUrls(urls);
+    await expect.poll(() => controller.state.enabled).toBe(false);
+    expect(windows[0].destroy).toHaveBeenCalledOnce();
+    expect(onFailure).not.toHaveBeenCalled();
+    expect(onUserVisibilityChange).not.toHaveBeenCalled();
+
+    controller.toggle();
+    await expect.poll(() => onFailure.mock.calls.length).toBe(1);
+    expect(onUserVisibilityChange).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("updates restart behavior and reports only explicit toggles", async () => {
+    const { controller, orb, onUserVisibilityChange } = await startOrb();
+    controller.toggle();
+    expect(orb.destroy).toHaveBeenCalledOnce();
+    controller.setEntryUrls(null);
+    controller.setEntryUrls(urls);
+    expect(windows).toEqual([orb]);
+
+    controller.toggle();
+    await expect.poll(() => windows[1].visible).toBe(true);
+    controller.setEntryUrls(null);
+    controller.setEntryUrls(urls);
+    await expect.poll(() => windows[2].visible).toBe(true);
+    expect(onUserVisibilityChange.mock.calls).toEqual([[true], [false], [true]]);
+  });
+
   it("handles a whole-orb drag, rejects invalid IPC, and remembers the position across reopen", async () => {
     const { controller, orb } = await startOrb();
     const original = orb.getBounds();
@@ -280,7 +336,7 @@ describe("StarFloatingController", () => {
   });
 
   it("offers native orb menu actions and accepts main-window and hide IPC only from their owners", async () => {
-    const { orb, controller, onOpenMainStar } = await startOrb();
+    const { orb, controller, onOpenMainStar, onUserVisibilityChange } = await startOrb();
     ipc(orb, "orb-context-menu");
     expect(popup).toHaveBeenCalledExactlyOnceWith({ window: orb });
     const [openChat, openMain, separator, hide] = buildMenu.mock.calls[0][0];
@@ -299,13 +355,22 @@ describe("StarFloatingController", () => {
     expect(chat.visible).toBe(false);
     (hide.click as () => void)();
     expect(controller.state).toEqual({ enabled: false, available: true });
-    controller.show();
+    expect(onUserVisibilityChange.mock.calls).toEqual([[true], [false]]);
+    controller.setEntryUrls(null);
+    controller.setEntryUrls(urls);
+    expect(windows).toHaveLength(2);
+
+    controller.toggle();
     const reopened = windows[2];
     await expect.poll(() => reopened.visible).toBe(true);
     reopened.webContents.ipc.emit("star-floating:orb-hide", sender(orb));
     expect(reopened.visible).toBe(true);
     ipc(reopened, "orb-hide");
     expect(reopened.destroy).toHaveBeenCalledOnce();
+    controller.setEntryUrls(null);
+    controller.setEntryUrls(urls);
+    expect(windows).toHaveLength(3);
+    expect(onUserVisibilityChange.mock.calls).toEqual([[true], [false], [true], [false]]);
   });
 
   it("locks navigation and downloads and scopes local path IPC to the chat main frame", async () => {
@@ -440,20 +505,74 @@ describe("StarFloatingController", () => {
     expect(sharedSession.listenerCount("will-download")).toBe(0);
   });
 
-  it("opens safe non-loopback external links from chat only while denying new windows", async () => {
-    const { orb, onOpenExternal } = await startOrb();
-    const orbHandler = orb.webContents.setWindowOpenHandler.mock.calls[0]?.[0] as (details: { url: string }) => { action: string };
-    expect(orbHandler({ url: "https://example.com/docs" })).toEqual({ action: "deny" });
-    expect(onOpenExternal).not.toHaveBeenCalled();
+  describe.each(["will-navigate", "window-open"] as const)("%s links", (event) => {
+    function followLink(win: FakeWindow, url: string): void {
+      if (event === "window-open") {
+        const [handler] = win.webContents.setWindowOpenHandler.mock.calls[0];
+        expect(handler({ url })).toEqual({ action: "deny" });
+        return;
+      }
+      const preventDefault = vi.fn();
+      win.webContents.emit("will-navigate", { preventDefault, url });
+      expect(preventDefault).toHaveBeenCalledOnce();
+    }
 
+    it.each([
+      "https://bayclaw.example.com/team/issues/TEAM-1",
+      "bayclaw-open://navigate?path=%2Fteam%2Fissues%2FTEAM-1",
+      "bayclaw-local-agent://run/example",
+    ])("routes %s inside BayClaw and collapses chat to the orb", async (url) => {
+      const { orb, onOpenBayClawLink, onOpenExternal } = await startOrb();
+      onOpenBayClawLink.mockReturnValue(true);
+      const chat = await clickOrb(orb);
+      followLink(chat, url);
+      expect(onOpenBayClawLink).toHaveBeenCalledExactlyOnceWith(url);
+      expect(onOpenExternal).not.toHaveBeenCalled();
+      expect(chat.visible).toBe(false);
+      expect(orb.visible).toBe(true);
+    });
+
+    it("opens safe external links and keeps chat visible", async () => {
+      const { orb, onOpenBayClawLink, onOpenExternal } = await startOrb();
+      const chat = await clickOrb(orb);
+      const url = "https://example.com/docs";
+      followLink(chat, url);
+      expect(onOpenBayClawLink).toHaveBeenCalledExactlyOnceWith(url);
+      expect(onOpenExternal).toHaveBeenCalledExactlyOnceWith(url);
+      expect(chat.visible).toBe(true);
+    });
+
+    it("blocks unhandled loopback and unsafe URLs", async () => {
+      const { orb, onOpenExternal } = await startOrb();
+      const chat = await clickOrb(orb);
+      for (const url of [ENTRY, "http://localhost:3000/", "http://[::1]/", "file:///example", "javascript:void(0)"]) {
+        followLink(chat, url);
+      }
+      expect(onOpenExternal).not.toHaveBeenCalled();
+      expect(chat.visible).toBe(true);
+    });
+
+    it("ignores links from the orb", async () => {
+      const { orb, onOpenBayClawLink, onOpenExternal } = await startOrb();
+      followLink(orb, "https://bayclaw.example.com/team");
+      followLink(orb, "https://example.com/docs");
+      expect(onOpenBayClawLink).not.toHaveBeenCalled();
+      expect(onOpenExternal).not.toHaveBeenCalled();
+    });
+  });
+
+  it("allows the chat main-frame event to reach will-navigate and blocks subframes", async () => {
+    const { orb, onOpenBayClawLink, onOpenExternal } = await startOrb();
     const chat = await clickOrb(orb);
-    const chatHandler = chat.webContents.setWindowOpenHandler.mock.calls[0]?.[0] as (details: { url: string }) => { action: string };
-    expect(chatHandler({ url: "https://example.com/docs" })).toEqual({ action: "deny" });
-    expect(chatHandler({ url: "http://127.0.0.1:4317/star" })).toEqual({ action: "deny" });
-    expect(chatHandler({ url: "http://localhost:3000/" })).toEqual({ action: "deny" });
-    expect(chatHandler({ url: "file:///etc/passwd" })).toEqual({ action: "deny" });
-    expect(chatHandler({ url: "javascript:alert(1)" })).toEqual({ action: "deny" });
-    expect(onOpenExternal).toHaveBeenCalledExactlyOnceWith("https://example.com/docs");
+    const preventDefault = vi.fn();
+    chat.webContents.emit("will-frame-navigate", { preventDefault, isMainFrame: true });
+    expect(preventDefault).not.toHaveBeenCalled();
+    chat.webContents.emit("will-frame-navigate", { preventDefault, isMainFrame: false });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    chat.webContents.emit("will-navigate", { preventDefault }, urls.chatUrl);
+    expect(preventDefault).toHaveBeenCalledTimes(2);
+    expect(onOpenBayClawLink).not.toHaveBeenCalled();
+    expect(onOpenExternal).not.toHaveBeenCalled();
   });
 });
 

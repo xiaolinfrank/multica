@@ -605,6 +605,13 @@ export function renderSetupPageHtml(): string {
                 </label>
               </div>
 
+              <div class="checkbox toggle-row">
+                <input id="star-floating-enabled" name="starFloatingEnabled" type="checkbox" checked />
+                <label for="star-floating-enabled">
+                  <span class="label-text">Show Star floating orb by default · 默认显示星舵浮窗</span>
+                </label>
+              </div>
+
               <p id="star-detected" class="detected pill" data-found="false">
                 未检测到本机星舵实例
               </p>
@@ -890,6 +897,7 @@ export function renderSetupPageHtml(): string {
         var certInput = document.getElementById("allow-self-signed");
         var hostInput = document.getElementById("collab-host");
         var starEnabledInput = document.getElementById("star-enabled");
+        var starFloatingEnabledInput = document.getElementById("star-floating-enabled");
         var starModeInput = document.getElementById("star-mode");
         var starRemoteField = document.getElementById("star-remote-field");
         var starRemoteInput = document.getElementById("star-remote-url");
@@ -945,8 +953,8 @@ export function renderSetupPageHtml(): string {
         var workspaceScroll = document.querySelector(".workspace-scroll");
         var saveBar = document.getElementById("save-bar");
         var dirtyIndicator = document.getElementById("dirty-indicator");
-        var configInputs = [urlInput, certInput, hostInput, starEnabledInput, starModeInput,
-          starRemoteInput, starLandingInput, herdrEnabledInput, tunnelEnabledInput,
+        var configInputs = [urlInput, certInput, hostInput, starEnabledInput, starFloatingEnabledInput,
+          starModeInput, starRemoteInput, starLandingInput, herdrEnabledInput, tunnelEnabledInput,
           tunnelCanonicalHostInput, tunnelLanAddrInput, tunnelBootstrapUrlInput];
         var savedConfigKey = null;
         var saveBusy = false;
@@ -1765,6 +1773,7 @@ export function renderSetupPageHtml(): string {
               enabled: starEnabledInput.checked,
               mode: starModeInput.value,
               defaultLanding: starLandingInput.value,
+              floatingEnabled: starFloatingEnabledInput.checked,
               remoteUrl: starRemoteInput.value
             },
             herdr: {
@@ -2017,6 +2026,7 @@ export function renderSetupPageHtml(): string {
                 starModeInput.value = star.mode || "local";
                 starRemoteInput.value = star.remoteUrl || "";
                 starLandingInput.value = star.defaultLanding || "star";
+                starFloatingEnabledInput.checked = star.floatingEnabled !== false;
               }
               var herdr = config.herdr;
               if (herdr) herdrEnabledInput.checked = herdr.enabled !== false;
