@@ -3974,6 +3974,9 @@ async function installStarRuntimeFromStatus(options?: {
     });
     await restartStar();
     reseedSkillTargetsAfterStarInstall();
+    console.log(
+      `[desktop-shell] Star runtime updated to v${check.version}${result.installMode ? ` (${result.installMode})` : ""}`,
+    );
     return { ok: true, version: check.version };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -4105,7 +4108,7 @@ async function autoCheckAndUpdateStarRuntime(
       reseedSkillTargetsAfterStarInstall();
       notifyStarRuntimeAutoUpdated(check.version);
       console.log(
-        `[desktop-shell] Star runtime auto-updated (${reason}) to v${check.version}`,
+        `[desktop-shell] Star runtime auto-updated (${reason}) to v${check.version}${result.installMode ? ` (${result.installMode})` : ""}`,
       );
     } finally {
       starInstallInProgress = false;

@@ -1,12 +1,14 @@
 // @vitest-environment node
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
+  copyFile,
   lstat,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -26,6 +28,7 @@ import {
   downloadAndVerifyStarRuntime,
   extractStarRuntimeArchive,
   inspectArchiveEntries,
+  inspectOverlayArchiveEntries,
   installStarRuntime,
   parseStarRuntimeManifest,
   readStarRuntimeCurrent,
@@ -34,7 +37,9 @@ import {
   shouldAutoUpdateStarRuntime,
   validateStarRuntimeManifestFile,
   verifyEd25519Signature,
+  type StarInstallerExecFile,
   type StarRuntimeCheckResult,
+  type StarRuntimeOverlayTarget,
 } from "./star-runtime-installer";
 
 const SERVER = "https://bayclaw.example.com";
@@ -85,7 +90,57 @@ function fetchJson(body: unknown, status = 200): Parameters<typeof checkStarRunt
   }));
 }
 
+const overlayTarget: StarRuntimeOverlayTarget = {
+  url: "/star-app.tar.gz",
+  sha256: SHA_B,
+  size: 100,
+  baseKey: SHA_A,
+  baseComponents: ["node", "openclaw"],
+};
+
+function parseTargetWithOverlay(overlay: unknown) {
+  return parseStarRuntimeManifest(manifestRaw({
+    targets: { "darwin-arm64": { url: "/star.tar.gz", size: 1024, sha256: SHA_A, overlay } },
+  }), SERVER)?.targets["darwin-arm64"];
+}
+
 describe("parseStarRuntimeManifest", () => {
+  it("normalizes a valid overlay with optional kind and signature", () => {
+    const signature = Buffer.alloc(64, 1).toString("base64");
+    const overlay = parseTargetWithOverlay({
+      ...overlayTarget,
+      sha256: SHA_B.toUpperCase(),
+      baseKey: SHA_A.toUpperCase(),
+      baseComponents: ["tools", "openclaw", "node", "channels"],
+      kind: "tar.gz",
+      signature,
+    })?.overlay;
+    expect(overlay).toEqual({
+      ...overlayTarget,
+      url: `${SERVER}${overlayTarget.url}`,
+      baseComponents: ["channels", "node", "openclaw", "tools"],
+      kind: "tar.gz",
+      signature,
+    });
+  });
+
+  it.each([
+    { baseKey: "bad" },
+    { baseComponents: ["openclaw"] },
+    { baseComponents: ["node", "openclaw", "node"] },
+    { baseComponents: ["node", "openclaw", "application"] },
+    { url: "https://example.org/star-app.tar.gz" },
+    { sha256: "bad" },
+    { size: MAX_STAR_RUNTIME_ARCHIVE_BYTES + 1 },
+    { size: 0.5 },
+    { kind: "dmg" },
+    { signature: Buffer.alloc(63).toString("base64") },
+    { signature: "!" },
+  ])("keeps the full target with malformed overlay fields %j", (fields) => {
+    expect(parseTargetWithOverlay({ ...overlayTarget, ...fields })).toEqual({
+      url: `${SERVER}/star.tar.gz`, size: 1024, sha256: SHA_A,
+    });
+  });
   it("accepts a same-origin manifest and resolves relative target URLs", () => {
     const manifest = parseStarRuntimeManifest(manifestRaw(), SERVER);
     expect(manifest).not.toBeNull();
@@ -438,6 +493,36 @@ describe("archive inspection", () => {
     expect(inspectArchiveEntries("C:/Windows/system32\n").ok).toBe(false);
   });
 
+  it("allows overlay components and rejects base or escaping entries", () => {
+    expect(inspectOverlayArchiveEntries([
+      "./application/app.mjs", "bin/workbench.mjs", "native-skills/skill",
+      "bundled-skills/skill", "runtime-manifest.json",
+    ].join("\n"))).toEqual({ ok: true });
+    for (const entry of ["node/bin/node", "./openclaw/a", "././channels/a", "tools\\a", "../escape", "/absolute"]) {
+      expect(inspectOverlayArchiveEntries(entry).ok, entry).toBe(false);
+    }
+  });
+
+  it("preserves valid base metadata and omits both fields when either is invalid", () => {
+    const manifest = {
+      version: "1.2.3",
+      entry: { node: "node/node", gateway: "bin/gw.mjs", workbench: "bin/wb.mjs" },
+      baseKey: SHA_A.toUpperCase(),
+      baseComponents: ["tools", "openclaw", "node"],
+    };
+    const releaseDir = "/runtime/releases/1.2.3";
+    expect(validateStarRuntimeManifestFile(manifest, releaseDir)?.manifest).toMatchObject({
+      baseKey: SHA_A,
+      baseComponents: ["node", "openclaw", "tools"],
+    });
+    for (const invalid of [{ baseKey: "bad" }, { baseComponents: ["node"] }]) {
+      expect(validateStarRuntimeManifestFile({ ...manifest, ...invalid }, releaseDir)?.manifest).toEqual({
+        version: manifest.version,
+        entry: manifest.entry,
+      });
+    }
+  });
+
   it("rejects manifest entries that escape the release", () => {
     const base = {
       schemaVersion: 1,
@@ -467,11 +552,17 @@ describe("archive inspection", () => {
 async function buildReleaseArchive(
   root: string,
   version: string,
+  baseKey?: string,
 ): Promise<{ archivePath: string; sha256: string; size: number }> {
   const source = join(root, `src-${version}`);
   await mkdir(join(source, "node", "bin"), { recursive: true });
   await mkdir(join(source, "bin"), { recursive: true });
-  await writeFile(join(source, "node", "bin", "node"), "#!/bin/sh\n");
+  await mkdir(join(source, "application"), { recursive: true });
+  await mkdir(join(source, "openclaw"), { recursive: true });
+  await writeFile(join(source, "node", "bin", "node"), "#!/bin/sh\n", { mode: 0o755 });
+  await writeFile(join(source, "node", "license"), "Node license");
+  await writeFile(join(source, "openclaw", "index.mjs"), "OpenClaw base");
+  await writeFile(join(source, "application", "version"), version);
   await writeFile(join(source, "bin", "openclaw-gateway.mjs"), "export {};\n");
   await writeFile(join(source, "bin", "workbench.mjs"), "export {};\n");
   await writeFile(
@@ -482,6 +573,7 @@ async function buildReleaseArchive(
       target: "darwin-arm64",
       nodeVersion: "22.11.0",
       openclawVersion: "0.1.9",
+      ...(baseKey ? { baseKey, baseComponents: overlayTarget.baseComponents } : {}),
       entry: {
         node: "node/bin/node",
         gateway: "bin/openclaw-gateway.mjs",
@@ -760,6 +852,209 @@ describe("installStarRuntime and rollback", () => {
     expect(calls[1]?.args[0]).toBe("-xf");
     expect(calls[1]?.args[1]).toMatch(/\.zip$/);
   });
+});
+
+describe("Star runtime overlay installation", () => {
+  const oldVersion = "1.0.0";
+  const version = "1.1.0";
+  const fullUrl = "/star.tar.gz";
+
+  async function setup({ donorKey = SHA_A, installDonor = true, includeBase = false } = {}) {
+    const runtimeRoot = await makeTempDir();
+    const common = { runtimeRoot, serverUrl: SERVER, allowSelfSignedCert: false };
+    if (installDonor) {
+      const donor = await buildReleaseArchive(runtimeRoot, oldVersion, donorKey);
+      expect(await installStarRuntime({
+        ...common,
+        version: oldVersion,
+        target: { ...donor, url: fullUrl },
+        openStreamImpl: streamFromFile(donor.archivePath),
+      })).toMatchObject({ ok: true, installMode: "full" });
+    }
+    const full = await buildReleaseArchive(runtimeRoot, version, SHA_A);
+    const overlayPath = join(runtimeRoot, "overlay.tar.gz");
+    const entries = ["application", "bin", "runtime-manifest.json"];
+    if (includeBase) entries.push("node");
+    execFileSync("tar", ["-czf", overlayPath, "-C", join(runtimeRoot, `src-${version}`), ...entries]);
+    const overlayBytes = await readFile(overlayPath);
+    const target = {
+      url: fullUrl,
+      sha256: full.sha256,
+      size: full.size,
+      overlay: {
+        ...overlayTarget,
+        sha256: createHash("sha256").update(overlayBytes).digest("hex"),
+        size: overlayBytes.length,
+      },
+    };
+    const openStreamImpl = vi.fn(async (url: string) => {
+      if (url === `${SERVER}${target.overlay.url}`) return streamFromBuffer([overlayBytes]);
+      if (url === `${SERVER}${fullUrl}`) return streamFromBuffer([await readFile(full.archivePath)]);
+      throw new Error(`Unexpected download: ${url}`);
+    });
+    return {
+      options: { ...common, version, target, openStreamImpl },
+      overlayBytes,
+      donorDir: join(runtimeRoot, "releases", oldVersion),
+      releaseDir: join(runtimeRoot, "releases", version),
+    };
+  }
+
+  async function expectOverlayFiles(releaseDir: string) {
+    expect(await readFile(join(releaseDir, "node", "bin", "node"), "utf8")).toBe("#!/bin/sh\n");
+    expect(await readFile(join(releaseDir, "openclaw", "index.mjs"), "utf8")).toBe("OpenClaw base");
+    expect(await readFile(join(releaseDir, "application", "version"), "utf8")).toBe(version);
+    for (const entry of await readdir(releaseDir, { recursive: true })) {
+      expect((await lstat(join(releaseDir, entry))).isSymbolicLink(), entry).toBe(false);
+    }
+  }
+
+  it.skipIf(process.platform !== "darwin")("downloads only the overlay and clones the base with macOS cp", async () => {
+    const { options, donorDir, releaseDir } = await setup();
+    const onProgress = vi.fn();
+    const cloned: string[] = [];
+    const execFileImpl: StarInstallerExecFile = (file, args, callback) => {
+      execFile(file, args, (error, stdout) => {
+        if (!error && file === "/bin/cp" && args[0] === "-cRp") cloned.push(args[1]!);
+        callback(error, stdout);
+      });
+    };
+    expect(await installStarRuntime({ ...options, execFileImpl, onProgress })).toMatchObject({
+      ok: true,
+      installMode: "overlay",
+      pointer: { version, previousRuntimeDir: donorDir, sha256: options.target.sha256 },
+    });
+    expect(cloned).toEqual([join(donorDir, "node"), join(donorDir, "openclaw")]);
+    expect(options.openStreamImpl.mock.calls).toEqual([[`${SERVER}${overlayTarget.url}`, expect.anything()]]);
+    expect(onProgress).toHaveBeenCalledWith(expect.objectContaining({
+      message: "Assembling Star runtime from local base…",
+    }));
+    await expectOverlayFiles(releaseDir);
+    const nodePath = join("node", "bin", "node");
+    expect((await lstat(join(releaseDir, nodePath))).ino).not.toBe((await lstat(join(donorDir, nodePath))).ino);
+    expect(await readFile(join(donorDir, "application", "version"), "utf8")).toBe(oldVersion);
+    expect(await rollbackStarRuntime(options.runtimeRoot)).toMatchObject({ ok: true, pointer: { version: oldVersion } });
+    expect(await readdir(join(options.runtimeRoot, "tmp"))).toEqual([]);
+  });
+
+  it.skipIf(process.platform !== "darwin")("clears a partial macOS clone before copying the base", async () => {
+    const { options, releaseDir } = await setup();
+    const copies: string[] = [];
+    const execFileImpl: StarInstallerExecFile = (file, args, callback) => {
+      const dest = args[2]!;
+      if (file === "/bin/cp" && args[0] === "-cRp") {
+        void mkdir(dest).then(
+          () => callback(new Error("Clone unavailable")),
+          (error: Error) => callback(error),
+        );
+        return;
+      }
+      if (file === "/bin/cp" && args[0] === "-pR") copies.push(dest);
+      execFile(file, args, (error, stdout) => callback(error, stdout));
+    };
+    expect(await installStarRuntime({ ...options, execFileImpl })).toMatchObject({
+      ok: true, installMode: "overlay",
+    });
+    expect(copies).toHaveLength(2);
+    await expectOverlayFiles(releaseDir);
+  });
+
+  it.each([true, false])("verifies the overlay signature with a configured key (valid=%s)", async (valid) => {
+    const { options, overlayBytes } = await setup();
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const signaturePublicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const signedBytes = valid ? overlayBytes : Buffer.from("different archive");
+    const signature = sign(null, signedBytes, privateKey).toString("base64");
+    expect(await installStarRuntime({
+      ...options,
+      target: { ...options.target, overlay: { ...options.target.overlay, signature } },
+      signaturePublicKeyPem,
+    })).toMatchObject({ ok: true, installMode: valid ? "overlay" : "full" });
+    const urls = options.openStreamImpl.mock.calls.map(([url]) => url);
+    expect(urls).toEqual(valid ? [`${SERVER}${overlayTarget.url}`] : [`${SERVER}${overlayTarget.url}`, `${SERVER}${fullUrl}`]);
+  });
+
+  it.each([false, true])("clones via the Windows file path (EXDEV=%s)", async (crossVolume) => {
+    const { options, donorDir, releaseDir } = await setup();
+    const copy = vi.fn(copyFile);
+    const link = vi.fn(async () => {
+      throw Object.assign(new Error("Cross-volume link"), { code: "EXDEV" });
+    });
+    // On non-Windows hosts, use the host tar while exercising the Windows clone path.
+    const execFileImpl: StarInstallerExecFile = (file, args, callback) => {
+      execFile(process.platform === "win32" ? file : "tar", args, (error, stdout) => callback(error, stdout));
+    };
+    expect(await installStarRuntime({
+      ...options,
+      platform: "win32",
+      execFileImpl,
+      ...(crossVolume ? { fs: { link, copyFile: copy } } : {}),
+    })).toMatchObject({ ok: true, installMode: "overlay" });
+    expect(options.openStreamImpl.mock.calls.map(([url]) => url)).toEqual([`${SERVER}${overlayTarget.url}`]);
+    await expectOverlayFiles(releaseDir);
+    const path = join("node", "bin", "node");
+    const node = await lstat(join(releaseDir, path));
+    const donorNode = await lstat(join(donorDir, path));
+    if (crossVolume) {
+      expect(node.ino).not.toBe(donorNode.ino);
+      expect(link).toHaveBeenCalledTimes(2);
+      expect(copy).toHaveBeenCalledTimes(3);
+    } else {
+      expect(node.ino).toBe(donorNode.ino);
+      expect(node.nlink).toBe(2);
+    }
+  });
+
+  it.each([{ donorKey: SHA_B }, { installDonor: false }])("downloads only the full archive without a matching base (%j)", async (config) => {
+    const { options } = await setup(config);
+    expect(await installStarRuntime(options)).toMatchObject({ ok: true, installMode: "full" });
+    expect(options.openStreamImpl.mock.calls.map(([url]) => url)).toEqual([`${SERVER}${fullUrl}`]);
+  });
+
+  it("uses the rollback release as the donor when the current base does not match", async () => {
+    const { options, donorDir } = await setup();
+    const other = await buildReleaseArchive(options.runtimeRoot, "1.0.1", SHA_B);
+    expect(await installStarRuntime({
+      ...options,
+      version: "1.0.1",
+      target: { ...other, url: fullUrl },
+      openStreamImpl: streamFromFile(other.archivePath),
+    })).toMatchObject({ ok: true });
+    expect(await installStarRuntime(options)).toMatchObject({
+      ok: true, installMode: "overlay", pointer: { previousVersion: "1.0.1" },
+    });
+    expect(options.openStreamImpl.mock.calls.map(([url]) => url)).toEqual([`${SERVER}${overlayTarget.url}`]);
+    expect(await readFile(join(donorDir, "application", "version"), "utf8")).toBe(oldVersion);
+  });
+
+  it.each(["checksum", "HTTP error", "base entry", "donor symlink", "pointer write"])(
+    "falls back to the full archive after an overlay failure (%s)", async (failure) => {
+      const { options, donorDir, releaseDir } = await setup({ includeBase: failure === "base entry" });
+      if (failure === "checksum") options.target.overlay.sha256 = SHA_B;
+      if (failure === "HTTP error") options.openStreamImpl.mockRejectedValueOnce(new Error("HTTP 404"));
+      if (failure === "donor symlink") {
+        await symlink(join(donorDir, "node", "license"), join(donorDir, "openclaw", "invalid-link"));
+      }
+      let failedPointerWrite = false;
+      expect(await installStarRuntime({
+        ...options,
+        fs: {
+          rename: async (src, dest) => {
+            if (failure === "pointer write" && dest === join(options.runtimeRoot, "current.json") && !failedPointerWrite) {
+              failedPointerWrite = true;
+              throw new Error("Pointer write failed");
+            }
+            await rename(src, dest);
+          },
+        },
+      })).toMatchObject({ ok: true, installMode: "full", pointer: { previousRuntimeDir: donorDir } });
+      expect(options.openStreamImpl.mock.calls.map(([url]) => url)).toEqual([
+        `${SERVER}${overlayTarget.url}`, `${SERVER}${fullUrl}`,
+      ]);
+      await expectOverlayFiles(releaseDir);
+      expect(await readdir(join(options.runtimeRoot, "tmp"))).toEqual([]);
+    },
+  );
 });
 
 describe("shouldAutoUpdateStarRuntime", () => {

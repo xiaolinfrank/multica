@@ -3,6 +3,8 @@ import { createHash, verify as nodeVerify } from "node:crypto";
 import fs from "node:fs";
 import {
   chmod,
+  copyFile as nodeCopyFile,
+  link as nodeLink,
   lstat,
   mkdir,
   readFile,
@@ -11,7 +13,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { isSameServerOrigin } from "../shared/url-protocol";
 import type {
   NetworkTransportState,
@@ -49,6 +51,7 @@ export const DEFAULT_STAR_RUNTIME_DOWNLOAD_TIMEOUT_MS = 600_000;
 
 const CONTROL_CHARACTERS = /\p{Cc}/u;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
+const ED25519_SIGNATURE_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 const MAX_NOTES_LENGTH = 2000;
 
 export type StarRuntimeTargetKey = "darwin-arm64" | "darwin-x64" | "win32-x64";
@@ -59,12 +62,30 @@ const SUPPORTED_TARGETS: readonly StarRuntimeTargetKey[] = [
   "win32-x64",
 ];
 
+export const STAR_RUNTIME_BASE_COMPONENTS = ["channels", "node", "openclaw", "tools"] as const;
+export type StarRuntimeBaseComponent = (typeof STAR_RUNTIME_BASE_COMPONENTS)[number];
+
+const STAR_RUNTIME_OVERLAY_COMPONENTS = new Set([
+  "application", "bin", "bundled-skills", "native-skills", "runtime-manifest.json",
+]);
+
+export interface StarRuntimeOverlayTarget {
+  url: string;
+  sha256: string;
+  size: number;
+  baseKey: string;
+  baseComponents: StarRuntimeBaseComponent[];
+  kind?: "tar.gz" | "zip";
+  signature?: string;
+}
+
 export interface StarRuntimeTarget {
   url: string;
   sha256: string;
   size: number;
   kind?: "tar.gz" | "zip";
   signature?: string;
+  overlay?: StarRuntimeOverlayTarget;
 }
 
 export interface StarRuntimeManifest {
@@ -97,6 +118,8 @@ export interface StarRuntimeReleaseManifest {
   target?: string;
   nodeVersion?: string;
   openclawVersion?: string;
+  baseKey?: string;
+  baseComponents?: StarRuntimeBaseComponent[];
   entry: { node: string; gateway: string; workbench: string };
 }
 
@@ -132,6 +155,8 @@ export interface StarInstallerFs {
   lstat(path: string): Promise<StarInstallerStat>;
   readdir(path: string): Promise<string[]>;
   chmod(path: string, mode: number): Promise<void>;
+  link(existingPath: string, newPath: string): Promise<void>;
+  copyFile(src: string, dest: string): Promise<void>;
 }
 
 const defaultFs: StarInstallerFs = {
@@ -143,6 +168,8 @@ const defaultFs: StarInstallerFs = {
   lstat: (path) => lstat(path),
   readdir: (path) => readdir(path),
   chmod: (path, mode) => chmod(path, mode),
+  link: nodeLink,
+  copyFile: nodeCopyFile,
 };
 
 function resolveFs(override?: Partial<StarInstallerFs>): StarInstallerFs {
@@ -242,6 +269,50 @@ export function buildStarRuntimeManifestUrl(
   return value;
 }
 
+function isBaseComponent(value: unknown): value is StarRuntimeBaseComponent {
+  return STAR_RUNTIME_BASE_COMPONENTS.some((component) => component === value);
+}
+
+function parseBaseMetadata(record: Record<string, unknown>) {
+  const { baseKey, baseComponents } = record;
+  if (typeof baseKey !== "string" || !SHA256_PATTERN.test(baseKey)) return null;
+  if (!Array.isArray(baseComponents) || !baseComponents.every(isBaseComponent)) return null;
+  const components = new Set(baseComponents);
+  if (components.size !== baseComponents.length || !components.has("node") || !components.has("openclaw")) {
+    return null;
+  }
+  return {
+    baseKey: baseKey.toLowerCase(),
+    baseComponents: STAR_RUNTIME_BASE_COMPONENTS.filter((component) => components.has(component)),
+  };
+}
+
+function parseOverlayTarget(raw: unknown, serverUrl: string): StarRuntimeOverlayTarget | null {
+  if (!isPlainObject(raw)) return null;
+  const url = resolveSameOriginUpdateUrl(raw.url, serverUrl);
+  const { sha256, size, kind, signature } = raw;
+  const base = parseBaseMetadata(raw);
+  if (!url || !base || typeof sha256 !== "string" || !SHA256_PATTERN.test(sha256)) return null;
+  if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0 || size > MAX_STAR_RUNTIME_ARCHIVE_BYTES) {
+    return null;
+  }
+  if (kind !== undefined && kind !== "tar.gz" && kind !== "zip") return null;
+  if (signature !== undefined) {
+    if (typeof signature !== "string" || !ED25519_SIGNATURE_PATTERN.test(signature)) return null;
+    const bytes = Buffer.from(signature, "base64");
+    const encoded = bytes.toString("base64");
+    if (bytes.length !== 64 || (signature !== encoded && signature !== encoded.replace(/=+$/, ""))) return null;
+  }
+  return {
+    url,
+    sha256: sha256.toLowerCase(),
+    size,
+    ...base,
+    ...(kind === undefined ? {} : { kind }),
+    ...(signature === undefined ? {} : { signature }),
+  };
+}
+
 /**
  * Validates a Star runtime feed. Every target URL must stay on the configured
  * server; a target that violates the contract is dropped rather than poisoning
@@ -298,6 +369,8 @@ export function parseStarRuntimeManifest(
     if (kind) target.kind = kind;
     const signature = optionalString(entry, "signature");
     if (signature) target.signature = signature;
+    const overlay = parseOverlayTarget(entry.overlay, serverUrl);
+    if (overlay) target.overlay = overlay;
     targets[key] = target;
   }
 
@@ -570,8 +643,6 @@ export async function checkStarRuntimeUpdate(
 /* Signature and streaming download verification                              */
 /* -------------------------------------------------------------------------- */
 
-const ED25519_SIGNATURE_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
-
 /**
  * Verifies a detached Ed25519 signature. Invalid keys, malformed signatures,
  * and verification failures all return false instead of throwing.
@@ -786,6 +857,20 @@ export function inspectArchiveEntries(listing: string): ArchiveEntryInspection {
   return { ok: true };
 }
 
+export function inspectOverlayArchiveEntries(listing: string): ArchiveEntryInspection {
+  const inspection = inspectArchiveEntries(listing);
+  if (!inspection.ok) return inspection;
+
+  for (const line of listing.split(/\r?\n/)) {
+    const component = line.trim().replace(/\\/g, "/").split("/").find((part) => part && part !== ".");
+    if (!component) continue;
+    if (!STAR_RUNTIME_OVERLAY_COMPONENTS.has(component)) {
+      return { ok: false, error: `The overlay archive contains an unexpected component: ${component}` };
+    }
+  }
+  return { ok: true };
+}
+
 function isPathInside(root: string, candidate: string): boolean {
   const normalizedRoot = resolve(root);
   const normalizedCandidate = resolve(candidate);
@@ -851,6 +936,7 @@ export function validateStarRuntimeManifestFile(
   const manifest: StarRuntimeReleaseManifest = {
     version,
     entry: { node, gateway, workbench },
+    ...parseBaseMetadata(raw),
   };
   if (raw.schemaVersion !== undefined) manifest.schemaVersion = 1;
   const target = optionalString(raw, "target");
@@ -875,10 +961,7 @@ async function assertNoSymlinks(io: StarInstallerFs, root: string): Promise<void
   }
 }
 
-async function readReleaseManifest(
-  io: StarInstallerFs,
-  releaseDir: string,
-): Promise<{ manifest: StarRuntimeReleaseManifest; entry: StarRuntimeEntryPaths }> {
+async function readReleaseMetadata(io: StarInstallerFs, releaseDir: string) {
   let raw: unknown;
   try {
     raw = JSON.parse(await io.readFile(join(releaseDir, "runtime-manifest.json"), "utf8"));
@@ -889,6 +972,14 @@ async function readReleaseManifest(
   if (!validated) {
     throw new Error("runtime-manifest.json declares an invalid entry point");
   }
+  return validated;
+}
+
+async function readReleaseManifest(
+  io: StarInstallerFs,
+  releaseDir: string,
+): Promise<{ manifest: StarRuntimeReleaseManifest; entry: StarRuntimeEntryPaths }> {
+  const validated = await readReleaseMetadata(io, releaseDir);
   for (const key of ["node", "gateway", "workbench"] as const) {
     const target = validated.entry[key];
     let stats: StarInstallerStat;
@@ -943,6 +1034,18 @@ export async function extractStarRuntimeArchive(
   options: ExtractStarRuntimeArchiveOptions = {},
 ): Promise<ExtractedStarRuntime> {
   const io = resolveFs(options.fs);
+  await extractArchiveTree(archivePath, destDir, options, io, inspectArchiveEntries);
+  const { manifest, entry } = await readReleaseManifest(io, destDir);
+  return { releaseDir: destDir, manifest, entry };
+}
+
+async function extractArchiveTree(
+  archivePath: string,
+  destDir: string,
+  options: ExtractStarRuntimeArchiveOptions,
+  io: StarInstallerFs,
+  inspect: (listing: string) => ArchiveEntryInspection,
+): Promise<void> {
   const platform = options.platform ?? process.platform;
   const execFileImpl = options.execFileImpl ?? defaultExecFile;
   const tarCommand = resolveTarExecutable(platform, options.env);
@@ -953,7 +1056,7 @@ export async function extractStarRuntimeArchive(
     tarCommand,
     kind === "tar.gz" ? ["-tzf", archivePath] : ["-tf", archivePath],
   );
-  const inspection = inspectArchiveEntries(listing);
+  const inspection = inspect(listing);
   if (!inspection.ok) throw new Error(inspection.error);
 
   await io.mkdir(destDir, { recursive: true, mode: 0o700 });
@@ -966,8 +1069,6 @@ export async function extractStarRuntimeArchive(
   }
 
   await assertNoSymlinks(io, destDir);
-  const { manifest, entry } = await readReleaseManifest(io, destDir);
-  return { releaseDir: destDir, manifest, entry };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -984,17 +1085,35 @@ async function writeCurrentPointer(
   pointer: StarRuntimeCurrentPointer,
 ): Promise<void> {
   const target = join(runtimeRoot, "current.json");
-  const tempPath = `${target}.${randomSuffix()}.tmp`;
+  const suffix = randomSuffix();
+  const tempPath = `${target}.${suffix}.tmp`;
   try {
     await io.writeFile(tempPath, `${JSON.stringify(pointer, null, 2)}\n`, { mode: 0o600 });
     try {
       await io.rename(tempPath, target);
-    } catch {
-      await io.rm(target, { force: true });
-      await io.rename(tempPath, target);
+    } catch (firstError) {
+      const code = errorCode(firstError);
+      if (code !== "EEXIST" && code !== "EPERM" && code !== "EACCES") {
+        throw firstError;
+      }
+      const backupPath = `${target}.${suffix}.bak`;
+      let backedUp = false;
+      try {
+        await io.rename(target, backupPath);
+        backedUp = true;
+      } catch (backupError) {
+        if (errorCode(backupError) !== "ENOENT") throw firstError;
+      }
+      try {
+        await io.rename(tempPath, target);
+      } catch (retryError) {
+        if (backedUp) await io.rename(backupPath, target).catch(() => undefined);
+        throw retryError;
+      }
+      if (backedUp) await io.rm(backupPath, { force: true }).catch(() => undefined);
     }
   } catch (error) {
-    await io.rm(tempPath, { force: true });
+    await io.rm(tempPath, { force: true }).catch(() => undefined);
     throw error;
   }
   await io.chmod(target, 0o600).catch(() => undefined);
@@ -1017,13 +1136,109 @@ export interface InstallStarRuntimeOptions {
 }
 
 export type InstallStarRuntimeResult =
-  | { ok: true; pointer: StarRuntimeCurrentPointer }
+  | { ok: true; pointer: StarRuntimeCurrentPointer; installMode?: "full" | "overlay" }
   | { ok: false; error: string };
 
 function resolveArchiveKind(target: Pick<StarRuntimeTarget, "kind" | "url">): "tar.gz" | "zip" {
   if (target.kind) return target.kind;
   const pathname = target.url.toLowerCase().split(/[?#]/)[0] ?? "";
   return pathname.endsWith(".zip") ? "zip" : "tar.gz";
+}
+
+async function isRealDirectory(io: StarInstallerFs, path: string): Promise<boolean> {
+  const stats = await io.lstat(path);
+  return stats.isDirectory() && !stats.isSymbolicLink();
+}
+
+async function findMatchingStarRuntimeBase({
+  previous, overlay, releasesDir, io,
+}: {
+  previous: StarRuntimeCurrentPointer | null;
+  overlay: StarRuntimeOverlayTarget;
+  releasesDir: string;
+  io: StarInstallerFs;
+}): Promise<{ donorDir: string; manifest: StarRuntimeReleaseManifest } | null> {
+  if (!previous || !(await isRealDirectory(io, releasesDir).catch(() => false))) return null;
+  for (const candidate of [previous.runtimeDir, previous.previousRuntimeDir]) {
+    if (!candidate) continue;
+    const donorDir = resolve(candidate);
+    // Releases are direct children, so a donor path cannot traverse a symlink in between.
+    if (dirname(donorDir) !== resolve(releasesDir)) continue;
+    try {
+      if (!(await isRealDirectory(io, donorDir))) continue;
+      const manifestStat = await io.lstat(join(donorDir, "runtime-manifest.json"));
+      if (!manifestStat.isFile() || manifestStat.isSymbolicLink()) continue;
+      const { manifest } = await readReleaseMetadata(io, donorDir);
+      if (manifest.baseKey !== overlay.baseKey) continue;
+      const components = await Promise.all(
+        overlay.baseComponents.map((component) => isRealDirectory(io, join(donorDir, component))),
+      );
+      if (components.every(Boolean)) return { donorDir, manifest };
+    } catch {
+      // An unusable current release can still have a usable rollback release.
+    }
+  }
+  return null;
+}
+
+const LINK_FALLBACK_CODES = new Set(["EXDEV", "EPERM", "EACCES", "ENOTSUP", "ENOSYS", "EMLINK"]);
+
+async function cloneBaseComponentTree({
+  donorDir, destDir, component, platform, io, execFileImpl, useFileAdapters,
+}: {
+  donorDir: string;
+  destDir: string;
+  component: StarRuntimeBaseComponent;
+  platform: NodeJS.Platform;
+  io: StarInstallerFs;
+  execFileImpl: StarInstallerExecFile;
+  useFileAdapters: boolean;
+}): Promise<void> {
+  if (!isBaseComponent(component)) throw new Error("Invalid Star runtime base component");
+  const src = join(donorDir, component);
+  const dst = join(destDir, component);
+  if (!isPathInside(donorDir, src) || !isPathInside(destDir, dst) || !(await isRealDirectory(io, src))) {
+    throw new Error(`Invalid Star runtime base directory: ${component}`);
+  }
+
+  if (platform === "darwin" && !useFileAdapters) {
+    await assertNoSymlinks(io, src);
+    try {
+      await runExecFile(execFileImpl, "/bin/cp", ["-cRp", src, dst]);
+    } catch {
+      await io.rm(dst, { recursive: true, force: true });
+      await runExecFile(execFileImpl, "/bin/cp", ["-pR", src, dst]);
+    }
+    return;
+  }
+
+  let useHardlinks = true;
+  async function cloneDirectory(source: string, destination: string): Promise<void> {
+    await io.mkdir(destination, { recursive: false });
+    for (const name of await io.readdir(source)) {
+      const sourceEntry = join(source, name);
+      const destEntry = join(destination, name);
+      const stats = await io.lstat(sourceEntry);
+      if (stats.isSymbolicLink() || (!stats.isDirectory() && !stats.isFile())) {
+        throw new Error(`Invalid entry in Star runtime base component: ${component}/${name}`);
+      }
+      if (stats.isDirectory()) {
+        await cloneDirectory(sourceEntry, destEntry);
+        continue;
+      }
+      if (useHardlinks) {
+        try {
+          await io.link(sourceEntry, destEntry);
+          continue;
+        } catch (error) {
+          if (!LINK_FALLBACK_CODES.has(errorCode(error))) throw error;
+          useHardlinks = false;
+        }
+      }
+      await io.copyFile(sourceEntry, destEntry);
+    }
+  }
+  await cloneDirectory(src, dst);
 }
 
 /**
@@ -1048,106 +1263,127 @@ export async function installStarRuntime(
   const releasesDir = join(options.runtimeRoot, "releases");
   const releaseDir = join(releasesDir, options.version);
   const tmpDir = join(options.runtimeRoot, "tmp");
-  const suffix = randomSuffix();
-  const archiveKind = resolveArchiveKind(options.target);
-  const archivePath = join(tmpDir, `star-runtime-${options.version}-${suffix}.${archiveKind}`);
-  const extractDir = join(tmpDir, `star-runtime-${options.version}-${suffix}`);
+  const execFileImpl = options.execFileImpl ?? defaultExecFile;
+
+  async function installArchive(update?: { overlay: StarRuntimeOverlayTarget; donorDir: string }) {
+    const target = update?.overlay ?? options.target;
+    const suffix = randomSuffix();
+    const kind = resolveArchiveKind(target);
+    const extractDir = join(tmpDir, `star-runtime-${options.version}-${suffix}`);
+    const archivePath = `${extractDir}.${kind}`;
+    const downloadMessage = `Downloading Star runtime v${options.version}${update ? " incremental update" : ""}…`;
+    const downloading = (percent: number | null) => report({
+      stage: "downloading", percent, message: downloadMessage, version: options.version,
+    });
+
+    try {
+      downloading(0);
+      await downloadAndVerifyStarRuntime({
+        url: target.url,
+        serverUrl: options.serverUrl,
+        allowSelfSignedCert: options.allowSelfSignedCert,
+        expectedSha256: target.sha256,
+        expectedSize: target.size,
+        destinationPath: archivePath,
+        openStreamImpl: options.openStreamImpl,
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        ...(options.signaturePublicKeyPem && target.signature
+          ? { signatureBase64: target.signature, publicKeyPem: options.signaturePublicKeyPem }
+          : {}),
+        onProgress: ({ percent }) => downloading(percent),
+      });
+      report({
+        stage: "verifying",
+        percent: 100,
+        message: "Verifying the Star runtime checksum…",
+        version: options.version,
+      });
+      report({
+        stage: "extracting",
+        percent: null,
+        message: update ? "Extracting Star runtime update…" : "Extracting the Star runtime…",
+        version: options.version,
+      });
+      const extractOptions = { platform, kind, execFileImpl };
+      await extractArchiveTree(
+        archivePath, extractDir, extractOptions, io,
+        update ? inspectOverlayArchiveEntries : inspectArchiveEntries,
+      );
+
+      if (update) {
+        const entries = await io.readdir(extractDir);
+        if (!entries.every((name) => STAR_RUNTIME_OVERLAY_COMPONENTS.has(name))) {
+          throw new Error("The extracted update contains an unexpected component");
+        }
+        const { manifest } = await readReleaseMetadata(io, extractDir);
+        if (manifest.version !== options.version || manifest.baseKey !== update.overlay.baseKey ||
+            manifest.baseComponents?.join(",") !== update.overlay.baseComponents.join(",")) {
+          throw new Error("The extracted update does not match the announced version and base");
+        }
+        report({
+          stage: "extracting",
+          percent: null,
+          message: "Assembling Star runtime from local base…",
+          version: options.version,
+        });
+        for (const component of update.overlay.baseComponents) {
+          await cloneBaseComponentTree({
+            donorDir: update.donorDir, destDir: extractDir, component, platform, io, execFileImpl,
+            useFileAdapters: Boolean(options.fs?.link || options.fs?.copyFile),
+          });
+        }
+      }
+      const { manifest } = await readReleaseManifest(io, extractDir);
+      if (manifest.version !== options.version) {
+        throw new Error("The extracted runtime does not match the announced version");
+      }
+
+      report({
+        stage: "switching",
+        percent: null,
+        message: "Switching to the new Star runtime…",
+        version: options.version,
+      });
+      const previous = await readStarRuntimeCurrent(options.runtimeRoot, options.fs);
+      const pointer: StarRuntimeCurrentPointer = {
+        schemaVersion: 1,
+        version: options.version,
+        runtimeDir: releaseDir,
+        sha256: options.target.sha256,
+        installedAt: now().toISOString(),
+      };
+      if (previous) {
+        pointer.previousVersion = previous.version;
+        pointer.previousRuntimeDir = previous.runtimeDir;
+        pointer.previousSha256 = previous.sha256;
+      }
+      await activateStarRuntimeRelease(io, options.runtimeRoot, extractDir, pointer, suffix);
+      return pointer;
+    } finally {
+      await io.rm(archivePath, { force: true }).catch(() => undefined);
+      await io.rm(extractDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
 
   try {
     await io.mkdir(releasesDir, { recursive: true, mode: 0o700 });
     await io.mkdir(tmpDir, { recursive: true, mode: 0o700 });
 
-    report({
-      stage: "downloading",
-      percent: 0,
-      message: `Downloading Star runtime v${options.version}…`,
-      version: options.version,
-    });
-    await downloadAndVerifyStarRuntime({
-      url: options.target.url,
-      serverUrl: options.serverUrl,
-      allowSelfSignedCert: options.allowSelfSignedCert,
-      expectedSha256: options.target.sha256,
-      expectedSize: options.target.size,
-      destinationPath: archivePath,
-      openStreamImpl: options.openStreamImpl,
-      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-      ...(options.signaturePublicKeyPem && options.target.signature
-        ? {
-            signatureBase64: options.target.signature,
-            publicKeyPem: options.signaturePublicKeyPem,
-          }
-        : {}),
-      onProgress: ({ percent }) =>
-        report({
-          stage: "downloading",
-          percent,
-          message: `Downloading Star runtime v${options.version}…`,
-          version: options.version,
-        }),
-    });
-
-    report({
-      stage: "verifying",
-      percent: 100,
-      message: "Verifying the Star runtime checksum…",
-      version: options.version,
-    });
-
-    report({
-      stage: "extracting",
-      percent: null,
-      message: "Extracting the Star runtime…",
-      version: options.version,
-    });
-    const extracted = await extractStarRuntimeArchive(archivePath, extractDir, {
-      platform,
-      kind: archiveKind,
-      ...(options.execFileImpl ? { execFileImpl: options.execFileImpl } : {}),
-      fs: io,
-    });
-    if (extracted.manifest.version !== options.version) {
-      throw new Error("The extracted runtime does not match the announced version");
+    let pointer: StarRuntimeCurrentPointer | undefined;
+    const overlay = options.target.overlay;
+    if (overlay) {
+      const previous = await readStarRuntimeCurrent(options.runtimeRoot, options.fs);
+      const base = await findMatchingStarRuntimeBase({ previous, overlay, releasesDir, io });
+      if (base) {
+        try {
+          pointer = await installArchive({ overlay, donorDir: base.donorDir });
+        } catch {
+          // The full archive can repair an unusable overlay or local base.
+        }
+      }
     }
-
-    report({
-      stage: "switching",
-      percent: null,
-      message: "Switching to the new Star runtime…",
-      version: options.version,
-    });
-
-    const previous = await readStarRuntimeCurrent(options.runtimeRoot, options.fs);
-    const backupDir = `${releaseDir}.bak-${suffix}`;
-    let movedExisting = false;
-    try {
-      await io.lstat(releaseDir);
-      await io.rename(releaseDir, backupDir);
-      movedExisting = true;
-    } catch (error) {
-      if (errorCode(error) !== "ENOENT") throw error;
-    }
-    try {
-      await io.rename(extractDir, releaseDir);
-    } catch (error) {
-      if (movedExisting) await io.rename(backupDir, releaseDir).catch(() => undefined);
-      throw error;
-    }
-    if (movedExisting) await io.rm(backupDir, { recursive: true, force: true });
-
-    const pointer: StarRuntimeCurrentPointer = {
-      schemaVersion: 1,
-      version: options.version,
-      runtimeDir: releaseDir,
-      sha256: options.target.sha256,
-      installedAt: now().toISOString(),
-    };
-    if (previous) {
-      pointer.previousVersion = previous.version;
-      pointer.previousRuntimeDir = previous.runtimeDir;
-      pointer.previousSha256 = previous.sha256;
-    }
-    await writeCurrentPointer(io, options.runtimeRoot, pointer);
+    const installMode = pointer ? "overlay" : "full";
+    pointer ??= await installArchive();
 
     report({
       stage: "ready",
@@ -1155,7 +1391,7 @@ export async function installStarRuntime(
       message: `Star runtime v${options.version} is ready.`,
       version: options.version,
     });
-    return { ok: true, pointer };
+    return { ok: true, pointer, installMode };
   } catch (error) {
     report({
       stage: "error",
@@ -1164,10 +1400,38 @@ export async function installStarRuntime(
       version: options.version,
     });
     return { ok: false, error: errorMessage(error) };
-  } finally {
-    await io.rm(archivePath, { force: true }).catch(() => undefined);
-    await io.rm(extractDir, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+async function activateStarRuntimeRelease(
+  io: StarInstallerFs,
+  runtimeRoot: string,
+  extractDir: string,
+  pointer: StarRuntimeCurrentPointer,
+  suffix: string,
+): Promise<void> {
+  const releaseDir = pointer.runtimeDir;
+  const backupDir = `${releaseDir}.bak-${suffix}`;
+  let movedExisting = false;
+  try {
+    await io.rename(releaseDir, backupDir);
+    movedExisting = true;
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+  }
+  try {
+    await io.rename(extractDir, releaseDir);
+    try {
+      await writeCurrentPointer(io, runtimeRoot, pointer);
+    } catch (error) {
+      await io.rename(releaseDir, extractDir);
+      throw error;
+    }
+  } catch (error) {
+    if (movedExisting) await io.rename(backupDir, releaseDir);
+    throw error;
+  }
+  if (movedExisting) await io.rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
 }
 
 async function releaseDirIsValid(
