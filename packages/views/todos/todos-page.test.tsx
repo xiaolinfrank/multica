@@ -865,6 +865,58 @@ describe("TodosPage", () => {
       }),
     );
   });
+
+  it("renders prominent direct open-issue buttons on bound todo rows without expanding the row", async () => {
+    apiMock.listTodos.mockResolvedValue({
+      todos: [
+        todo({
+          id: "todo-linked-issue",
+          title: "Verify protocol amendment",
+          linked_issue_id: "issue-1",
+          linked_issue_identifier: "ACME-42",
+          linked_issue_title: "Finalize protocol amendment",
+          source_comment_id: "comment-9",
+        }),
+        todo({
+          id: "todo-promoted-issue",
+          title: "Track vendor sign-off",
+          promoted_issue_id: "issue-2",
+          promoted_issue_identifier: "ACME-99",
+          promoted_issue_title: "Vendor sign-off",
+          assignee_user_id: COLLEAGUE,
+          assignee_user_ids: [COLLEAGUE],
+          assignees: [{ user_id: COLLEAGUE, completed_at: null, completed_by_type: null, completed_by_id: null }],
+          creator_id: COLLEAGUE,
+        }),
+      ],
+      total: 2,
+      has_more: false,
+      counts: SUMMARY,
+    });
+
+    renderPage();
+    await screen.findByText("Verify protocol amendment");
+
+    const linkedRow = document.querySelector('[data-todo-row="todo-linked-issue"]') as HTMLElement;
+    const openLinked = within(linkedRow).getByTestId("todo-open-issue-linked");
+    expect(openLinked.getAttribute("href")).toBe("/acme/issues/ACME-42#comment-comment-9");
+    expect(openLinked.textContent).toContain("Open ACME-42");
+
+    // Clicking the direct open-issue button does not expand the inline editor.
+    fireEvent.click(openLinked);
+    expect(linkedRow.getAttribute("data-todo-expanded")).toBe("false");
+
+    // Promoted issue button also renders prominently even on rows the viewer cannot edit.
+    const promotedRow = document.querySelector('[data-todo-row="todo-promoted-issue"]') as HTMLElement;
+    const openPromoted = within(promotedRow).getByTestId("todo-open-issue-promoted");
+    expect(openPromoted.getAttribute("href")).toBe("/acme/issues/ACME-99");
+    expect(openPromoted.textContent).toContain("Open ACME-99");
+
+    // Expanding read-only row keeps a prominent open-issue button in the footer.
+    fireEvent.click(within(promotedRow).getByText("Track vendor sign-off"));
+    const expandedPromoted = await within(promotedRow).findByTestId("todo-expanded-open-issue-promoted");
+    expect(expandedPromoted.getAttribute("href")).toBe("/acme/issues/ACME-99");
+  });
 });
 
 describe("multi-assignee todo helpers", () => {

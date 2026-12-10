@@ -34,7 +34,8 @@
     "overdue": "Overdue: {{date}}",
     "priority": "Priority: {{priority}}",
     "signoff_progress": "{{completed}} of {{total}} signed off",
-    "progress": "{{completed}}/{{total}}"
+    "progress": "{{completed}}/{{total}}",
+    "open_issue": "Open {{identifier}}"
   },
   "priority": {
     "low": "Low",

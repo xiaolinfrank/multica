@@ -34,7 +34,8 @@
     "overdue": "已逾期，截止日期为 {{date}}",
     "priority": "优先级：{{priority}}",
     "signoff_progress": "{{total}} 人中已有 {{completed}} 人确认完成",
-    "progress": "{{completed}}/{{total}}"
+    "progress": "{{completed}}/{{total}}",
+    "open_issue": "打开 {{identifier}}"
   },
   "priority": {
     "low": "低",

@@ -113,7 +113,22 @@ export function TodoRow({
 
   const dueLabel = formatDateOnly(todo.due_date, { month: "short", day: "numeric" }, locale);
   const overdue = todo.status === "open" && isPastDateOnly(todo.due_date);
-  const issueLabel = hideLinkedIssue ? null : todo.linked_issue_identifier || todo.linked_issue_title;
+  const targetIssueId = hideLinkedIssue
+    ? todo.promoted_issue_id && todo.promoted_issue_id !== todo.linked_issue_id
+      ? todo.promoted_issue_id
+      : null
+    : todo.linked_issue_id || todo.promoted_issue_id;
+  const targetIssueIdentifier = hideLinkedIssue
+    ? todo.promoted_issue_id && todo.promoted_issue_id !== todo.linked_issue_id
+      ? todo.promoted_issue_identifier || todo.promoted_issue_title
+      : null
+    : todo.linked_issue_id
+      ? todo.linked_issue_identifier || todo.linked_issue_title
+      : todo.promoted_issue_identifier || todo.promoted_issue_title;
+  const targetIssueRouteRef = targetIssueId
+    ? (todo.linked_issue_id === targetIssueId ? todo.linked_issue_identifier : todo.promoted_issue_identifier) || targetIssueId
+    : null;
+  const issueLabel = targetIssueIdentifier;
   const project = findProject(projects, todo.project_id);
   const nodeLabel = referenceLabel(todo.linked_cockpit_node_code, todo.linked_cockpit_node_name);
   const workItemLabel = referenceLabel(todo.linked_work_item_code, todo.linked_work_item_name);
@@ -125,7 +140,7 @@ export function TodoRow({
   const scopeLabel = (independentNode && nodeLabel) || workItemLabel ||
     (scopeTitle && referenceLabel(todo.linked_cockpit_node_code, scopeTitle)) || nodeLabel;
   const priority = todoDisplayPriority(todo.priority);
-  const metadataVisible = Boolean(dueLabel || priority !== "none" || todo.visibility === "private" || multiAssignee || issueLabel || scopeLabel);
+  const metadataVisible = Boolean(dueLabel || priority !== "none" || todo.visibility === "private" || multiAssignee || scopeLabel);
 
   const row = (
     <View className="flex-row items-start bg-background pr-3">
@@ -190,11 +205,32 @@ export function TodoRow({
                 {t("row.progress", { defaultValue: "{{completed}}/{{total}}", completed, total })}
               </Text>
             ) : null}
-            {issueLabel ? <TodoReferenceChip label={issueLabel} /> : null}
             {scopeLabel ? <TodoReferenceChip label={scopeLabel} /> : null}
           </View>
         ) : null}
       </Pressable>
+      {wsSlug && targetIssueRouteRef ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("row.open_issue", {
+            defaultValue: "Open {{identifier}}",
+            identifier: issueLabel ?? "",
+          })}
+          onPress={() => {
+            const highlight = todo.linked_issue_id === targetIssueId ? (todo.source_comment_id ?? undefined) : undefined;
+            router.push({
+              pathname: "/[workspace]/issue/[id]",
+              params: { workspace: wsSlug, id: targetIssueRouteRef, ...(highlight ? { highlight, h: String(Date.now()) } : {}) },
+            });
+          }}
+          className="ml-2 mt-2 shrink-0 flex-row items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-2 py-1 active:opacity-75"
+        >
+          <Text className="max-w-28 text-xs font-medium text-primary" numberOfLines={1}>
+            {t("row.open_issue", { defaultValue: "Open {{identifier}}", identifier: issueLabel ?? "" })}
+          </Text>
+          <Image source="sf:arrow.up.right" tintColor={colors.primary} style={{ width: 11, height: 11 }} />
+        </Pressable>
+      ) : null}
     </View>
   );
 

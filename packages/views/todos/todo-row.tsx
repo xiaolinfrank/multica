@@ -365,6 +365,41 @@ export function TodoRow({
   const promotedHref = todo.promoted_issue_id
     ? p.issueDetail(issueRouteRef({ id: todo.promoted_issue_id, identifier: todo.promoted_issue_identifier }))
     : null;
+  const linkedIssueLabel = todo.linked_issue_identifier ?? todo.linked_issue_title ?? "";
+  const promotedIssueLabel = todo.promoted_issue_identifier ?? todo.promoted_issue_title ?? "";
+  const buildIssueAction = (
+    key: "linked" | "promoted",
+    href: string,
+    identifier: string,
+    issueTitle: string | null | undefined,
+  ) => {
+    const label = identifier
+      ? t(($) => $.row.open_issue, { identifier })
+      : t(($) => $.promote.open);
+    return {
+      key,
+      href,
+      label,
+      ariaLabel: label,
+      title: issueTitle || identifier || label,
+    };
+  };
+  const rowIssueActions = [
+    linkedHref && !compact
+      ? buildIssueAction("linked", linkedHref, linkedIssueLabel, todo.linked_issue_title)
+      : null,
+    promotedHref && todo.promoted_issue_id !== todo.linked_issue_id
+      ? buildIssueAction("promoted", promotedHref, promotedIssueLabel, todo.promoted_issue_title)
+      : null,
+  ].filter((action): action is NonNullable<typeof action> => action !== null);
+  const expandedIssueActions = [
+    linkedHref
+      ? buildIssueAction("linked", linkedHref, linkedIssueLabel, todo.linked_issue_title)
+      : null,
+    promotedHref && todo.promoted_issue_id !== todo.linked_issue_id
+      ? buildIssueAction("promoted", promotedHref, promotedIssueLabel, todo.promoted_issue_title)
+      : null,
+  ].filter((action): action is NonNullable<typeof action> => action !== null);
 
   const hasCollapsedMeta =
     progress.isMulti ||
@@ -376,9 +411,7 @@ export function TodoRow({
     !!workItemLabel ||
     !!cockpitNodeLabel ||
     todo.visibility === "private" ||
-    (!creatorIsAssignee && !!creatorName) ||
-    !!linkedHref ||
-    !!promotedHref;
+    (!creatorIsAssignee && !!creatorName);
 
   const linkedIssueValue = todo.linked_issue_id
     ? {
@@ -571,6 +604,27 @@ export function TodoRow({
                   {todo.title}
                 </span>
 
+                {!expanded && rowIssueActions.length > 0 ? (
+                  <div
+                    onClick={(event) => event.stopPropagation()}
+                    className="-my-0.5 flex shrink-0 items-center gap-1"
+                  >
+                    {rowIssueActions.map((action) => (
+                      <AppLink
+                        key={action.key}
+                        href={action.href}
+                        title={action.title}
+                        aria-label={action.ariaLabel}
+                        data-testid={`todo-open-issue-${action.key}`}
+                        className="inline-flex h-6 max-w-44 items-center gap-1 rounded-md border border-brand/30 bg-brand/10 px-2 text-micro font-medium text-brand transition-colors hover:border-brand/50 hover:bg-brand/15 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+                      >
+                        <span className="truncate">{action.label}</span>
+                        <ArrowUpRight aria-hidden className="size-3 shrink-0" />
+                      </AppLink>
+                    ))}
+                  </div>
+                ) : null}
+
                 {!expanded && canComplete ? (
                   <div
                     onClick={(event) => event.stopPropagation()}
@@ -663,29 +717,6 @@ export function TodoRow({
                   ) : null}
                   {!creatorIsAssignee && creatorName ? (
                     <TodoCreatorChip name={creatorName} fromAgent={fromAgent} />
-                  ) : null}
-                  {linkedHref ? (
-                    <AppLink
-                      href={linkedHref}
-                      onClick={(event) => event.stopPropagation()}
-                      aria-label={t(($) => $.row.open_issue, {
-                        identifier: todo.linked_issue_identifier ?? todo.linked_issue_title ?? "",
-                      })}
-                      className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground hover:text-foreground"
-                    >
-                      <ArrowUpRight aria-hidden className="size-3" />
-                      {todo.linked_issue_identifier ?? todo.linked_issue_title ?? ""}
-                    </AppLink>
-                  ) : null}
-                  {promotedHref ? (
-                    <AppLink
-                      href={promotedHref}
-                      onClick={(event) => event.stopPropagation()}
-                      className="inline-flex items-center gap-1 rounded-md bg-brand/10 px-1.5 py-0.5 text-micro text-brand hover:bg-brand/15"
-                    >
-                      <ArrowUpRight aria-hidden className="size-3" />
-                      {t(($) => $.row.promoted_issue, { identifier: todo.promoted_issue_identifier ?? "" })}
-                    </AppLink>
                   ) : null}
                 </div>
               ) : null}
@@ -814,27 +845,19 @@ export function TodoRow({
                   </div>
 
                   <div className="flex items-center gap-1">
-                    {linkedHref ? (
+                    {expandedIssueActions.map((action) => (
                       <AppLink
-                        href={linkedHref}
-                        aria-label={t(($) => $.row.open_issue, {
-                          identifier: todo.linked_issue_identifier ?? todo.linked_issue_title ?? "",
-                        })}
-                        className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-caption text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                        key={action.key}
+                        href={action.href}
+                        title={action.title}
+                        aria-label={action.ariaLabel}
+                        data-testid={`todo-expanded-open-issue-${action.key}`}
+                        className="inline-flex h-6 max-w-44 items-center gap-1 rounded-md border border-brand/30 bg-brand/10 px-2 text-caption font-medium text-brand transition-colors hover:border-brand/50 hover:bg-brand/15 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
                       >
-                        <ArrowUpRight aria-hidden className="size-3" />
-                        <span>{t(($) => $.promote.open)}</span>
+                        <span className="truncate">{action.label}</span>
+                        <ArrowUpRight aria-hidden className="size-3 shrink-0" />
                       </AppLink>
-                    ) : null}
-                    {promotedHref ? (
-                      <AppLink
-                        href={promotedHref}
-                        className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-caption text-brand transition-colors hover:bg-brand/10"
-                      >
-                        <ArrowUpRight aria-hidden className="size-3" />
-                        <span>{t(($) => $.row.promoted_issue, { identifier: todo.promoted_issue_identifier ?? "" })}</span>
-                      </AppLink>
-                    ) : null}
+                    ))}
                     {onPromote && !todo.promoted_issue_id ? (
                       <Button
                         type="button"
@@ -916,19 +939,25 @@ export function TodoRow({
                     {!creatorIsAssignee && creatorName ? (
                       <TodoCreatorChip name={creatorName} fromAgent={fromAgent} />
                     ) : null}
-                    {linkedHref ? (
-                      <AppLink
-                        href={linkedHref}
-                        className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground hover:text-foreground"
-                      >
-                        <ArrowUpRight aria-hidden className="size-3" />
-                        {todo.linked_issue_identifier ?? todo.linked_issue_title ?? ""}
-                      </AppLink>
-                    ) : null}
                   </div>
-                  <Button type="button" variant="ghost" size="xs" onClick={() => onExpandChange(false)}>
-                    {t(($) => $.row.dismiss_pinned)}
-                  </Button>
+                  <div className="flex items-center gap-1">
+                    {expandedIssueActions.map((action) => (
+                      <AppLink
+                        key={action.key}
+                        href={action.href}
+                        title={action.title}
+                        aria-label={action.ariaLabel}
+                        data-testid={`todo-expanded-open-issue-${action.key}`}
+                        className="inline-flex h-6 max-w-44 items-center gap-1 rounded-md border border-brand/30 bg-brand/10 px-2 text-caption font-medium text-brand transition-colors hover:border-brand/50 hover:bg-brand/15 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+                      >
+                        <span className="truncate">{action.label}</span>
+                        <ArrowUpRight aria-hidden className="size-3 shrink-0" />
+                      </AppLink>
+                    ))}
+                    <Button type="button" variant="ghost" size="xs" onClick={() => onExpandChange(false)}>
+                      {t(($) => $.row.dismiss_pinned)}
+                    </Button>
+                  </div>
                 </div>
               </div>
             )}
