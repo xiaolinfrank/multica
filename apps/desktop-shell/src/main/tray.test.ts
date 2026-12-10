@@ -73,6 +73,27 @@ describe("formatInboxMenuLabel", () => {
 });
 
 describe("buildTrayMenuTemplate", () => {
+  it("tracks the floating window toggle and availability only when Star is enabled", () => {
+    const toggleStarFloating = vi.fn();
+    const menu = (enabled: boolean, available: boolean, starEnabled = true) => buildTrayMenuTemplate({
+      appName: "BayClaw",
+      unreadCount: 0,
+      configured: true,
+      starEnabled,
+      starFloating: { enabled, available },
+      actions: { ...createActions(), toggleStarFloating },
+    });
+    expect(labelled(menu(false, false), "星舵浮窗不可用").enabled).toBe(false);
+    const show = labelled(menu(false, true), "显示星舵浮窗");
+    const hide = labelled(menu(true, true), "隐藏星舵浮窗");
+    expect(show.enabled).toBe(true);
+    expect(hide.enabled).toBe(true);
+    invoke(show);
+    invoke(hide);
+    expect(toggleStarFloating).toHaveBeenCalledTimes(2);
+    expect(menu(false, true, false).some((item) => item.label?.includes("星舵浮窗"))).toBe(false);
+  });
+
   it("lists open, inbox, update, settings, and quit in order", () => {
     const template = buildTrayMenuTemplate({
       appName: "BayClaw",

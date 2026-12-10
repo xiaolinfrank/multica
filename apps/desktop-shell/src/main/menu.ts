@@ -14,6 +14,7 @@ export interface ApplicationMenuActions {
   copyShareUrl?: () => void;
   openCurrentPageInBrowser: () => void;
   selectView?: (view: DesktopViewId) => void;
+  toggleStarFloating?: () => void;
   newTab?: () => void;
   closeActiveTabOrWindow?: () => void;
   reopenClosedTab?: () => void;
@@ -25,13 +26,11 @@ export interface BuildApplicationMenuOptions {
   platform: NodeJS.Platform;
   appName: string;
   starEnabled?: boolean;
+  starFloating?: { enabled: boolean; available: boolean };
   actions: ApplicationMenuActions;
 }
 
-function viewMenu(
-  actions: ApplicationMenuActions,
-  starEnabled?: boolean,
-): MenuItemConstructorOptions {
+function viewMenu({ actions, starEnabled, starFloating }: BuildApplicationMenuOptions): MenuItemConstructorOptions {
   const viewItems: MenuItemConstructorOptions[] = [];
   if (actions.selectView) {
     const select = actions.selectView;
@@ -47,9 +46,18 @@ function viewMenu(
         accelerator: "CmdOrCtrl+2",
         click: () => select("bayclaw"),
       },
-      { type: "separator" },
     );
   }
+  if (starEnabled !== false && starFloating && actions.toggleStarFloating) {
+    viewItems.push({
+      label: "Star Floating Orb",
+      type: "checkbox",
+      checked: starFloating.enabled,
+      enabled: starFloating.enabled || starFloating.available,
+      click: () => actions.toggleStarFloating?.(),
+    });
+  }
+  if (viewItems.length > 0) viewItems.push({ type: "separator" });
   return {
     label: "View",
     submenu: [
@@ -246,7 +254,7 @@ export function buildApplicationMenuTemplate(
   return [
     appMenu(isMac, appName, actions),
     { role: "editMenu" },
-    viewMenu(actions, options.starEnabled),
+    viewMenu(options),
     navigateMenu(isMac, actions),
     ...(tabs ? [tabs] : []),
     { role: "windowMenu" },

@@ -81,6 +81,14 @@ segmented switcher provides access to both destinations in the same window.
   status screen (`未安装` / `正在安装` / `正在启动` / `连接失败` / `已停止`) with
   one-click install, attach, retry, rollback, and "open Team Space" actions.
 
+### Star floating orb and chat
+
+With a signed-in local Star runtime that supports floating windows v2, enable
+**Star Floating Orb** from the View menu or **显示星舵浮窗** from the tray. Drag the
+orb to move it, click it to open chat nearby, or right-click it for Star actions.
+The frameless chat can be moved by its header and resized. Collapse chat to
+return to the orb and keep the conversation open for the next click.
+
 ### Managed Star runtime layout
 
 ```text
