@@ -1,7 +1,7 @@
 {
   "name": "@bayclaw/desktop-shell",
   "productName": "BayClaw",
-  "version": "0.5.19",
+  "version": "0.5.20",
   "private": true,
   "description": "Lightweight remote-loading Electron desktop shell for BayClaw with native macOS/Windows NAS folder opening.",
   "author": "BayClaw",
