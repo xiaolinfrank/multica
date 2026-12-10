@@ -631,8 +631,8 @@ export function renderSetupPageHtml(): string {
               <label for="star-mode">
                 <span class="label-text">Mode · 运行模式</span>
                 <select id="star-mode" name="starMode">
+                  <option value="local">本机托管 · Local（推荐）</option>
                   <option value="attached">附着本机已有星舵 · Attached</option>
-                  <option value="local">本机托管 · Local</option>
                   <option value="remote">连接远端专属星舵 · Remote</option>
                 </select>
               </label>
@@ -2014,7 +2014,7 @@ export function renderSetupPageHtml(): string {
               var star = config.star;
               if (star) {
                 starEnabledInput.checked = star.enabled === true;
-                starModeInput.value = star.mode || "attached";
+                starModeInput.value = star.mode || "local";
                 starRemoteInput.value = star.remoteUrl || "";
                 starLandingInput.value = star.defaultLanding || "star";
               }

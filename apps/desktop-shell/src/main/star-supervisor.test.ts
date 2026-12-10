@@ -1,10 +1,16 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { spawn as nodeSpawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import type { StarConfig } from "../shared/types";
 import {
   DEFAULT_GATEWAY_PORT,
+  DEFAULT_HANDSHAKE_TIMEOUT_MS,
+  DEFAULT_HEALTH_TIMEOUT_MS,
+  DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS,
+  DEFAULT_WIN32_HEALTH_TIMEOUT_MS,
   DEFAULT_WORKBENCH_PORT,
+  STAR_MANAGED_PIDS_FILE,
   StarSupervisor,
   buildNativeConsoleUrl,
   buildStarChildEnv,
@@ -44,28 +50,31 @@ function fakeFs(options: {
   writeError?: Error;
 } = {}): StarSupervisorFs & { writes: Array<{ path: string; mode?: number }> } {
   const paths = options.paths ?? {};
+  const files = { ...options.files };
   const writes: Array<{ path: string; mode?: number }> = [];
   return {
     writes,
     async readFile(path) {
-      if (options.files && path in options.files) return options.files[path] as string;
+      if (path in files) return files[path] as string;
       throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
     },
-    async writeFile(path, _data, writeOptions) {
+    async writeFile(path, data, writeOptions) {
       if (options.writeError) throw options.writeError;
+      files[path] = data;
       writes.push({ path, ...(writeOptions.mode ? { mode: writeOptions.mode } : {}) });
     },
     async mkdir() {
       return undefined;
     },
-    async rename() {
-      return undefined;
+    async rename(oldPath, newPath) {
+      files[newPath] = files[oldPath] as string;
+      delete files[oldPath];
     },
-    async unlink() {
-      return undefined;
+    async unlink(path) {
+      delete files[path];
     },
     async lstat(path) {
-      const kind = paths[path] ?? (options.files && path in options.files ? "file" : undefined);
+      const kind = paths[path] ?? (path in files ? "file" : undefined);
       if (!kind) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
       return stat(kind);
     },
@@ -79,6 +88,12 @@ function jsonFetch(status = 200, body: unknown = {}): StarFetch {
     json: async () => body,
     text: async () => JSON.stringify(body),
   }));
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
 }
 
 function fakeChild(pid: number, onKill?: (signal?: string) => void): StarChildProcess {
@@ -638,6 +653,30 @@ describe("managed runtime helpers", () => {
 });
 
 describe("waitForStarHealth", () => {
+  it("provides extended startup budgets on POSIX and Windows", () => {
+    expect(DEFAULT_HEALTH_TIMEOUT_MS).toBe(90_000);
+    expect(DEFAULT_HANDSHAKE_TIMEOUT_MS).toBe(15_000);
+    expect(DEFAULT_WIN32_HEALTH_TIMEOUT_MS).toBe(180_000);
+    expect(DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS).toBe(65_000);
+  });
+
+  it.each([
+    { readyz: 500, healthz: 200, healthy: false, probes: ["/readyz"] },
+    { readyz: 404, healthz: 500, healthy: false, probes: ["/readyz", "/healthz"] },
+    { readyz: 404, healthz: 200, healthy: true, probes: ["/readyz", "/healthz"] },
+  ])("handles readiness $readyz and legacy health $healthz", async ({ readyz, healthz, healthy, probes }) => {
+    const origin = "http://127.0.0.1:19889";
+    const fetchImpl = vi.fn(async (url: string) => ({ status: url.endsWith("/readyz") ? readyz : healthz }));
+    expect(await waitForStarHealth({
+      fetchImpl,
+      urls: [`${origin}/readyz`, `${origin}/healthz`],
+      timeoutMs: 0,
+      pollIntervalMs: 1,
+      sleep: async () => undefined,
+    })).toBe(healthy);
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(probes.map((path) => `${origin}${path}`));
+  });
+
   it("succeeds as soon as a URL answers", async () => {
     const fetchImpl = jsonFetch(200);
     const ok = await waitForStarHealth({
@@ -843,6 +882,214 @@ describe("StarSupervisor", () => {
     expect(status.state).toBe("running");
     expect(status.mode).toBe("local");
     expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("attaches automatically when a custom directory contains only an external instance", async () => {
+    const instanceDir = "/tmp/external-star";
+    const spawn = vi.fn();
+    const supervisor = new StarSupervisor({
+      fs: fakeFs({ files: {
+        [`${instanceDir}/config/instance.json`]: JSON.stringify({ ports: { workbench: 4400 } }),
+      } }),
+      fetchImpl: jsonFetch(200),
+      spawn,
+    });
+
+    expect(await supervisor.start(baseStar({ instanceDir }), { serverUrl: "https://bayclaw.example.com" }))
+      .toMatchObject({ state: "running", mode: "local", entryUrl: "http://127.0.0.1:4400" });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(supervisor.getHostAuthToken()).toBeNull();
+  });
+
+  it("cleans up verified managed PIDs before starting and skips recycled PIDs", async () => {
+    const homeDir = "/Users/example";
+    const instanceDir = resolveManagedStarDir({ platform: "darwin", homeDir });
+    const pidFile = `${instanceDir}/private/${STAR_MANAGED_PIDS_FILE}`;
+    const staleGateway = 62_000;
+    const recycledWorkbench = 62_001;
+    const fs = fakeFs({
+      files: {
+        [pidFile]: JSON.stringify({ schemaVersion: 1, ownerPid: 61_000, gatewayPid: staleGateway, workbenchPid: recycledWorkbench }),
+        [`${instanceDir}/config/ports.json`]: JSON.stringify({ gateway: 5401, workbench: 5400 }),
+      },
+      paths: runtimePaths(instanceDir),
+    });
+    const inspectProcessCommand = vi.fn(async (pid: number) =>
+      pid === staleGateway ? `${instanceDir}/current/openclaw gateway` : "/usr/bin/unrelated",
+    );
+    const killTree = vi.fn();
+    let clock = 0;
+    let pid = 63_000;
+    const spawn = vi.fn(() => {
+      expect(killTree).toHaveBeenCalledWith(staleGateway, { platform: "darwin", force: true, signal: "SIGKILL" });
+      return fakeChild(pid++);
+    });
+    const supervisor = new StarSupervisor({
+      fs, homeDir, platform: "darwin", spawn, inspectProcessCommand, killTree,
+      fetchImpl: jsonFetch(200),
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+    });
+
+    expect(await supervisor.start(baseStar(), { serverUrl: "https://bayclaw.example.com" }))
+      .toMatchObject({ state: "running", gatewayPort: 5401, workbenchPort: 5400 });
+    expect(inspectProcessCommand).toHaveBeenCalledWith(recycledWorkbench);
+    expect(killTree.mock.calls).toEqual([
+      [staleGateway, { platform: "darwin", force: false, signal: "SIGTERM" }],
+      [staleGateway, { platform: "darwin", force: true, signal: "SIGKILL" }],
+    ]);
+    expect(JSON.parse(await fs.readFile(pidFile, "utf8"))).toMatchObject({
+      schemaVersion: 1, ownerPid: process.pid, gatewayPid: 63_000, workbenchPid: 63_001,
+      gatewayPort: 5401, workbenchPort: 5400, updatedAt: expect.any(String),
+    });
+    expect(fs.writes.filter(({ path }) => path.startsWith(pidFile)).map(({ mode }) => mode)).toEqual([0o600, 0o600]);
+    await supervisor.stop({ timeoutMs: 0 });
+    await expect(fs.readFile(pidFile, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("rejects an occupied port before spawning, even when the listener returns 500", async () => {
+    const instanceDir = "/tmp/star";
+    const spawn = vi.fn();
+    let clock = 0;
+    const fetchImpl: StarFetch = vi.fn(async (url) => {
+      expect(new URL(url).pathname).toBe("/");
+      if (url.includes(`:${DEFAULT_WORKBENCH_PORT}/`)) throw new Error("ECONNREFUSED");
+      return { status: 500 };
+    });
+    const supervisor = new StarSupervisor({
+      fs: fakeFs({ paths: runtimePaths(instanceDir) }), spawn, fetchImpl,
+      skipPortReleaseWait: false,
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+    });
+
+    expect(await supervisor.start(baseStar({ instanceDir }), { serverUrl: "https://bayclaw.example.com" }))
+      .toMatchObject({ state: "error", error: expect.stringContaining(String(DEFAULT_GATEWAY_PORT)) });
+    expect(clock).toBe(4_000);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(supervisor.getHostAuthToken()).toBeNull();
+  });
+
+  it("rechecks the workbench port after the gateway becomes ready", async () => {
+    const instanceDir = "/tmp/star";
+    const spawn = vi.fn(() => fakeChild(61_050));
+    const killTree = vi.fn();
+    let clock = 0;
+    let gatewayReady = false;
+    const fetchImpl: StarFetch = async (url) => {
+      if (url.endsWith("/readyz")) {
+        gatewayReady = true;
+        return { status: 200 };
+      }
+      if (gatewayReady && url.endsWith(`:${DEFAULT_WORKBENCH_PORT}/`)) return { status: 200 };
+      throw new Error("ECONNREFUSED");
+    };
+    const supervisor = new StarSupervisor({
+      fs: fakeFs({ paths: runtimePaths(instanceDir) }), spawn, fetchImpl, killTree,
+      skipPortReleaseWait: false,
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+    });
+
+    expect(await supervisor.start(baseStar({ instanceDir }), { serverUrl: "https://bayclaw.example.com" }))
+      .toMatchObject({ state: "error", error: expect.stringContaining(String(DEFAULT_WORKBENCH_PORT)) });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(killTree).toHaveBeenCalledWith(61_050, expect.objectContaining({ force: true }));
+  });
+
+  it.each(["/readyz", "/api/local-auth/host-handshake"])("supersedes a start with an in-flight %s request", async (blockedPath) => {
+    const instanceDir = "/tmp/star";
+    const config = baseStar({ instanceDir });
+    const server = { serverUrl: "https://bayclaw.example.com" };
+    const probeStarted = deferred<AbortSignal>();
+    const oldResponse = deferred<{ status: number }>();
+    const states: string[] = [];
+    const killed: number[] = [];
+    const children: StarChildProcess[] = [];
+    let didBlock = false;
+    const fetchImpl: StarFetch = async (url, init) => {
+      if (!didBlock && url.endsWith(blockedPath)) {
+        didBlock = true;
+        probeStarted.resolve(init?.signal as AbortSignal);
+        return oldResponse.promise;
+      }
+      return { status: 200 };
+    };
+    const supervisor = new StarSupervisor({
+      fs: fakeFs({ paths: runtimePaths(instanceDir) }), fetchImpl,
+      spawn: () => {
+        const child = fakeChild(61_100 + children.length);
+        children.push(child);
+        return child;
+      },
+      killTree: (pid) => { killed.push(pid); },
+      onStatusChange: ({ state }) => states.push(state),
+    });
+
+    const first = supervisor.start(config, server);
+    const oldSignal = await probeStarted.promise;
+    const supersededPids = children.map((child) => child.pid).reverse();
+    const second = supervisor.start(config, server);
+    expect(oldSignal.aborted).toBe(true);
+    expect((await first).state).toBe("starting");
+    expect((await second).state).toBe("running");
+    expect(children).toHaveLength(supersededPids.length + 2);
+    const token = supervisor.getHostAuthToken();
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    oldResponse.resolve({ status: 200 });
+    await oldResponse.promise;
+    expect(killed).toEqual(supersededPids);
+    expect(supervisor.getHostAuthToken()).toBe(token);
+    expect(states).not.toContain("error");
+  });
+
+  it("stops a managed start even if the health fetch never settles", async () => {
+    const instanceDir = "/tmp/star";
+    const healthStarted = deferred<void>();
+    const killTree = vi.fn();
+    const supervisor = new StarSupervisor({
+      fs: fakeFs({ paths: runtimePaths(instanceDir) }),
+      spawn: () => fakeChild(61_200),
+      fetchImpl: () => {
+        healthStarted.resolve();
+        return new Promise(() => undefined);
+      },
+      killTree,
+    });
+    const starting = supervisor.start(baseStar({ instanceDir }), { serverUrl: "https://bayclaw.example.com" });
+    await healthStarted.promise;
+    expect((await supervisor.stop()).state).toBe("stopped");
+    expect((await starting).state).toBe("starting");
+    expect(killTree).toHaveBeenCalledTimes(1);
+    expect(supervisor.getHostAuthToken()).toBeNull();
+  });
+
+  it.each([
+    { event: "exit", args: [1, null], message: "exited early (code 1)" },
+    { event: "exit", args: [null, "SIGTERM"], message: "exited early (signal SIGTERM)" },
+    { event: "error", args: [new Error("spawn ENOENT")], message: "could not start (spawn ENOENT)" },
+  ])("reports $message with a bounded stderr snippet", async ({ event, args, message }) => {
+    const instanceDir = "/tmp/star";
+    const events = new EventEmitter();
+    const stderr = new EventEmitter();
+    const child = { ...fakeChild(61_300), once: events.once.bind(events), stderr };
+    const spawn = vi.fn(() => child);
+    const diagnostic = "EADDRINUSE " + "x".repeat(300);
+    const supervisor = new StarSupervisor({
+      fs: fakeFs({ paths: runtimePaths(instanceDir) }), spawn, killTree: vi.fn(),
+      fetchImpl: () => {
+        stderr.emit("data", `${"old lines\n".repeat(300)}\n\u001b[31m${diagnostic}\u001b[0m\n\n`);
+        events.emit(event, ...args);
+        return new Promise(() => undefined);
+      },
+    });
+
+    expect(await supervisor.start(baseStar({ instanceDir }), { serverUrl: "https://bayclaw.example.com" }))
+      .toMatchObject({ state: "error", error: `Star gateway ${message}: ${diagnostic.slice(0, 240)}` });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn).toHaveBeenCalledWith(expect.any(String), ["gateway"], expect.objectContaining({
+      stdio: ["ignore", "ignore", "pipe"],
+    }));
   });
 
   it("reports stopped when an attached instance is missing", async () => {

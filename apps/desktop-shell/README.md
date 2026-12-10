@@ -77,9 +77,13 @@ segmented switcher provides access to both destinations in the same window.
   optional `runtimeManifestPath`.
 - `herdr` configuration: `enabled` and `autoDiscoverAgents`. The bundled `hc`
   binary is found through the packaged resources or `BAYCLAW_HC_BINARY_PATH`.
-- When the managed runtime is not running, the Star destination shows a local
-  status screen (`未安装` / `正在安装` / `正在启动` / `连接失败` / `已停止`) with
-  one-click install, attach, retry, rollback, and "open Team Space" actions.
+- Star installs the managed runtime automatically on first use and retries a local
+  startup error once. If an inactive attached configuration has a managed runtime
+  available, Star switches to it automatically. A failed background update rolls
+  back when a previous working release is available.
+- The local Star status screen shows startup and install progress. If recovery
+  requires input, it offers one primary action, such as retrying startup or
+  switching an inactive attachment to the managed runtime.
 
 ### Star floating orb and chat
 

@@ -44,6 +44,14 @@ describe("renderSetupPageHtml", () => {
     ]);
   });
 
+  it("recommends local management first and defaults to it when the mode is missing", () => {
+    const modeOptions = panel("star").match(/<select id="star-mode"[^>]*>([\s\S]*?)<\/select>/)?.[1] ?? "";
+    expect([...modeOptions.matchAll(/<option value="([^"]+)"/g)].map((option) => option[1]))
+      .toEqual(["local", "attached", "remote"]);
+    expect(modeOptions).toContain('本机托管 · Local（推荐）');
+    expect(html).toContain('starModeInput.value = star.mode || "local";');
+  });
+
   it("renders the permissions groups and the network warning entry point", () => {
     const permissions = panel("permissions");
     expectControls(permissions, [

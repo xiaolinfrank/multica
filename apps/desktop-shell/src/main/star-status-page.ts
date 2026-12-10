@@ -17,9 +17,6 @@ const STAR_STATUS_DARK_TOKENS = `
         --accent: #a393ff;
         --accent-strong: #b5a8ff;
         --on-accent: #171126;
-        --ok: #6ee7b7;
-        --danger: #fda4af;
-        --warn: #f5b971;
         --shadow: 0 18px 50px rgba(0, 0, 0, 0.32);
       `;
 
@@ -52,9 +49,6 @@ export function renderStarStatusPageHtml(): string {
         --accent: #5b3df5;
         --accent-strong: #4b2fd2;
         --on-accent: #ffffff;
-        --ok: #047857;
-        --danger: #be123c;
-        --warn: #92400e;
         --shadow: 0 12px 40px rgba(15, 23, 42, 0.08);
       }
       :root[data-theme="dark"] {
@@ -80,17 +74,25 @@ export function renderStarStatusPageHtml(): string {
       }
       main {
         width: 100%;
-        max-width: 520px;
-        padding: 28px;
+        max-width: 400px;
+        padding: 32px 28px;
+        text-align: center;
         border: 1px solid var(--border);
         border-radius: 16px;
         background: var(--panel);
         box-shadow: var(--shadow);
       }
-      .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+      .brand {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        margin-bottom: 20px;
+      }
       .star-logo {
-        width: 30px;
-        height: 30px;
+        width: 36px;
+        height: 36px;
         object-fit: contain;
         flex: 0 0 auto;
       }
@@ -103,59 +105,11 @@ export function renderStarStatusPageHtml(): string {
         :root:not([data-theme]) .star-logo-dark { display: block; }
       }
       h1 { margin: 0; font-size: 19px; font-weight: 600; }
-      .subtitle { margin: 0 0 22px; color: var(--muted); font-size: 12px; }
-      .state-row {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        margin-bottom: 18px;
-      }
-      .pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 4px 11px;
-        border: 1px solid var(--border);
-        border-radius: 999px;
-        background: var(--panel-2);
-        color: var(--accent);
-        font-weight: 600;
-        font-size: 12px;
-      }
-      .pill[data-tone="ok"] {
-        color: var(--ok);
-        border-color: color-mix(in srgb, var(--ok) 35%, var(--panel));
-      }
-      .pill[data-tone="danger"] {
-        color: var(--danger);
-        border-color: color-mix(in srgb, var(--danger) 35%, var(--panel));
-      }
-      .pill .dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: currentColor;
-      }
-      .version { color: var(--muted); font-size: 12px; }
-      .unified {
-        margin: -8px 0 18px;
-        color: var(--muted);
-        font-size: 12px;
-      }
-      .unified[data-tone="ok"] { color: var(--ok); }
-      .unified[data-tone="warn"] { color: var(--warn); }
-      .detail { margin: 0 0 18px; color: var(--muted); white-space: pre-wrap; }
-      .banner {
-        margin: 0 0 18px;
-        padding: 10px 12px;
-        border: 1px solid color-mix(in srgb, var(--warn) 28%, var(--panel));
-        border-radius: 10px;
-        background: color-mix(in srgb, var(--warn) 8%, var(--panel));
-        color: var(--warn);
-        font-size: 12px;
-      }
+      h2 { margin: 0; font-size: 17px; font-weight: 600; }
+      .version { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+      .detail, .feedback { margin: 6px 0 0; color: var(--muted); text-wrap: balance; }
       .progress {
-        margin: 0 0 18px;
+        margin: 18px 0 0;
         overflow: hidden;
         height: 6px;
         border-radius: 999px;
@@ -167,7 +121,7 @@ export function renderStarStatusPageHtml(): string {
         width: 0;
         border-radius: inherit;
         background: linear-gradient(90deg, var(--accent), var(--accent-strong));
-        transition: width 160ms ease-out;
+        transition: width 160ms cubic-bezier(0.23, 1, 0.32, 1);
       }
       .progress.indeterminate > span {
         width: 35%;
@@ -177,290 +131,301 @@ export function renderStarStatusPageHtml(): string {
         0% { transform: translateX(-100%); }
         100% { transform: translateX(320%); }
       }
-      @media (prefers-reduced-motion: reduce) {
-        .progress > span { transition: none; }
-        .progress.indeterminate > span { animation: none; }
-      }
-      .progress-label { margin: -10px 0 16px; color: var(--muted); font-size: 12px; }
-      .actions { display: flex; flex-direction: column; gap: 8px; }
       button {
-        padding: 10px 14px;
-        border: 1px solid var(--border);
-        border-radius: 9px;
-        background: var(--panel-2);
-        color: var(--text);
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: inherit;
         font: inherit;
-        font-weight: 600;
         cursor: pointer;
-        text-align: center;
       }
-      button:hover:not(:disabled) {
-        border-color: color-mix(in srgb, var(--text) 18%, var(--panel));
-        background: var(--panel-2);
+      button:focus-visible, summary:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
       }
-      button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       button.primary {
-        border-color: transparent;
+        margin-top: 20px;
+        min-width: 148px;
+        padding: 10px 22px;
+        border-radius: 9px;
         background: var(--accent);
         color: var(--on-accent);
+        font-weight: 600;
       }
       button.primary:hover:not(:disabled) { background: var(--accent-strong); }
-      button.secondary { background: transparent; }
       button:disabled { opacity: 0.55; cursor: default; }
-      .footer { margin: 18px 0 0; color: var(--muted); font-size: 11px; }
+      .links { margin-top: 18px; color: var(--muted); font-size: 12px; }
+      .links button:hover:not(:disabled), summary:hover { text-decoration: underline; }
+      .links button:not([hidden]) ~ button:not([hidden])::before {
+        content: "·" / "";
+        display: inline-block;
+        margin: 0 8px;
+      }
+      details { margin-top: 14px; color: var(--muted); font-size: 12px; }
+      summary { display: list-item; width: fit-content; margin: 0 auto; cursor: pointer; }
+      details::details-content {
+        block-size: 0;
+        opacity: 0;
+        overflow: clip;
+        interpolate-size: allow-keywords;
+        transition: block-size 150ms cubic-bezier(0.4, 0, 1, 1),
+          opacity 150ms cubic-bezier(0.4, 0, 1, 1), content-visibility 150ms allow-discrete;
+      }
+      details[open]::details-content {
+        block-size: auto;
+        opacity: 1;
+        transition: block-size 180ms cubic-bezier(0.23, 1, 0.32, 1),
+          opacity 180ms cubic-bezier(0.23, 1, 0.32, 1);
+      }
+      pre {
+        max-height: 160px;
+        margin: 8px 0 0;
+        padding: 10px;
+        overflow: auto;
+        overflow-wrap: anywhere;
+        border-radius: 8px;
+        background: var(--panel-2);
+        text-align: left;
+        white-space: pre-wrap;
+      }
+      pre:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+      @media (prefers-reduced-motion: reduce) {
+        .progress > span, details::details-content, details[open]::details-content { transition: none; }
+        .progress.indeterminate > span { animation: none; }
+      }
       [hidden] { display: none !important; }
     </style>
   </head>
   <body>
     <main>
       <div class="brand">
-        <img class="star-logo star-logo-light" src="${XINGDUO_MARK_LIGHT}" width="30" height="30" alt="" aria-hidden="true" draggable="false" />
-        <img class="star-logo star-logo-dark" src="${XINGDUO_MARK_DARK}" width="30" height="30" alt="" aria-hidden="true" draggable="false" />
+        <img class="star-logo star-logo-light" src="${XINGDUO_MARK_LIGHT}" width="36" height="36" alt="" aria-hidden="true" draggable="false" />
+        <img class="star-logo star-logo-dark" src="${XINGDUO_MARK_DARK}" width="36" height="36" alt="" aria-hidden="true" draggable="false" />
         <h1>星舵 Star</h1>
-      </div>
-      <p class="subtitle">本机个人助理运行时 · Local personal-assistant runtime</p>
-
-      <div class="state-row">
-        <span id="state-pill" class="pill" data-tone="idle">
-          <span class="dot" aria-hidden="true"></span>
-          <span id="state-label">未安装</span>
-        </span>
-        <span id="version" class="version"></span>
+        <span id="version" class="version" hidden></span>
       </div>
 
-      <p id="unified-auth" class="unified" role="status" hidden></p>
-
-      <p id="detail" class="detail" role="status"></p>
-      <div id="progress" class="progress" hidden><span id="progress-bar"></span></div>
-      <p id="progress-label" class="progress-label" hidden></p>
-      <p id="detected" class="banner" hidden></p>
-
-      <div class="actions">
-        <button id="install" class="primary" type="button">
-          一键下载并安装星舵运行时
-        </button>
-        <button id="attach" class="secondary" type="button" hidden>
-          附着本机已有星舵
-        </button>
-        <button id="retry" class="secondary" type="button">重试启动</button>
-        <button id="rollback" class="secondary" type="button" hidden>
-          回滚上一版本
-        </button>
-        <button id="open-bayclaw" class="secondary" type="button">前往团队空间</button>
-        <button id="open-team-login" class="secondary" type="button" hidden>
-          登录团队账号
-        </button>
-        <button id="open-settings" class="secondary" type="button">打开设置</button>
+      <div role="status">
+        <h2 id="headline">正在启动星舵…</h2>
+        <p id="detail" class="detail">正在连接本机个人助理，通常需要几秒至数十秒，请稍候。</p>
+      </div>
+      <div id="progress" class="progress indeterminate" role="progressbar" aria-labelledby="headline">
+        <span id="progress-bar"></span>
       </div>
 
-      <p class="footer">Shell-managed runtime · 页面完全本地渲染，无远程资源。</p>
+      <button id="install" class="primary" type="button" hidden>安装并启动星舵</button>
+      <button id="use-local" class="primary" type="button" hidden>切换为内置托管并启动</button>
+      <button id="retry" class="primary" type="button" hidden>重新启动</button>
+      <button id="open-team-login" class="primary" type="button" hidden>登录团队账号</button>
+      <p id="feedback" class="feedback" role="status" hidden></p>
+
+      <details id="tech-details" hidden>
+        <summary>查看技术详情</summary>
+        <pre id="tech-error"></pre>
+      </details>
+
+      <footer class="links">
+        <button id="rollback" type="button" hidden>回滚上一版本</button>
+        <button id="open-bayclaw" type="button">先前往团队空间</button>
+        <button id="open-settings" type="button" hidden>设置</button>
+      </footer>
     </main>
 
     <script>
       (function () {
-        var api = window.starStatusAPI;
-        var pill = document.getElementById("state-pill");
-        var stateLabel = document.getElementById("state-label");
-        var version = document.getElementById("version");
-        var detail = document.getElementById("detail");
-        var progress = document.getElementById("progress");
-        var progressBar = document.getElementById("progress-bar");
-        var progressLabel = document.getElementById("progress-label");
-        var detected = document.getElementById("detected");
-        var unifiedAuth = document.getElementById("unified-auth");
-        var installButton = document.getElementById("install");
-        var attachButton = document.getElementById("attach");
-        var retryButton = document.getElementById("retry");
-        var rollbackButton = document.getElementById("rollback");
-        var bayclawButton = document.getElementById("open-bayclaw");
-        var teamLoginButton = document.getElementById("open-team-login");
-        var settingsButton = document.getElementById("open-settings");
+        const api = window.starStatusAPI;
+        const headline = document.getElementById("headline");
+        const detail = document.getElementById("detail");
+        const version = document.getElementById("version");
+        const progress = document.getElementById("progress");
+        const progressBar = document.getElementById("progress-bar");
+        const techDetails = document.getElementById("tech-details");
+        const techError = document.getElementById("tech-error");
+        const feedback = document.getElementById("feedback");
+        const installButton = document.getElementById("install");
+        const useLocalButton = document.getElementById("use-local");
+        const retryButton = document.getElementById("retry");
+        const rollbackButton = document.getElementById("rollback");
+        const bayclawButton = document.getElementById("open-bayclaw");
+        const teamLoginButton = document.getElementById("open-team-login");
+        const settingsButton = document.getElementById("open-settings");
+        let currentSnapshot;
+        let initialProgress;
 
-        var STATE_LABELS = {
-          not_installed: "未安装",
-          installing: "正在安装",
-          stopped: "已停止",
-          starting: "正在启动",
-          running: "已运行",
-          degraded: "运行受限",
-          stopping: "正在停止",
-          error: "连接失败"
-        };
+        const stages = new Map([
+          ["checking", "正在检查运行环境"],
+          ["downloading", "正在下载"],
+          ["verifying", "正在校验"],
+          ["extracting", "正在解压安装"],
+          ["switching", "正在切换版本"],
+          ["ready", "正在启动星舵"]
+        ]);
 
-        var STAGE_HINTS = {
-          checking: "正在检查更新",
-          downloading: "正在下载",
-          verifying: "正在校验",
-          extracting: "正在解压",
-          switching: "正在切换版本",
-          ready: "安装完成"
-        };
-
-        function setText(element, value) {
-          if (!element) return;
-          element.textContent = value == null ? "" : String(value);
-        }
-
-        function toneFor(state, install) {
-          if (state === "error") return "danger";
-          if (state === "running") return "ok";
-          if (state === "starting" || state === "installing") return "live";
-          if (install && install.canInstall) return "idle";
-          return "idle";
-        }
-
-        function renderUnifiedAuth(info) {
-          if (!unifiedAuth) return;
-          if (!info || typeof info !== "object") {
-            unifiedAuth.hidden = true;
-            if (teamLoginButton) teamLoginButton.hidden = true;
-            return;
+        function friendlyError(error) {
+          if (error.includes("No running HelixHelm instance")) {
+            return "当前处于附着模式，未发现正在运行的外部星舵。";
           }
-          var signedIn = info.status === "signed_in";
-          var user = info.user && typeof info.user === "object" ? info.user : null;
-          var name = user && typeof user.name === "string" ? user.name : "";
-          var email = user && typeof user.email === "string" ? user.email : "";
-          var label = name || email;
-          var handshake = info.starHandshake === "ok"
-            ? " · 星舵已同步"
-            : info.starHandshake === "fallback"
-              ? " · 星舵需登录"
-              : "";
-          unifiedAuth.hidden = false;
-          unifiedAuth.setAttribute("data-tone", signedIn ? "ok" : "warn");
-          setText(
-            unifiedAuth,
-            signedIn
-              ? "统一登录 · " + (label || "已登录") + handshake
-              : "统一登录 · 未登录团队账号"
-          );
-          if (teamLoginButton) teamLoginButton.hidden = signedIn;
+          if (error.includes("Star gateway")) {
+            return "本机星舵核心服务启动超时或异常退出，可点击下方按钮重试。";
+          }
+          if (error.includes("Star workbench")) {
+            return "星舵界面服务响应超时，可点击下方按钮重试。";
+          }
+          if (error.includes("无法加载星舵页面")) {
+            return "星舵界面暂时无法打开，请重试。";
+          }
+          return "启动过程中遇到问题，可点击下方按钮重试。";
         }
 
-        function render(snapshot) {
-          if (!snapshot || typeof snapshot !== "object") return;
-          var status = snapshot.status || {};
-          var installInfo = snapshot.install || {};
-          var state = typeof status.state === "string" ? status.state : "stopped";
-
-          renderUnifiedAuth(snapshot.unifiedAuth);
-
-          setText(stateLabel, STATE_LABELS[state] || state);
-          pill.setAttribute("data-tone", toneFor(state, installInfo));
-          setText(
-            version,
-            typeof status.version === "string" && status.version
-              ? "v" + status.version
-              : ""
-          );
-
-          var detailText = "";
-          if (typeof status.error === "string" && status.error) {
-            detailText = status.error;
-          } else if (state === "not_installed") {
-            detailText =
-              "未安装本机星舵运行环境。下载并安装后即可在本机使用。\\n" +
-              "No local Star runtime is installed yet.";
-          } else if (state === "running" && typeof status.entryUrl === "string") {
-            detailText = status.entryUrl;
-          } else if (typeof installInfo.reason === "string" && installInfo.reason) {
-            detailText = installInfo.reason;
+        function renderProgress(busy, percent) {
+          progress.hidden = !busy;
+          progress.classList.toggle("indeterminate", busy && percent === null);
+          progressBar.style.width = percent === null ? "" : percent + "%";
+          if (percent === null) {
+            progress.removeAttribute("aria-valuenow");
+          } else {
+            progress.setAttribute("aria-valuenow", String(percent));
           }
-          setText(detail, detailText);
+        }
 
-          var progressInfo = snapshot.progress;
-          var installing =
-            state === "installing" ||
-            (progressInfo &&
-              (progressInfo.stage === "downloading" ||
-                progressInfo.stage === "verifying" ||
-                progressInfo.stage === "extracting" ||
-                progressInfo.stage === "switching"));
+        function renderInstallation(update) {
+          const stage = update?.stage;
+          const label = stages.get(stage);
+          const percent = stage !== "extracting" && stage !== "switching" &&
+            stage !== "ready" && Number.isFinite(update?.percent)
+            ? Math.round(Math.max(0, Math.min(100, update.percent)))
+            : null;
+          const installVersion = typeof update?.version === "string" && update.version
+            ? " v" + update.version
+            : "";
+          headline.textContent = "正在准备星舵运行环境…";
+          detail.textContent = label
+            ? label + installVersion + (percent === null ? "…" : " · " + percent + "%")
+            : "";
+          detail.hidden = !label;
+          renderProgress(true, percent);
+        }
+
+        function render(snapshot, update = snapshot.progress) {
+          currentSnapshot = snapshot;
+          const status = snapshot.status || {};
+          const installInfo = snapshot.install || {};
+          const state = status.state;
+          const local = status.mode === "local";
+          const installing = state === "installing";
+          const busy = installing || state === "starting" || state === "stopping";
+          const idleFailure = state === "error" || state === "stopped" || state === "degraded";
+          const attachedStopped = status.mode === "attached" &&
+            (state === "stopped" || state === "degraded");
+          const error = typeof status.error === "string" ? status.error.trim() : "";
+
           if (installing) {
-            progress.hidden = false;
-            var percent =
-              progressInfo && typeof progressInfo.percent === "number"
-                ? progressInfo.percent
-                : null;
-            if (percent === null) {
-              progress.classList.add("indeterminate");
-              progressBar.style.width = "";
-            } else {
-              progress.classList.remove("indeterminate");
-              progressBar.style.width = Math.max(0, Math.min(100, percent)) + "%";
+            renderInstallation(update);
+          } else {
+            let title = "星舵暂时无法启动";
+            let description = friendlyError(error);
+            if (state === "starting") {
+              title = "正在启动星舵…";
+              description = "正在连接本机个人助理，通常需要几秒至数十秒，请稍候。";
+            } else if (state === "stopping") {
+              title = "正在重启星舵…";
+              description = "";
+            } else if (state === "running") {
+              title = "星舵已就绪";
+              description = "";
+            } else if (state === "not_installed") {
+              title = "首次使用需准备运行环境";
+              description = "安装完成后，星舵会自动启动。";
+            } else if (attachedStopped) {
+              title = "未检测到运行中的外部星舵";
+              description = "当前处于附着模式，可一键切换为内置托管运行，无需手动启动外部服务。";
             }
-            progressLabel.hidden = false;
-            var hint = progressInfo && progressInfo.stage
-              ? STAGE_HINTS[progressInfo.stage] || "正在安装"
-              : "正在安装";
-            var message = progressInfo && progressInfo.message ? progressInfo.message : "";
-            setText(
-              progressLabel,
-              percent === null ? hint : hint + " · " + percent + "%" + (message ? " — " + message : "")
-            );
-          } else {
-            progress.hidden = true;
-            progress.classList.remove("indeterminate");
-            progressBar.style.width = "0";
-            progressLabel.hidden = true;
+            headline.textContent = title;
+            detail.textContent = description;
+            detail.hidden = !description;
+            renderProgress(busy, null);
           }
 
-          if (snapshot.helixhelmDetected && state !== "running") {
-            detected.hidden = false;
-            setText(detected, "检测到本机已安装星舵。可直接附着使用，无需重复下载。");
-          } else {
-            detected.hidden = true;
-          }
+          const managedVersion = installInfo.managedInstalled === false ? null : installInfo.managedVersion;
+          const displayVersion = state === "running" ? managedVersion || status.version : managedVersion;
+          const showVersion = local && (busy || state === "running") && !installing;
+          version.hidden = !showVersion || typeof displayVersion !== "string" || !displayVersion;
+          version.textContent = version.hidden ? "" : "v" + displayVersion;
 
-          installButton.hidden = installInfo.canInstall !== true;
-          installButton.disabled = installing || state === "starting";
-          if (typeof installInfo.availableVersion === "string" && installInfo.availableVersion) {
-            setText(
-              installButton,
-              "一键下载并安装星舵运行时 v" + installInfo.availableVersion
-            );
-          } else {
-            setText(installButton, "一键下载并安装星舵运行时");
-          }
-          attachButton.hidden = state === "running" || !snapshot.helixhelmDetected;
-          retryButton.disabled = state === "starting" || state === "installing";
-          rollbackButton.hidden = installInfo.canRollback !== true;
+          techDetails.hidden = !idleFailure || !error;
+          if (techDetails.hidden) techDetails.open = false;
+          techError.textContent = techDetails.hidden ? "" : error;
+
+          const showPrimary = !busy && state !== "running";
+          const needsLogin = snapshot.unifiedAuth?.status === "signed_out";
+          const showRecovery = showPrimary && !needsLogin;
+          teamLoginButton.hidden = !showPrimary || !needsLogin;
+          installButton.hidden = !showRecovery || state !== "not_installed";
+          useLocalButton.hidden = !showRecovery || !attachedStopped;
+          retryButton.hidden = !showRecovery ||
+            !(state === "error" || ((state === "stopped" || state === "degraded") && !attachedStopped));
+          rollbackButton.hidden = !idleFailure || !local || installInfo.canRollback !== true;
+          bayclawButton.textContent = busy ? "先前往团队空间" : "前往团队空间";
+          settingsButton.hidden = busy;
+          feedback.hidden = true;
         }
 
-        function call(name) {
-          if (!api || typeof api[name] !== "function") return Promise.resolve();
-          return Promise.resolve(api[name]()).catch(function (error) {
-            setText(detail, String(error));
-          });
-        }
-
-        function bind(element, name) {
-          if (!element) return;
-          element.addEventListener("click", function () {
-            void call(name);
+        function bind(button, name) {
+          button.addEventListener("click", async function () {
+            if (button.hidden || button.disabled || typeof api?.[name] !== "function") return;
+            const snapshotAtClick = currentSnapshot;
+            button.disabled = true;
+            feedback.hidden = true;
+            try {
+              const result = await api[name]();
+              if (result?.ok === false) throw new Error("Star status action failed");
+            } catch {
+              if (currentSnapshot === snapshotAtClick || (currentSnapshot && !currentSnapshot.status?.error)) {
+                feedback.textContent = "操作未完成，请稍后重试。";
+                feedback.hidden = false;
+              }
+            } finally {
+              button.disabled = false;
+            }
           });
         }
 
         bind(installButton, "installRuntime");
-        bind(attachButton, "attachExisting");
+        bind(useLocalButton, "useLocalRuntime");
         bind(retryButton, "retryStart");
         bind(rollbackButton, "rollbackRuntime");
         bind(bayclawButton, "openBayClaw");
         bind(teamLoginButton, "openTeamLogin");
         bind(settingsButton, "openSettings");
 
-        if (!api) {
-          setText(detail, "桌面桥接不可用，请重新安装 BayClaw。");
+        function showUnavailable() {
+          headline.textContent = "暂时无法获取星舵状态";
+          detail.textContent = "请稍后重试，或先前往团队空间。";
+          renderProgress(false, null);
+        }
+
+        if (typeof api?.getStatus !== "function") {
+          showUnavailable();
           return;
         }
-        if (typeof api.onChanged === "function") {
-          api.onChanged(render);
-        }
-        if (typeof api.getStatus === "function") {
-          Promise.resolve(api.getStatus()).then(render).catch(function (error) {
-            setText(detail, String(error));
-          });
-        }
+        api.onChanged?.(render);
+        api.onProgress?.(function (update) {
+          if (!currentSnapshot) {
+            initialProgress = update;
+          } else if (currentSnapshot.status?.state === "installing") {
+            renderInstallation(update);
+          }
+        });
+        api.getStatus().then(function (snapshot) {
+          if (currentSnapshot) return;
+          if (snapshot) {
+            render(snapshot, initialProgress ?? snapshot.progress);
+          } else {
+            showUnavailable();
+          }
+        }).catch(function () {
+          if (!currentSnapshot) showUnavailable();
+        });
       })();
     </script>
   </body>

@@ -406,6 +406,8 @@ export interface StarRuntimeInstallProgress {
 /** Install/update availability rendered by the Star status page. */
 export interface StarInstallSnapshot {
   installedVersion: string | null;
+  managedInstalled?: boolean;
+  managedVersion?: string | null;
   latestVersion: string | null;
   availableVersion: string | null;
   canInstall: boolean;
