@@ -1460,6 +1460,7 @@ func TestInjectRuntimeConfigAvailableCommandsCoreOnly(t *testing.T) {
 		"multica issue create --title",
 		"multica issue update <id>",
 		"multica issue assign <id>",
+		"multica todo create|list|update|get|summary",
 		"--description-file <path>",
 		"--parent \"\"",
 		"multica repo checkout <url>",
@@ -1500,7 +1501,7 @@ func TestInjectRuntimeConfigAvailableCommandsCoreOnly(t *testing.T) {
 		"multica issue label list",
 		"multica issue subscriber list",
 		"multica label list",
-		"multica workspace member list",
+		"\n- `multica workspace member list", // Allowed inline for Todo assignee lookup.
 		"multica agent list",
 		"multica squad list",
 		"multica issue runs",

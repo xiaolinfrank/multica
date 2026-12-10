@@ -73,6 +73,9 @@ func TestAvailableCommandsKeepsCompressedContracts(t *testing.T) {
 					// duplicate mark: why a plain cancel is not enough.
 					"`multica issue status <id> cancelled --duplicate-of <original>`",
 					"a plain cancel leaves no link",
+					"`multica todo create|list|update|get|summary`",
+					"assign tasks, follow-ups, confirmations, or owner responsibilities to human workspace members",
+					"`multica workspace member list --output json`",
 					// comment add: the file-first mandate stays at the call site.
 					"Agent-authored bodies MUST use `--content-file` with a file inside your working directory",
 					// repo checkout: both keep conditions, the clean-checkout
@@ -104,6 +107,39 @@ func TestAvailableCommandsKeepsCompressedContracts(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestHumanTodoAssignmentInRuntimeBrief(t *testing.T) {
+	t.Parallel()
+	contexts := map[string]TaskContextForEnv{
+		"issue":     availableCommandsKinds["issue"],
+		"chat":      availableCommandsKinds["chat"],
+		"autopilot": availableCommandsKinds["autopilot"],
+	}
+	for kind, ctx := range contexts {
+		t.Run(kind, func(t *testing.T) {
+			brief := buildMetaSkillContent("claude", ctx)
+			section := brief
+			if kind == "issue" {
+				_, mentions, ok := strings.Cut(brief, "\n## Mentions\n")
+				if !ok {
+					t.Fatal("issue brief has no Mentions section")
+				}
+				section, _, _ = strings.Cut(mentions, "\n## ")
+			}
+			for _, want := range []string{
+				"**Assigning tasks or owners to humans**",
+				"Always dispatch it through the Todo list",
+				"`multica todo create --title \"...\" --assignee <user-id>`",
+				"`--create-todo` / `--create-todo-member <user-id>`",
+				"report the returned `TD-N` code, assignee(s), and due date",
+			} {
+				if !strings.Contains(section, want) {
+					t.Errorf("runtime guidance is missing %q", want)
+				}
+			}
+		})
 	}
 }
 

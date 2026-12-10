@@ -290,6 +290,7 @@ func writeAvailableCommands(b *strings.Builder, ctx TaskContextForEnv) {
 	b.WriteString("- `multica issue update <id> [--title X] [--description-file <path> [--description-base-revision N]] [--priority X] [--status X] [--assignee X] [--parent <issue-id>] [--stage N] [--project <project-id>] [--due-date <YYYY-MM-DD>]` — update fields; pass `--parent \"\"` to clear parent; a whole new description should carry `--description-base-revision <description_revision from issue get>`.\n")
 	b.WriteString("- `multica issue edit-description <id> --old <exact text> --new <text>` (`--old-file` / `--new-file` for multi-line text or anything with code or quotes) — change part of a description with this, so the rest, including what people are typing live, is kept.\n")
 	b.WriteString("- `multica issue assign <id> (--to X | --to-id <uuid> | --unassign)` — change ownership; assigning to an agent can start a run.\n")
+	b.WriteString("- `multica todo create|list|update|get|summary` — assign tasks, follow-ups, confirmations, or owner responsibilities to human workspace members (repeatable `--assignee <user-id>`, `--due`, `--due-time`, `--issue`, `--work-item`, `--cockpit-node`); look up member `user_id`s with `multica workspace member list --output json`. Full flags: `multica todo --help` and the multica-platform todos reference.\n")
 	writeIssueStatusCommand(b, ctx)
 	b.WriteString(duplicateOfCommandLine)
 	b.WriteString("- `multica issue wakeup <create|list|get|update|disable|trigger|delete|runs|events>` — persist an event, condition or time wakeup on this issue, then finish the current run. When the platform can check the fact itself, use one `--until-*` condition so no run starts before it holds; check the rule's `last_error` for missing PR links or snapshots, which are retried automatically. Conditions, PR rules and actor filters: `multica issue wakeup create --help` and the multica-platform issues reference.\n")
@@ -1108,6 +1109,11 @@ func writeMentions(b *strings.Builder, docsEnabled bool) {
 	// notified are the discussion's earlier writers (NotifyDocComment). The
 	// cost asymmetry line is what breaks the ambiguous middle.
 	b.WriteString("A mention pulls someone into work they are not doing yet: escalate to a human owner, hand another agent a concrete new sub-task, loop someone in because the user asked. It is not needed merely to notify — followers already see your comment, and completion notifications are platform-owned. Nor is it how a name is written — crediting a decision or citing someone's earlier point is prose about them, not work for them; the link form dispatches whoever it names, so a reference stays plain text. A thank-you / sign-off / FYI mention of another agent enqueues a paid run whose only possible reply is another courtesy; a missed mention costs one follow-up ask, a stray one costs a run. Silence ends conversations.\n\n")
+	writeHumanTodoAssignment(b)
+}
+
+func writeHumanTodoAssignment(b *strings.Builder) {
+	b.WriteString("**Assigning tasks or owners to humans**: never leave a human task, follow-up, approval, or owner responsibility (责任人) as plain text or a bare `@member` mention alone. Always dispatch it through the Todo list — either with `multica todo create --title \"...\" --assignee <user-id>` (linking `--issue`, `--work-item`, or `--cockpit-node` when in scope) or by passing `--create-todo` / `--create-todo-member <user-id>` on `multica issue comment add` — and report the returned `TD-N` code, assignee(s), and due date. Keep bare `@member` mentions without a todo strictly for FYI or status updates, and use Issues (`multica issue` / `@agent` / `@squad`) for work an AI agent should execute.\n\n")
 }
 
 // writeAttachments emits the Attachments pointer.
@@ -1416,6 +1422,9 @@ func buildMetaSkillSegments(provider string, ctx TaskContextForEnv) (string, []b
 	}
 	if taskKind == kindDocComment {
 		writeMentions(&b, ctx.DocsEnabled)
+	}
+	if taskKind == kindChat || taskKind == kindAutopilotRunOnly {
+		writeHumanTodoAssignment(&b)
 	}
 
 	writeAlwaysUseCLI(&b)

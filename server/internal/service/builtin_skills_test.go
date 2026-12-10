@@ -221,6 +221,76 @@ func TestBuiltinSkillPayloadCarriesNoSourceReferences(t *testing.T) {
 	}
 }
 
+func TestBuiltinGuidanceRequiresTodosForHumanAssignments(t *testing.T) {
+	t.Parallel()
+	files := []struct {
+		path string
+		want []string
+	}{
+		{
+			path: "multica-platform/references/todos.md",
+			want: []string{
+				"Always dispatch human assignments through the Todo list",
+				"`multica workspace member list --output json`",
+				"Repeat `--assignee` on one todo",
+				"also create a Todo linked with `--issue <id>`",
+				"`TD-N` code, assignees, and due date",
+			},
+		},
+		{
+			path: "multica-platform/references/mentions.md",
+			want: []string{
+				"creates no todo by default",
+				"designate an owner, always dispatch a",
+				"`--create-todo` to assign every non-self `@member`",
+				"`--create-todo-member <user-id>`",
+				"`TD-N` code, its assignees, and its due date",
+			},
+		},
+		{
+			path: "multica-cockpit/SKILL.md",
+			want: []string{
+				"Always dispatch tasks, owner responsibilities",
+				"`multica todo create --title \"...\" --cockpit-node <code-or-uuid> --assignee <user-id>`",
+			},
+		},
+		{
+			path: "multica-cockpit/references/meeting-tasks.md",
+			want: []string{
+				"## Human action items and owner assignment",
+				"`multica workspace member list --output json`",
+				"--cockpit-node <code-or-uuid> [--issue <issue-id>]",
+				"`multica cockpit meeting action add` and `multica cockpit meeting action resolve`",
+			},
+		},
+	}
+	for _, file := range files {
+		t.Run(file.path, func(t *testing.T) {
+			text, err := builtinSkillsFS.ReadFile("builtin_skills/" + file.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range file.want {
+				if !strings.Contains(string(text), want) {
+					t.Errorf("embedded skill guidance is missing %q", want)
+				}
+			}
+		})
+	}
+
+	instructions := MikaSystemInstructions("Mika")
+	for _, want := range []string{
+		"Create a **Todo** (`multica todo create --assignee <user-id> ...`) whenever assigning",
+		"attach a Todo with `--issue <id>`",
+		"ask for clarification if a named person is ambiguous or missing from the workspace",
+		"`TD-N` code, assignees, and due date",
+	} {
+		if !strings.Contains(instructions, want) {
+			t.Errorf("Mika instructions are missing %q", want)
+		}
+	}
+}
+
 // TestPlatformSkillRoutingTableMatchesItsReferences keeps the router honest in
 // both directions. A reference the table does not name is unreachable — the
 // body is the only thing loaded on activation, so nothing else can point at it

@@ -28,21 +28,25 @@ multica workspace join-requests reject <request-id> [--note ...]
 - **Leaving:** `leave` removes only your own membership. The last owner must transfer ownership first.
 - **Join requests:** `join-requests list|approve|reject` are owner/admin only. Approval adds the applicant with the chosen role and is refused once the request is no longer pending; rejection records the optional note.
 
-## Team todos (`todo`)
+## Unified todos (`todo`)
 
-Workspace-shared human hand-off ledger next to issues — assign a person something to confirm, supply, or decide until they mark it done. Work an agent should execute belongs in an issue (`todo promote` turns a todo into one).
+Always dispatch tasks, follow-ups, and owner responsibilities assigned to human workspace members through the Todo list. Look up `user_id`s with `multica workspace member list --output json`, then use `multica todo create --assignee <user-id>` or the issue comment flags `--create-todo` and `--create-todo-member <user-id>`. Link the relevant Issue or cockpit scope and report the returned `TD-N` code, assignees, and due date, or say that no due date was set. Work an agent or squad should execute belongs in an Issue.
 
 ```bash
 multica todo summary --output json
 multica todo list --view my|assigned_by_me|from_agents|all --status open|done|cancelled|all --output json
 multica todo list --cockpit-node 01 --output json         # includes L2/L3/L4+ descendants
-multica todo get <todo-id> --output json                  # full UUID or short hex prefix
+multica todo get TD-12 --output json                      # also accepts a UUID or short hex prefix
 multica todo create --title "Confirm CRO ceiling" --assignee <user-id> [--due YYYY-MM-DD] [--priority high] \
   [--issue BIO-1157 | --cockpit-node 01.02 | --work-item 01.02.01 | --module "一期临床方案" | --project <id>] \
   [--idempotency-key <key>] [--private]
-multica todo update <todo-id> [--title ...] [--assignee ...] [--due YYYY-MM-DD | --clear-due] \
+multica todo create --title "Review expense report" --assignee <user-1> --assignee <user-2> \
+  --due 2026-12-01 --due-time 09:30 --remind-at 2026-12-01T09:00:00+08:00 \
+  --recurrence monthly --tag finance --subtask "Check receipts"
+multica todo update TD-12 [--title ...] [--assignee ...] [--due YYYY-MM-DD | --clear-due] \
   [--cockpit-node 01.02 | --clear-cockpit-node | --clear-work-item | --clear-module | --clear-project] \
   [--expected-revision <n>]
+multica todo reorder --item TD-12:100 --item TD-13:200
 multica todo complete|reopen <todo-id>                    # human-only (agents get 403)
 multica todo promote <todo-id> [--project <id>] [--module <id-or-title>] [--work-item <uuid-or-code>] [--mark-done]
 multica todo delete <todo-id>

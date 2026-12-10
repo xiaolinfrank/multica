@@ -5,9 +5,11 @@ They share the same fields for due dates and times, reminders, recurrence,
 tags, and subtasks. When several people are assigned, the todo stays open
 until each has marked their part done.
 
-Do not use a todo for work an agent should execute. That belongs in an issue
-(assignment or an explicit `@agent` mention). When a todo turns out to be real
-work, promote it.
+Always dispatch tasks, action items, reviews, decisions, and owner responsibilities
+assigned to human workspace members through the Todo list. Use `multica todo create`
+or `multica issue comment add` with `--create-todo` or `--create-todo-member <user-id>`.
+Create the todo before reporting the assignment in a reply, comment, or meeting
+summary. Work an AI agent or squad should execute belongs in an Issue.
 
 - [Assignees and visibility](#assignees-and-visibility)
 - [Reading](#reading)
@@ -243,6 +245,19 @@ humans may promote, because the issue create is attributed to a person.
 UUID, and fills the issue's module and project from that node.
 
 ## Agents: what you may and may not do
+
+Always dispatch human assignments through the Todo list and report the returned
+`TD-N` code, assignees, and due date. Say when no due date was set.
+
+1. Resolve real member `user_id`s with `multica workspace member list --output json`.
+   If a name is ambiguous or missing from the workspace, ask for clarification
+   before creating the todo. Use only IDs returned by the workspace lookup.
+2. Repeat `--assignee` on one todo when several people share sign-off or
+   completion. Create separate todos for distinct deliverables or deadlines.
+3. Link the relevant scope with `--issue`, `--work-item`, `--cockpit-node`,
+   `--module`, or `--project`. When assigning a formal Issue to a human for
+   action or review, also create a Todo linked with `--issue <id>` so it appears
+   in their unified todo list.
 
 You may create a todo for one or more humans, read the todos you can see, and
 update a todo you created while it is still open. `todo create` requires at

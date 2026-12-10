@@ -157,18 +157,18 @@ multica cockpit version restore|delete <snapshot-id>         # owner/admin
 multica cockpit version compare <snapshot-id> --page-size 25 --json
 ```
 
-## Lightweight human follow-ups
+## Human follow-ups and owners
 
-When a cockpit row needs a named person to confirm a figure, supply material, or make a decision — without
-opening a formal issue or proposing a board field edit — create a team todo pinned to that node (any level
-L1/L2/L3/L4+; platform project/module/work-item fields sync automatically):
+Assign human follow-ups and owner responsibilities through a Todo pinned to the cockpit node. Any level
+(L1/L2/L3/L4+) works, and the platform syncs the project, module, and work item. If the work also needs
+an Issue for tracking or deliverables, link the Todo with `--issue <id>`.
 
 ```bash
 multica todo create --title "确认报价上限" --cockpit-node 01.02.01 --assignee <user-id> --output json
 ```
 
-See [platform domains](platform-domains.md) (`## Team todos`) for full todo filters, clear rules, and
-human-only boundaries.
+Report the returned `TD-N` code, assignees, and due date. See
+[Unified todos](platform-domains.md#unified-todos-todo) for the assignment and permission rules.
 
 ## Import warning
 

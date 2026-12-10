@@ -64,6 +64,21 @@ or publish. An Issue-scoped minutes writer can submit its own version after read
 current workflow state and evidence. End confirmation, material-readiness confirmation
 and release are not prerequisites. Review/publication remain explicit human acts.
 
+## Human action items and owner assignment
+
+Always dispatch concrete follow-ups and owner responsibilities assigned to human
+workspace members in a meeting or plan discussion as linked Todos. Resolve member
+`user_id`s with `multica workspace member list --output json` and ask for clarification
+if a name is ambiguous or missing from the workspace.
+
+```sh
+multica todo create --title "..." --assignee <user-id> --cockpit-node <code-or-uuid> [--issue <issue-id>] [--due YYYY-MM-DD]
+```
+
+Report the returned `TD-N` codes, assignees, and due dates, or say when no due
+date was set. Follow the formal minutes workflow for its action records, including
+`multica cockpit meeting action add` and `multica cockpit meeting action resolve`.
+
 ## Plan editing and review proposals
 
 Use the stored UUID/code from the scoped plan, not a label you rebuild from the tree:

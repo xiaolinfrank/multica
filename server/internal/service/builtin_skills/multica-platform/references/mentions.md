@@ -106,10 +106,15 @@ their part done. The rule depends on who writes the comment:
 - **A human author** creates **one** todo assigned to all non-self,
   non-suppressed `@member` mentions in that comment by default. `@all` never
   creates todos, and the author never gets assigned for mentioning themselves.
-- **An agent author** creates none by default — a status report that names the
-  requester must not become a chore. Pass `--create-todo` to create one todo
-  assigned to every non-self `@member` mention, or name people explicitly with
-  `--create-todo-member` where only some mentioned members should be assigned.
+- **An agent author** creates no todo by default so status reports and FYI
+  mentions stay lightweight. When mentioning human `@member`s to assign a task,
+  request action, review or approval, or designate an owner, always dispatch a
+  todo. Pass `--create-todo` to assign every non-self `@member`, or repeat
+  `--create-todo-member <user-id>` to assign only the members responsible. For
+  distinct tasks or deadlines, create separate todos with
+  `multica todo create --title "..." --issue <id> --assignee <user-id>`.
+  Use `--output json` on comment creation and read `created_todos` in the response.
+  Report each resulting `TD-N` code, its assignees, and its due date if set.
 
 The todo records the issue, the source comment, and all assignees, so the
 comment thread shows it and the issue page can list it. It also inherits the
