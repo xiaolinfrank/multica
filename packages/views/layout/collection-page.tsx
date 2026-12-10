@@ -230,11 +230,10 @@ const SEARCH_SHORTCUT = createShortcutChord("/");
 interface CollectionSearchProps {
   value: string;
   onChange: (value: string) => void;
-  /**
-   * Names the search, e.g. "Search agents": the icon's tooltip, the field's
-   * accessible name and its placeholder.
-   */
+  /** Names the search in the icon's tooltip and the field's accessible label. */
   label: string;
+  /** Defaults to the accessible label. */
+  placeholder?: string;
 }
 
 /**
@@ -248,6 +247,7 @@ export function CollectionSearch({
   value,
   onChange,
   label,
+  placeholder = label,
 }: CollectionSearchProps) {
   const { t } = useT("layout");
   const reduceMotion = useReducedMotion();
@@ -348,7 +348,7 @@ export function CollectionSearch({
               }}
               aria-label={label}
               aria-keyshortcuts="/"
-              placeholder={label}
+              placeholder={placeholder}
               autoComplete="off"
               spellCheck={false}
               className="h-full"

@@ -4495,6 +4495,7 @@ export class ApiClient {
     set("source_type", params.source_type);
     set("priority", params.priority);
     set("visibility", params.visibility);
+    set("tag", params.tag);
     set("q", params.q);
     set("limit", params.limit);
     set("offset", params.offset);

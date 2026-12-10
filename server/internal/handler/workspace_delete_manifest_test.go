@@ -58,7 +58,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"ai_gateway_usage_log":               workspaceDeleteKeep, // Account-scoped AI gateway usage ledger, not workspace-owned.
 	"ai_gateway_user_policy":             workspaceDeleteKeep, // Account-scoped AI gateway user policy, not workspace-owned.
 	"desktop_tunnel_node":                workspaceDeleteKeep, // Account-scoped desktop tunnel node binding, not workspace-owned.
-	"data_encryption_key":                   workspaceDeleteKeep, // Global data keys, not workspace-owned.
+	"data_encryption_key":                workspaceDeleteKeep, // Global data keys, not workspace-owned.
 	"agent_skill":                        workspaceDelete,
 	"agent_task_queue":                   workspaceDelete,
 	"agent_to_label":                     workspaceDelete,
@@ -225,6 +225,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"task_usage_hourly_rollup_state":     workspaceDeleteKeep,
 	"todo_item":                          workspaceDelete,
 	"todo_item_assignee":                 workspaceDelete,
+	"todo_workspace_counter":             workspaceDelete,
 	"user":                               workspaceDeleteKeep,
 	"user_composio_connection":           workspaceDelete, // personal accounts made in the workspace; older rows have no workspace and stay
 	"vcs_commit_status":                  workspaceDelete,

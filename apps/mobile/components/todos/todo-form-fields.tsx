@@ -12,6 +12,7 @@ import { THEME } from "@/lib/theme";
 import { todoDisplayPriority } from "@/lib/todo-list-display";
 
 export type TodoPickerField = "priority" | "due-date" | "visibility" | "assignee" | "project";
+export type TodoScheduleField = "due-time" | "reminder" | "recurrence";
 
 export type TodoAttributes = {
   priority: TodoPriority;
@@ -40,7 +41,7 @@ export function TodoTextFields({ title, notes, onTitle, onNotes, editable, autoF
         placeholder={t("form.title_placeholder", { defaultValue: "Todo title" })}
         placeholderTextColor={MOBILE_PLACEHOLDER_COLOR}
         className="py-2 text-2xl font-semibold text-foreground"
-        maxLength={140}
+        maxLength={300}
         autoFocus={autoFocus}
         editable={editable}
       />

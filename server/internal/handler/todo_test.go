@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/testutil"
@@ -23,6 +26,7 @@ func resetTodos(t *testing.T) {
 	clear := func() {
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM todo_item_assignee WHERE workspace_id = $1`, testWorkspaceID)
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM todo_item WHERE workspace_id = $1`, testWorkspaceID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM todo_workspace_counter WHERE workspace_id = $1`, testWorkspaceID)
 	}
 	clear()
 	t.Cleanup(clear)
@@ -229,8 +233,8 @@ func TestTodoPrivateVisibility(t *testing.T) {
 		t.Fatalf("other member saw private todo: %+v", got)
 	}
 
-	// Reassigning a private todo to another member is rejected.
-	patch := map[string]any{"assignee_user_id": otherID}
+	// Explicitly keeping a reassigned todo private is rejected.
+	patch := map[string]any{"assignee_user_id": otherID, "visibility": "private"}
 	req = withURLParam(newRequest(http.MethodPatch, "/api/todos/"+private.ID, patch), "id", private.ID)
 	rec = httptest.NewRecorder()
 	testHandler.UpdateTodo(rec, req)
@@ -1438,25 +1442,34 @@ func TestTodoConcurrentSignOffTransitionsToDoneOnce(t *testing.T) {
 	_, created := doCreateTodo(t, map[string]any{
 		"title":             "Concurrent sign-off",
 		"assignee_user_ids": []string{aliceID, bobID},
+		"recurrence":        "weekly",
 	}, map[string]string{"X-User-ID": creatorID})
 
 	start := make(chan struct{})
 	var wg sync.WaitGroup
-	codes := make([]int, 2)
+	responses := make([]*httptest.ResponseRecorder, 2)
 	for idx, userID := range []string{aliceID, bobID} {
 		wg.Add(1)
 		go func(i int, uid string) {
 			defer wg.Done()
 			<-start
-			rec := doCompleteTodoWithBody(t, created.ID, nil, map[string]string{"X-User-ID": uid})
-			codes[i] = rec.Code
+			responses[i] = doCompleteTodoWithBody(t, created.ID, nil, map[string]string{"X-User-ID": uid})
 		}(idx, userID)
 	}
 	close(start)
 	wg.Wait()
 
-	if codes[0] != http.StatusOK || codes[1] != http.StatusOK {
-		t.Fatalf("concurrent complete status codes = %v, want [200 200]", codes)
+	successorResponses := 0
+	for _, rec := range responses {
+		if rec.Code != http.StatusOK {
+			t.Fatalf("concurrent complete = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+		if response := decodeBody[TodoItemResponse](t, rec); response.NextTodo != nil {
+			successorResponses++
+		}
+	}
+	if successorResponses != 1 {
+		t.Fatalf("concurrent completions returned %d successors, want 1", successorResponses)
 	}
 
 	getReq := withURLParam(newRequest(http.MethodGet, "/api/todos/"+created.ID, nil), "id", created.ID)
@@ -1481,5 +1494,400 @@ func TestTodoConcurrentSignOffTransitionsToDoneOnce(t *testing.T) {
 	}
 	if notifCount != 1 {
 		t.Fatalf("todo_completed notifications = %d, want 1", notifCount)
+	}
+}
+
+func todoTimestampEquals(raw *string, want time.Time) bool {
+	if raw == nil {
+		return false
+	}
+	got, err := time.Parse(time.RFC3339Nano, *raw)
+	return err == nil && got.Equal(want)
+}
+
+func callTodo(t *testing.T, handle http.HandlerFunc, method, path, id string, body any, headers map[string]string, want int) *httptest.ResponseRecorder {
+	t.Helper()
+	req := newRequest(method, path, body)
+	if id != "" {
+		req = withURLParam(req, "id", id)
+	}
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	rec := httptest.NewRecorder()
+	handle(rec, req)
+	if rec.Code != want {
+		t.Fatalf("%s %s: status %d, want %d: %s", method, path, rec.Code, want, rec.Body.String())
+	}
+	return rec
+}
+
+func listUnifiedTodos(t *testing.T, query url.Values, headers map[string]string, wantIDs ...string) []TodoItemResponse {
+	t.Helper()
+	query.Set("view", "all")
+	rec := callTodo(t, testHandler.ListTodos, http.MethodGet, "/api/todos?"+query.Encode(), "", nil, headers, http.StatusOK)
+	got := decodeBody[ListTodosResponse](t, rec)
+	ids := make([]string, 0, len(got.Todos))
+	for _, todo := range got.Todos {
+		ids = append(ids, todo.ID)
+	}
+	if got.Total != int64(len(wantIDs)) || !slices.Equal(ids, wantIDs) {
+		t.Fatalf("list %s: IDs %v and total %d, want IDs %v and total %d", query.Encode(), ids, got.Total, wantIDs, len(wantIDs))
+	}
+	return got.Todos
+}
+
+func TestTodoWorkspaceNumberAndCodeRoutes(t *testing.T) {
+	resetTodos(t)
+	create := func(body map[string]any, headers map[string]string, want int) TodoItemResponse {
+		t.Helper()
+		return decodeBody[TodoItemResponse](t, callTodo(t, testHandler.CreateTodo, http.MethodPost, "/api/todos", "", body, headers, want))
+	}
+	firstBody := map[string]any{"title": "Review the draft", "idempotency_key": "numbering-retry"}
+	first := create(firstBody, nil, http.StatusCreated)
+	if first.Number <= 0 || first.Code != fmt.Sprintf("TD-%d", first.Number) {
+		t.Fatalf("first todo number and code = %d, %q", first.Number, first.Code)
+	}
+	if retry := create(firstBody, nil, http.StatusOK); retry.ID != first.ID || retry.Code != first.Code {
+		t.Fatalf("idempotent retry returned %s (%s), want %s (%s)", retry.ID, retry.Code, first.ID, first.Code)
+	}
+
+	otherWorkspace := dbfx.Workspace(t, "Todo numbering neighbor", "todo-number-"+first.ID)
+	dbfx.Member(t, otherWorkspace, testUserID, "owner")
+	t.Cleanup(func() {
+		for _, table := range []string{"todo_item_assignee", "todo_item", "todo_workspace_counter", "member"} {
+			dbfx.Exec(t, `DELETE FROM `+table+` WHERE workspace_id = $1`, otherWorkspace)
+		}
+		dbfx.Exec(t, `DELETE FROM workspace WHERE id = $1`, otherWorkspace)
+	})
+	otherHeaders := map[string]string{"X-Workspace-ID": otherWorkspace}
+	callTodo(t, testHandler.GetTodo, http.MethodGet, "/api/todos/"+first.Code, first.Code, nil, otherHeaders, http.StatusNotFound)
+	neighbor := create(map[string]any{"title": "Neighbor workspace task"}, otherHeaders, http.StatusCreated)
+	if neighbor.Number != 1 || neighbor.Code != "TD-1" {
+		t.Fatalf("first todo in new workspace = %d, %q, want 1, TD-1", neighbor.Number, neighbor.Code)
+	}
+	neighborGet := decodeBody[TodoItemResponse](t, callTodo(t, testHandler.GetTodo, http.MethodGet, "/api/todos/TD-1", "TD-1", nil, otherHeaders, http.StatusOK))
+	if neighborGet.ID != neighbor.ID {
+		t.Fatalf("neighbor code resolved to %s, want %s", neighborGet.ID, neighbor.ID)
+	}
+
+	second := create(map[string]any{"title": "Approve the draft"}, nil, http.StatusCreated)
+	if second.Number != first.Number+1 || second.Code != fmt.Sprintf("TD-%d", second.Number) {
+		t.Fatalf("after retry and neighbor create, second todo = %d, %q, want TD-%d", second.Number, second.Code, first.Number+1)
+	}
+
+	code := strings.ToLower(first.Code)
+	path := "/api/todos/" + code
+	got := decodeBody[TodoItemResponse](t, callTodo(t, testHandler.GetTodo, http.MethodGet, path, code, nil, nil, http.StatusOK))
+	if got.ID != first.ID || got.Number != first.Number || got.Code != first.Code {
+		t.Fatalf("GET %s returned %s, %d, %q", code, got.ID, got.Number, got.Code)
+	}
+	const updatedTitle = "Review the revised draft"
+	patch := map[string]any{"title": updatedTitle}
+	got = decodeBody[TodoItemResponse](t, callTodo(t, testHandler.UpdateTodo, http.MethodPatch, path, code, patch, nil, http.StatusOK))
+	if got.ID != first.ID || got.Title != updatedTitle || got.Code != first.Code {
+		t.Fatalf("PATCH %s returned %s, %q, %q", code, got.ID, got.Title, got.Code)
+	}
+	got = decodeBody[TodoItemResponse](t, callTodo(t, testHandler.CompleteTodo, http.MethodPost, path+"/complete", code, nil, nil, http.StatusOK))
+	if got.ID != first.ID || got.Status != "done" {
+		t.Fatalf("complete %s returned %s in status %q", code, got.ID, got.Status)
+	}
+	got = decodeBody[TodoItemResponse](t, callTodo(t, testHandler.ReopenTodo, http.MethodPost, path+"/reopen", code, nil, nil, http.StatusOK))
+	if got.ID != first.ID || got.Status != "open" {
+		t.Fatalf("reopen %s returned %s in status %q", code, got.ID, got.Status)
+	}
+	for _, query := range []string{first.Code, "#" + code} {
+		matches := listUnifiedTodos(t, url.Values{"q": {query}}, nil, first.ID)
+		if matches[0].Code != first.Code || matches[0].Number != first.Number {
+			t.Fatalf("search %q returned number %d and code %q", query, matches[0].Number, matches[0].Code)
+		}
+	}
+	callTodo(t, testHandler.DeleteTodo, http.MethodDelete, path, code, nil, nil, http.StatusNoContent)
+	callTodo(t, testHandler.GetTodo, http.MethodGet, path, code, nil, nil, http.StatusNotFound)
+	listUnifiedTodos(t, url.Values{"q": {first.Code}}, nil)
+	third := create(map[string]any{"title": "Publish the draft"}, nil, http.StatusCreated)
+	if third.Number != second.Number+1 {
+		t.Fatalf("todo number after delete = %d, want %d", third.Number, second.Number+1)
+	}
+}
+
+func TestTodoTitleRuneLimit(t *testing.T) {
+	resetTodos(t)
+	atLimit := strings.Repeat("研", 300)
+	_, created := doCreateTodo(t, map[string]any{"title": atLimit}, nil)
+	if created.Title != atLimit {
+		t.Fatalf("created title differs from the submitted 300-rune title")
+	}
+	tooLong := map[string]any{"title": atLimit + "究"}
+	callTodo(t, testHandler.CreateTodo, http.MethodPost, "/api/todos", "", tooLong, nil, http.StatusBadRequest)
+	path := "/api/todos/" + created.ID
+	callTodo(t, testHandler.UpdateTodo, http.MethodPatch, path, created.ID, tooLong, nil, http.StatusBadRequest)
+	updatedTitle := strings.Repeat("验", 300)
+	if updated := doUpdateTodo(t, created.ID, map[string]any{"title": updatedTitle}); updated.Title != updatedTitle {
+		t.Fatalf("updated title differs from the submitted 300-rune title")
+	}
+}
+
+func TestTodoUnifiedFields(t *testing.T) {
+	resetTodos(t)
+	remindAt := time.Date(2026, 12, 10, 1, 30, 0, 0, time.UTC)
+	body := map[string]any{
+		"title": "Review release notes", "due_date": "2026-12-10", "due_time": "09:45",
+		"remind_at": "2026-12-10T09:30:00+08:00", "recurrence": "weekdays",
+		"tags":     []string{" Release ", "backend", "Release"},
+		"subtasks": []map[string]any{{"title": " Read the draft ", "done": true}, {"title": "Check examples"}},
+	}
+	created := decodeBody[TodoItemResponse](t, callTodo(t, testHandler.CreateTodo, http.MethodPost, "/api/todos", "", body, nil, http.StatusCreated))
+	if created.DueTime == nil || *created.DueTime != "09:45" || !todoTimestampEquals(created.RemindAt, remindAt) || created.Recurrence != "weekdays" {
+		t.Fatalf("created schedule = due time %v, reminder %v, recurrence %q", created.DueTime, created.RemindAt, created.Recurrence)
+	}
+	if !slices.Equal(created.Tags, []string{"Release", "backend"}) {
+		t.Fatalf("created tags = %v, want [Release backend]", created.Tags)
+	}
+	if len(created.Subtasks) != 2 || created.Subtasks[0].ID == "" || created.Subtasks[1].ID == "" || created.Subtasks[0].ID == created.Subtasks[1].ID ||
+		created.Subtasks[0].Title != "Read the draft" || !created.Subtasks[0].Done || created.Subtasks[1].Title != "Check examples" || created.Subtasks[1].Done {
+		t.Fatalf("created subtasks = %+v", created.Subtasks)
+	}
+	_, _ = doCreateTodo(t, map[string]any{"title": "Write migration notes", "tags": []string{"pre-Release"}}, nil)
+	filtered := listUnifiedTodos(t, url.Values{"tag": {"Release"}}, nil, created.ID)[0]
+	if !slices.Equal(filtered.Tags, created.Tags) || !slices.Equal(filtered.Subtasks, created.Subtasks) ||
+		filtered.DueTime == nil || *filtered.DueTime != "09:45" || !todoTimestampEquals(filtered.RemindAt, remindAt) || filtered.Recurrence != "weekdays" {
+		t.Fatalf("list did not return the saved unified fields: %+v", filtered)
+	}
+	listUnifiedTodos(t, url.Values{"q": {"ACKEND"}}, nil, created.ID)
+
+	path := "/api/todos/" + created.ID
+	updatedReminder := remindAt.Add(24 * time.Hour)
+	updatedSubtasks := []TodoSubtask{{ID: created.Subtasks[0].ID, Title: "Review the draft"}}
+	patch := map[string]any{
+		"due_time": "11:15", "remind_at": updatedReminder, "recurrence": "weekly", "tags": []string{"docs"},
+		"subtasks": updatedSubtasks,
+	}
+	callTodo(t, testHandler.UpdateTodo, http.MethodPatch, path, created.ID, patch, nil, http.StatusOK)
+	got := decodeBody[TodoItemResponse](t, callTodo(t, testHandler.GetTodo, http.MethodGet, path, created.ID, nil, nil, http.StatusOK))
+	if got.DueTime == nil || *got.DueTime != "11:15" || !todoTimestampEquals(got.RemindAt, updatedReminder) || got.Recurrence != "weekly" ||
+		!slices.Equal(got.Subtasks, updatedSubtasks) || !slices.Equal(got.Tags, []string{"docs"}) {
+		t.Fatalf("saved unified fields after update = %+v", got)
+	}
+	listUnifiedTodos(t, url.Values{"tag": {"Release"}}, nil)
+	listUnifiedTodos(t, url.Values{"tag": {"docs"}}, nil, created.ID)
+
+	clear := map[string]any{"clear_due_time": true, "clear_remind_at": true, "recurrence": "none", "subtasks": []TodoSubtask{}, "tags": []string{}}
+	callTodo(t, testHandler.UpdateTodo, http.MethodPatch, path, created.ID, clear, nil, http.StatusOK)
+	got = decodeBody[TodoItemResponse](t, callTodo(t, testHandler.GetTodo, http.MethodGet, path, created.ID, nil, nil, http.StatusOK))
+	if got.DueTime != nil || got.RemindAt != nil || got.Recurrence != "none" || got.Subtasks == nil || len(got.Subtasks) != 0 || got.Tags == nil || len(got.Tags) != 0 {
+		t.Fatalf("saved unified fields after clear = %+v", got)
+	}
+	if got.DueDate == nil || *got.DueDate != "2026-12-10" {
+		t.Fatalf("due date after clearing due time = %v, want 2026-12-10", got.DueDate)
+	}
+	listUnifiedTodos(t, url.Values{"tag": {"docs"}}, nil)
+}
+
+func TestTodoUnifiedFieldValidation(t *testing.T) {
+	resetTodos(t)
+	_, todo := doCreateTodo(t, map[string]any{"title": "Check field validation"}, nil)
+	for _, tt := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"invalid due time", map[string]any{"due_time": "24:00"}},
+		{"invalid reminder", map[string]any{"remind_at": "2026-12-10"}},
+		{"invalid recurrence", map[string]any{"recurrence": "yearly"}},
+		{"blank subtask title", map[string]any{"subtasks": []TodoSubtask{{Title: " "}}}},
+		{"subtask control character", map[string]any{"subtasks": []TodoSubtask{{Title: "first\nsecond"}}}},
+		{"blank tag", map[string]any{"tags": []string{" "}}},
+		{"tag too long", map[string]any{"tags": []string{strings.Repeat("研", 81)}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := map[string]any{"title": "Invalid input"}
+			for key, value := range tt.body {
+				body[key] = value
+			}
+			callTodo(t, testHandler.CreateTodo, http.MethodPost, "/api/todos", "", body, nil, http.StatusBadRequest)
+			callTodo(t, testHandler.UpdateTodo, http.MethodPatch, "/api/todos/"+todo.ID, todo.ID, tt.body, nil, http.StatusBadRequest)
+		})
+	}
+	for _, patch := range []map[string]any{
+		{"clear_due_time": true, "due_time": "09:45"},
+		{"clear_remind_at": true, "remind_at": "2026-12-10T09:30:00Z"},
+	} {
+		callTodo(t, testHandler.UpdateTodo, http.MethodPatch, "/api/todos/"+todo.ID, todo.ID, patch, nil, http.StatusBadRequest)
+	}
+	for _, tag := range []string{"", strings.Repeat("研", 81)} {
+		query := url.Values{"tag": {tag}}
+		callTodo(t, testHandler.ListTodos, http.MethodGet, "/api/todos?"+query.Encode(), "", nil, nil, http.StatusBadRequest)
+	}
+}
+
+func TestTodoAddingCollaboratorPromotesPrivateVisibility(t *testing.T) {
+	resetTodos(t)
+	otherID := newTodoMember(t, "member")
+	otherHeaders := map[string]string{"X-User-ID": otherID}
+	_, todo := doCreateTodo(t, map[string]any{"title": "Review the checklist together", "visibility": "private"}, nil)
+	path := "/api/todos/" + todo.ID
+	assignees := []string{testUserID, otherID}
+	callTodo(t, testHandler.UpdateTodo, http.MethodPatch, path, todo.ID,
+		map[string]any{"assignee_user_ids": assignees, "visibility": "private"}, nil, http.StatusBadRequest)
+	callTodo(t, testHandler.GetTodo, http.MethodGet, path, todo.ID, nil, otherHeaders, http.StatusNotFound)
+
+	updated := doUpdateTodo(t, todo.ID, map[string]any{"assignee_user_ids": assignees})
+	if updated.Visibility != "workspace" || !slices.Equal(updated.AssigneeUserIDs, assignees) {
+		t.Fatalf("updated visibility and assignees = %q, %v, want workspace, %v", updated.Visibility, updated.AssigneeUserIDs, assignees)
+	}
+	got := decodeBody[TodoItemResponse](t, callTodo(t, testHandler.GetTodo, http.MethodGet, path, todo.ID, nil, otherHeaders, http.StatusOK))
+	if got.ID != todo.ID || got.Visibility != "workspace" || !slices.Equal(got.AssigneeUserIDs, assignees) {
+		t.Fatalf("collaborator GET returned %s, %q, %v", got.ID, got.Visibility, got.AssigneeUserIDs)
+	}
+}
+
+func TestTodoRecurringCompletionCreatesSuccessorOnce(t *testing.T) {
+	resetTodos(t)
+	h := *testHandler
+	h.Bus = events.New()
+	var createdEvents []events.Event
+	h.Bus.Subscribe(protocol.EventTodoCreated, func(event events.Event) {
+		createdEvents = append(createdEvents, event)
+	})
+
+	body := map[string]any{
+		"title": "Monthly checklist", "visibility": "private", "due_date": "2028-01-31",
+		"due_time": "09:00", "remind_at": "2028-01-31T08:00:00+08:00", "recurrence": "monthly",
+		"subtasks": []TodoSubtask{{Title: "Review", Done: true}}, "tags": []string{"finance"},
+	}
+	original := decodeBody[TodoItemResponse](t, callTodo(t, testHandler.CreateTodo, http.MethodPost, "/api/todos", "", body, nil, http.StatusCreated))
+	if len(original.Subtasks) != 1 || !original.Subtasks[0].Done {
+		t.Fatalf("original subtasks = %+v, want one completed subtask", original.Subtasks)
+	}
+	path := "/api/todos/" + original.ID
+	complete := func() TodoItemResponse {
+		t.Helper()
+		return decodeBody[TodoItemResponse](t, callTodo(t, h.CompleteTodo, http.MethodPost, path+"/complete", original.ID, nil, nil, http.StatusOK))
+	}
+	completed := complete()
+	if completed.ID != original.ID || completed.Status != "done" || completed.NextTodo == nil {
+		t.Fatalf("first completion returned %s in status %q with successor %v", completed.ID, completed.Status, completed.NextTodo)
+	}
+	next := completed.NextTodo
+	if next.ID == original.ID || next.Number != original.Number+1 || next.Code != fmt.Sprintf("TD-%d", next.Number) ||
+		next.Status != "open" || next.Title != original.Title || next.Visibility != "private" || next.Recurrence != "monthly" {
+		t.Fatalf("recurring successor = %+v", next)
+	}
+	wantReminder := time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC)
+	if next.DueDate == nil || *next.DueDate != "2028-02-29" || next.DueTime == nil || *next.DueTime != "09:00" ||
+		!todoTimestampEquals(next.RemindAt, wantReminder) {
+		t.Fatalf("successor schedule = date %v, time %v, reminder %v", next.DueDate, next.DueTime, next.RemindAt)
+	}
+	wantSubtasks := slices.Clone(original.Subtasks)
+	wantSubtasks[0].Done = false
+	if !slices.Equal(next.Subtasks, wantSubtasks) || !slices.Equal(next.Tags, original.Tags) ||
+		len(next.Assignees) != 1 || next.Assignees[0].UserID != testUserID || next.Assignees[0].CompletedAt != nil {
+		t.Fatalf("successor subtasks, tags and assignees = %+v, %v, %+v", next.Subtasks, next.Tags, next.Assignees)
+	}
+	if len(createdEvents) != 1 {
+		t.Fatalf("first completion published %d todo:created events, want 1", len(createdEvents))
+	}
+	event := createdEvents[0]
+	payload, _ := event.Payload.(map[string]any)
+	if payload["todo_id"] != next.ID || event.WorkspaceID != testWorkspaceID || event.MemberPrivateUserID != testUserID {
+		t.Fatalf("successor event = %+v", event)
+	}
+
+	if retried := complete(); retried.Status != "done" || retried.NextTodo != nil {
+		t.Fatalf("completion retry returned status %q with successor %v", retried.Status, retried.NextTodo)
+	}
+	callTodo(t, h.ReopenTodo, http.MethodPost, path+"/reopen", original.ID, nil, nil, http.StatusOK)
+	if recompleted := complete(); recompleted.Status != "done" || recompleted.NextTodo != nil {
+		t.Fatalf("completion after reopen returned status %q with successor %v", recompleted.Status, recompleted.NextTodo)
+	}
+	if len(createdEvents) != 1 {
+		t.Fatalf("completion retries published %d total todo:created events, want 1", len(createdEvents))
+	}
+	listUnifiedTodos(t, url.Values{"q": {next.Code}}, nil, next.ID)
+	var successorCount int
+	dbfx.QueryRow(t, `SELECT count(*) FROM todo_item WHERE workspace_id = $1 AND title = $2 AND id <> $3`,
+		testWorkspaceID, original.Title, original.ID).Scan(&successorCount)
+	if successorCount != 1 {
+		t.Fatalf("saved successors = %d, want 1", successorCount)
+	}
+}
+
+func TestTodoSilentPrivateDoneImport(t *testing.T) {
+	resetTodos(t)
+	actorID := newTodoMember(t, "member")
+	h := *testHandler
+	h.Bus = events.New()
+	var createdEvents []events.Event
+	h.Bus.Subscribe(protocol.EventTodoCreated, func(event events.Event) {
+		createdEvents = append(createdEvents, event)
+	})
+	completedAt := time.Date(2025, 2, 3, 4, 5, 6, 123456000, time.UTC)
+	assertCompletedAt := func(field string, raw *string) {
+		t.Helper()
+		if raw == nil {
+			t.Fatalf("%s is null, want %s", field, completedAt.Format(time.RFC3339Nano))
+		}
+		got, err := time.Parse(time.RFC3339Nano, *raw)
+		if err != nil {
+			t.Fatalf("parse %s %q: %v", field, *raw, err)
+		}
+		if !got.Equal(completedAt) {
+			t.Fatalf("%s = %q, want instant %s", field, *raw, completedAt.Format(time.RFC3339Nano))
+		}
+	}
+	body := map[string]any{
+		"title": "Imported checklist", "visibility": "private", "assignee_user_id": actorID,
+		"status": "done", "completed_at": completedAt.Format(time.RFC3339Nano), "silent": true,
+	}
+	headers := map[string]string{"X-User-ID": actorID}
+	created := decodeBody[TodoItemResponse](t, callTodo(t, h.CreateTodo, http.MethodPost, "/api/todos", "", body, headers, http.StatusCreated))
+	path := "/api/todos/" + created.ID
+	got := decodeBody[TodoItemResponse](t, callTodo(t, h.GetTodo, http.MethodGet, path, created.ID, nil, headers, http.StatusOK))
+	if got.Status != "done" || got.Visibility != "private" ||
+		got.CompletedByID == nil || *got.CompletedByID != actorID || got.CompletedByType == nil || *got.CompletedByType != "member" {
+		t.Fatalf("saved historical todo = %+v", got)
+	}
+	assertCompletedAt("todo.completed_at", got.CompletedAt)
+	if len(got.Assignees) != 1 || got.Assignees[0].UserID != actorID ||
+		got.Assignees[0].CompletedByID == nil || *got.Assignees[0].CompletedByID != actorID ||
+		got.Assignees[0].CompletedByType == nil || *got.Assignees[0].CompletedByType != "member" {
+		t.Fatalf("saved historical assignee = %+v", got.Assignees)
+	}
+	assertCompletedAt("assignees[0].completed_at", got.Assignees[0].CompletedAt)
+	var inboxCount int
+	dbfx.QueryRow(t, `SELECT count(*) FROM inbox_item WHERE workspace_id = $1 AND details->>'todo_id' = $2`,
+		testWorkspaceID, got.ID).Scan(&inboxCount)
+	if inboxCount != 0 {
+		t.Fatalf("historical todo inbox notifications = %d, want 0", inboxCount)
+	}
+	if len(createdEvents) != 1 || createdEvents[0].MemberPrivateUserID != actorID {
+		t.Fatalf("historical import events = %+v, want one todo:created scoped to %s", createdEvents, actorID)
+	}
+}
+
+func TestTodoHistoricalImportRejectsWorkspaceAndAgentCreates(t *testing.T) {
+	resetTodos(t)
+	assigneeID := newTodoMember(t, "member")
+	agentID, taskID := newTodoAgent(t)
+	agentHeaders := map[string]string{"X-Agent-ID": agentID, "X-Task-ID": taskID}
+	for _, tt := range []struct {
+		name  string
+		field string
+		value any
+	}{
+		{"done status", "status", "done"},
+		{"silent", "silent", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := map[string]any{
+				"title": "Restricted historical import", "visibility": "workspace",
+				"assignee_user_id": assigneeID, tt.field: tt.value,
+			}
+			callTodo(t, testHandler.CreateTodo, http.MethodPost, "/api/todos", "", body,
+				map[string]string{"X-User-ID": assigneeID}, http.StatusBadRequest)
+			callTodo(t, testHandler.CreateTodo, http.MethodPost, "/api/todos", "", body, agentHeaders, http.StatusBadRequest)
+			body["visibility"] = "private"
+			callTodo(t, testHandler.CreateTodo, http.MethodPost, "/api/todos", "", body, agentHeaders, http.StatusBadRequest)
+		})
 	}
 }

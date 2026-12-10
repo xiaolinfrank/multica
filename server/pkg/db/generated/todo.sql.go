@@ -52,7 +52,7 @@ SET status = 'done',
 WHERE id = $3
   AND workspace_id = $4
   AND deleted_at IS NULL
-RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id
+RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id, number, due_time, remind_at, recurrence, subtasks, tags
 `
 
 type CompleteTodoItemParams struct {
@@ -101,6 +101,12 @@ func (q *Queries) CompleteTodoItem(ctx context.Context, arg CompleteTodoItemPara
 		&i.DeletedAt,
 		&i.ModuleID,
 		&i.LinkedCockpitNodeID,
+		&i.Number,
+		&i.DueTime,
+		&i.RemindAt,
+		&i.Recurrence,
+		&i.Subtasks,
+		&i.Tags,
 	)
 	return i, err
 }
@@ -197,9 +203,16 @@ WHERE t.workspace_id = $1
   AND ($13::text IS NULL OR t.source_type = $13)
   AND ($14::text IS NULL OR t.priority = $14)
   AND ($15::text IS NULL OR t.visibility = $15)
-  AND ($16::text IS NULL OR t.title ILIKE '%' || $16::text || '%' OR t.notes ILIKE '%' || $16::text || '%')
-  AND (t.visibility = 'workspace' OR (t.creator_type = 'member' AND t.creator_id = $17))
-  AND ($18::uuid[] IS NULL OR NOT (COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($18::uuid[])))
+  AND ($16::text IS NULL OR $16::text = ANY(t.tags))
+  AND (
+      ($17::text IS NULL AND $18::int4 IS NULL)
+      OR t.number = $18::int4
+      OR t.title ILIKE '%' || $17::text || '%'
+      OR t.notes ILIKE '%' || $17::text || '%'
+      OR EXISTS (SELECT 1 FROM unnest(t.tags) AS tag WHERE tag ILIKE '%' || $17::text || '%')
+  )
+  AND (t.visibility = 'workspace' OR (t.creator_type = 'member' AND t.creator_id = $19))
+  AND ($20::uuid[] IS NULL OR NOT (COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($20::uuid[])))
 `
 
 type CountTodoItemsParams struct {
@@ -218,7 +231,9 @@ type CountTodoItemsParams struct {
 	SourceType            pgtype.Text   `json:"source_type"`
 	Priority              pgtype.Text   `json:"priority"`
 	Visibility            pgtype.Text   `json:"visibility"`
+	Tag                   pgtype.Text   `json:"tag"`
 	Q                     pgtype.Text   `json:"q"`
+	QNumber               pgtype.Int4   `json:"q_number"`
 	ViewerUserID          pgtype.UUID   `json:"viewer_user_id"`
 	HiddenProjectIds      []pgtype.UUID `json:"hidden_project_ids"`
 }
@@ -240,7 +255,9 @@ func (q *Queries) CountTodoItems(ctx context.Context, arg CountTodoItemsParams) 
 		arg.SourceType,
 		arg.Priority,
 		arg.Visibility,
+		arg.Tag,
 		arg.Q,
+		arg.QNumber,
 		arg.ViewerUserID,
 		arg.HiddenProjectIds,
 	)
@@ -250,13 +267,13 @@ func (q *Queries) CountTodoItems(ctx context.Context, arg CountTodoItemsParams) 
 }
 
 const createTodoItem = `-- name: CreateTodoItem :one
-
 INSERT INTO todo_item (
     id, workspace_id, title, notes, status, priority, due_date, position,
     visibility, assignee_user_id, creator_type, creator_id, source_task_id,
     source_type, project_id, module_id, linked_issue_id, source_comment_id,
     linked_meeting_id, linked_work_item_id, linked_cockpit_node_id,
-    promoted_issue_id, idempotency_key
+    promoted_issue_id, idempotency_key, number, due_time, remind_at, recurrence,
+    subtasks, tags, completed_by_type, completed_by_id, completed_at
 ) VALUES (
     COALESCE($1::uuid, gen_random_uuid()),
     $2,
@@ -280,39 +297,55 @@ INSERT INTO todo_item (
     $20,
     $21,
     $22,
-    $23
+    $23,
+    $24,
+    $25,
+    $26,
+    COALESCE($27::text, 'none'),
+    COALESCE($28::jsonb, '[]'::jsonb),
+    COALESCE($29::text[], '{}'::text[]),
+    $30,
+    $31,
+    $32
 )
-RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id
+RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id, number, due_time, remind_at, recurrence, subtasks, tags
 `
 
 type CreateTodoItemParams struct {
-	ID                  pgtype.UUID `json:"id"`
-	WorkspaceID         pgtype.UUID `json:"workspace_id"`
-	Title               string      `json:"title"`
-	Notes               string      `json:"notes"`
-	Status              pgtype.Text `json:"status"`
-	Priority            pgtype.Text `json:"priority"`
-	DueDate             pgtype.Date `json:"due_date"`
-	Position            float64     `json:"position"`
-	Visibility          pgtype.Text `json:"visibility"`
-	AssigneeUserID      pgtype.UUID `json:"assignee_user_id"`
-	CreatorType         string      `json:"creator_type"`
-	CreatorID           pgtype.UUID `json:"creator_id"`
-	SourceTaskID        pgtype.UUID `json:"source_task_id"`
-	SourceType          pgtype.Text `json:"source_type"`
-	ProjectID           pgtype.UUID `json:"project_id"`
-	ModuleID            pgtype.UUID `json:"module_id"`
-	LinkedIssueID       pgtype.UUID `json:"linked_issue_id"`
-	SourceCommentID     pgtype.UUID `json:"source_comment_id"`
-	LinkedMeetingID     pgtype.UUID `json:"linked_meeting_id"`
-	LinkedWorkItemID    pgtype.UUID `json:"linked_work_item_id"`
-	LinkedCockpitNodeID pgtype.UUID `json:"linked_cockpit_node_id"`
-	PromotedIssueID     pgtype.UUID `json:"promoted_issue_id"`
-	IdempotencyKey      pgtype.Text `json:"idempotency_key"`
+	ID                  pgtype.UUID        `json:"id"`
+	WorkspaceID         pgtype.UUID        `json:"workspace_id"`
+	Title               string             `json:"title"`
+	Notes               string             `json:"notes"`
+	Status              pgtype.Text        `json:"status"`
+	Priority            pgtype.Text        `json:"priority"`
+	DueDate             pgtype.Date        `json:"due_date"`
+	Position            float64            `json:"position"`
+	Visibility          pgtype.Text        `json:"visibility"`
+	AssigneeUserID      pgtype.UUID        `json:"assignee_user_id"`
+	CreatorType         string             `json:"creator_type"`
+	CreatorID           pgtype.UUID        `json:"creator_id"`
+	SourceTaskID        pgtype.UUID        `json:"source_task_id"`
+	SourceType          pgtype.Text        `json:"source_type"`
+	ProjectID           pgtype.UUID        `json:"project_id"`
+	ModuleID            pgtype.UUID        `json:"module_id"`
+	LinkedIssueID       pgtype.UUID        `json:"linked_issue_id"`
+	SourceCommentID     pgtype.UUID        `json:"source_comment_id"`
+	LinkedMeetingID     pgtype.UUID        `json:"linked_meeting_id"`
+	LinkedWorkItemID    pgtype.UUID        `json:"linked_work_item_id"`
+	LinkedCockpitNodeID pgtype.UUID        `json:"linked_cockpit_node_id"`
+	PromotedIssueID     pgtype.UUID        `json:"promoted_issue_id"`
+	IdempotencyKey      pgtype.Text        `json:"idempotency_key"`
+	Number              int32              `json:"number"`
+	DueTime             pgtype.Text        `json:"due_time"`
+	RemindAt            pgtype.Timestamptz `json:"remind_at"`
+	Recurrence          pgtype.Text        `json:"recurrence"`
+	Subtasks            []byte             `json:"subtasks"`
+	Tags                []string           `json:"tags"`
+	CompletedByType     pgtype.Text        `json:"completed_by_type"`
+	CompletedByID       pgtype.UUID        `json:"completed_by_id"`
+	CompletedAt         pgtype.Timestamptz `json:"completed_at"`
 }
 
-// Team todos (BayClaw fork). Every list/count/summary query shares the same
-// visibility and private-project predicates; change them together.
 func (q *Queries) CreateTodoItem(ctx context.Context, arg CreateTodoItemParams) (TodoItem, error) {
 	row := q.db.QueryRow(ctx, createTodoItem,
 		arg.ID,
@@ -338,6 +371,15 @@ func (q *Queries) CreateTodoItem(ctx context.Context, arg CreateTodoItemParams) 
 		arg.LinkedCockpitNodeID,
 		arg.PromotedIssueID,
 		arg.IdempotencyKey,
+		arg.Number,
+		arg.DueTime,
+		arg.RemindAt,
+		arg.Recurrence,
+		arg.Subtasks,
+		arg.Tags,
+		arg.CompletedByType,
+		arg.CompletedByID,
+		arg.CompletedAt,
 	)
 	var i TodoItem
 	err := row.Scan(
@@ -371,6 +413,12 @@ func (q *Queries) CreateTodoItem(ctx context.Context, arg CreateTodoItemParams) 
 		&i.DeletedAt,
 		&i.ModuleID,
 		&i.LinkedCockpitNodeID,
+		&i.Number,
+		&i.DueTime,
+		&i.RemindAt,
+		&i.Recurrence,
+		&i.Subtasks,
+		&i.Tags,
 	)
 	return i, err
 }
@@ -447,6 +495,7 @@ SELECT t.id, t.workspace_id, t.title, t.notes, t.status, t.priority,
        t.source_type, t.project_id, t.module_id, t.linked_issue_id, t.source_comment_id,
        t.linked_meeting_id, t.linked_work_item_id, t.linked_cockpit_node_id, t.promoted_issue_id,
        t.idempotency_key, t.revision, t.created_at, t.updated_at, t.deleted_at,
+       t.number, t.due_time, t.remind_at, t.recurrence, t.subtasks, t.tags,
        m.title AS module_title,
        li.number AS linked_issue_number,
        li.title AS linked_issue_title,
@@ -507,6 +556,12 @@ type GetTodoItemByIDRow struct {
 	CreatedAt              pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	DeletedAt              pgtype.Timestamptz `json:"deleted_at"`
+	Number                 int32              `json:"number"`
+	DueTime                pgtype.Text        `json:"due_time"`
+	RemindAt               pgtype.Timestamptz `json:"remind_at"`
+	Recurrence             string             `json:"recurrence"`
+	Subtasks               []byte             `json:"subtasks"`
+	Tags                   []string           `json:"tags"`
 	ModuleTitle            pgtype.Text        `json:"module_title"`
 	LinkedIssueNumber      pgtype.Int4        `json:"linked_issue_number"`
 	LinkedIssueTitle       pgtype.Text        `json:"linked_issue_title"`
@@ -554,6 +609,12 @@ func (q *Queries) GetTodoItemByID(ctx context.Context, arg GetTodoItemByIDParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.Number,
+		&i.DueTime,
+		&i.RemindAt,
+		&i.Recurrence,
+		&i.Subtasks,
+		&i.Tags,
 		&i.ModuleTitle,
 		&i.LinkedIssueNumber,
 		&i.LinkedIssueTitle,
@@ -570,7 +631,7 @@ func (q *Queries) GetTodoItemByID(ctx context.Context, arg GetTodoItemByIDParams
 }
 
 const getTodoItemByIdempotencyKey = `-- name: GetTodoItemByIdempotencyKey :one
-SELECT id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id FROM todo_item
+SELECT id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id, number, due_time, remind_at, recurrence, subtasks, tags FROM todo_item
 WHERE workspace_id = $1
   AND idempotency_key = $2
   AND deleted_at IS NULL
@@ -615,6 +676,166 @@ func (q *Queries) GetTodoItemByIdempotencyKey(ctx context.Context, arg GetTodoIt
 		&i.DeletedAt,
 		&i.ModuleID,
 		&i.LinkedCockpitNodeID,
+		&i.Number,
+		&i.DueTime,
+		&i.RemindAt,
+		&i.Recurrence,
+		&i.Subtasks,
+		&i.Tags,
+	)
+	return i, err
+}
+
+const getTodoItemByNumber = `-- name: GetTodoItemByNumber :one
+WITH RECURSIVE cockpit_tree AS (
+    SELECT n.id, n.parent_id, n.project_id, 1 AS level, ARRAY[n.id] AS path
+    FROM cockpit_node n
+    WHERE n.workspace_id = $1 AND n.parent_id IS NULL
+    UNION ALL
+    SELECT n.id, n.parent_id, COALESCE(n.project_id, ct.project_id) AS project_id, ct.level + 1 AS level, ct.path || n.id
+    FROM cockpit_node n
+    JOIN cockpit_tree ct ON n.parent_id = ct.id
+    WHERE n.workspace_id = $1 AND NOT (n.id = ANY(ct.path))
+)
+SELECT t.id, t.workspace_id, t.title, t.notes, t.status, t.priority,
+       t.due_date, t.position, t.visibility, t.assignee_user_id,
+       t.creator_type, t.creator_id, t.source_task_id,
+       t.completed_by_type, t.completed_by_id, t.completed_at,
+       t.source_type, t.project_id, t.module_id, t.linked_issue_id, t.source_comment_id,
+       t.linked_meeting_id, t.linked_work_item_id, t.linked_cockpit_node_id, t.promoted_issue_id,
+       t.idempotency_key, t.revision, t.created_at, t.updated_at, t.deleted_at,
+       t.number, t.due_time, t.remind_at, t.recurrence, t.subtasks, t.tags,
+       m.title AS module_title,
+       li.number AS linked_issue_number,
+       li.title AS linked_issue_title,
+       COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id)::uuid AS effective_project_id,
+       wi.code AS linked_work_item_code,
+       wi.name AS linked_work_item_name,
+       cn.code AS linked_cockpit_node_code,
+       cn.name AS linked_cockpit_node_name,
+       COALESCE(ct_cn.level, 0)::int4 AS linked_cockpit_node_level,
+       pi.number AS promoted_issue_number,
+       pi.title AS promoted_issue_title
+FROM todo_item t
+LEFT JOIN module m ON m.id = t.module_id AND m.workspace_id = t.workspace_id
+LEFT JOIN issue li ON li.id = t.linked_issue_id
+LEFT JOIN issue pi ON pi.id = t.promoted_issue_id
+LEFT JOIN cockpit_node wi ON wi.id = t.linked_work_item_id AND wi.workspace_id = t.workspace_id
+LEFT JOIN cockpit_tree ct_wi ON ct_wi.id = wi.id
+LEFT JOIN cockpit_node cn ON cn.id = t.linked_cockpit_node_id AND cn.workspace_id = t.workspace_id
+LEFT JOIN cockpit_tree ct_cn ON ct_cn.id = cn.id
+WHERE t.workspace_id = $1
+  AND t.number = $2
+  AND t.number > 0
+  AND t.deleted_at IS NULL
+`
+
+type GetTodoItemByNumberParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	Number      int32       `json:"number"`
+}
+
+type GetTodoItemByNumberRow struct {
+	ID                     pgtype.UUID        `json:"id"`
+	WorkspaceID            pgtype.UUID        `json:"workspace_id"`
+	Title                  string             `json:"title"`
+	Notes                  string             `json:"notes"`
+	Status                 string             `json:"status"`
+	Priority               string             `json:"priority"`
+	DueDate                pgtype.Date        `json:"due_date"`
+	Position               float64            `json:"position"`
+	Visibility             string             `json:"visibility"`
+	AssigneeUserID         pgtype.UUID        `json:"assignee_user_id"`
+	CreatorType            string             `json:"creator_type"`
+	CreatorID              pgtype.UUID        `json:"creator_id"`
+	SourceTaskID           pgtype.UUID        `json:"source_task_id"`
+	CompletedByType        pgtype.Text        `json:"completed_by_type"`
+	CompletedByID          pgtype.UUID        `json:"completed_by_id"`
+	CompletedAt            pgtype.Timestamptz `json:"completed_at"`
+	SourceType             string             `json:"source_type"`
+	ProjectID              pgtype.UUID        `json:"project_id"`
+	ModuleID               pgtype.UUID        `json:"module_id"`
+	LinkedIssueID          pgtype.UUID        `json:"linked_issue_id"`
+	SourceCommentID        pgtype.UUID        `json:"source_comment_id"`
+	LinkedMeetingID        pgtype.UUID        `json:"linked_meeting_id"`
+	LinkedWorkItemID       pgtype.UUID        `json:"linked_work_item_id"`
+	LinkedCockpitNodeID    pgtype.UUID        `json:"linked_cockpit_node_id"`
+	PromotedIssueID        pgtype.UUID        `json:"promoted_issue_id"`
+	IdempotencyKey         pgtype.Text        `json:"idempotency_key"`
+	Revision               int64              `json:"revision"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt              pgtype.Timestamptz `json:"deleted_at"`
+	Number                 int32              `json:"number"`
+	DueTime                pgtype.Text        `json:"due_time"`
+	RemindAt               pgtype.Timestamptz `json:"remind_at"`
+	Recurrence             string             `json:"recurrence"`
+	Subtasks               []byte             `json:"subtasks"`
+	Tags                   []string           `json:"tags"`
+	ModuleTitle            pgtype.Text        `json:"module_title"`
+	LinkedIssueNumber      pgtype.Int4        `json:"linked_issue_number"`
+	LinkedIssueTitle       pgtype.Text        `json:"linked_issue_title"`
+	EffectiveProjectID     pgtype.UUID        `json:"effective_project_id"`
+	LinkedWorkItemCode     pgtype.Text        `json:"linked_work_item_code"`
+	LinkedWorkItemName     pgtype.Text        `json:"linked_work_item_name"`
+	LinkedCockpitNodeCode  pgtype.Text        `json:"linked_cockpit_node_code"`
+	LinkedCockpitNodeName  pgtype.Text        `json:"linked_cockpit_node_name"`
+	LinkedCockpitNodeLevel int32              `json:"linked_cockpit_node_level"`
+	PromotedIssueNumber    pgtype.Int4        `json:"promoted_issue_number"`
+	PromotedIssueTitle     pgtype.Text        `json:"promoted_issue_title"`
+}
+
+func (q *Queries) GetTodoItemByNumber(ctx context.Context, arg GetTodoItemByNumberParams) (GetTodoItemByNumberRow, error) {
+	row := q.db.QueryRow(ctx, getTodoItemByNumber, arg.WorkspaceID, arg.Number)
+	var i GetTodoItemByNumberRow
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Title,
+		&i.Notes,
+		&i.Status,
+		&i.Priority,
+		&i.DueDate,
+		&i.Position,
+		&i.Visibility,
+		&i.AssigneeUserID,
+		&i.CreatorType,
+		&i.CreatorID,
+		&i.SourceTaskID,
+		&i.CompletedByType,
+		&i.CompletedByID,
+		&i.CompletedAt,
+		&i.SourceType,
+		&i.ProjectID,
+		&i.ModuleID,
+		&i.LinkedIssueID,
+		&i.SourceCommentID,
+		&i.LinkedMeetingID,
+		&i.LinkedWorkItemID,
+		&i.LinkedCockpitNodeID,
+		&i.PromotedIssueID,
+		&i.IdempotencyKey,
+		&i.Revision,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.Number,
+		&i.DueTime,
+		&i.RemindAt,
+		&i.Recurrence,
+		&i.Subtasks,
+		&i.Tags,
+		&i.ModuleTitle,
+		&i.LinkedIssueNumber,
+		&i.LinkedIssueTitle,
+		&i.EffectiveProjectID,
+		&i.LinkedWorkItemCode,
+		&i.LinkedWorkItemName,
+		&i.LinkedCockpitNodeCode,
+		&i.LinkedCockpitNodeName,
+		&i.LinkedCockpitNodeLevel,
+		&i.PromotedIssueNumber,
+		&i.PromotedIssueTitle,
 	)
 	return i, err
 }
@@ -713,8 +934,29 @@ func (q *Queries) GetTodoSummary(ctx context.Context, arg GetTodoSummaryParams) 
 	return i, err
 }
 
+const haveTodoRecurrenceSuccessor = `-- name: HaveTodoRecurrenceSuccessor :one
+SELECT EXISTS (
+    SELECT 1 FROM todo_item
+    WHERE workspace_id = $1
+      AND idempotency_key = $2
+)
+`
+
+type HaveTodoRecurrenceSuccessorParams struct {
+	WorkspaceID    pgtype.UUID `json:"workspace_id"`
+	IdempotencyKey pgtype.Text `json:"idempotency_key"`
+}
+
+// A deleted successor still consumes its predecessor's recurrence key.
+func (q *Queries) HaveTodoRecurrenceSuccessor(ctx context.Context, arg HaveTodoRecurrenceSuccessorParams) (bool, error) {
+	row := q.db.QueryRow(ctx, haveTodoRecurrenceSuccessor, arg.WorkspaceID, arg.IdempotencyKey)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listCommentMentionTodoItems = `-- name: ListCommentMentionTodoItems :many
-SELECT id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id FROM todo_item
+SELECT id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id, number, due_time, remind_at, recurrence, subtasks, tags FROM todo_item
 WHERE workspace_id = $1
   AND source_comment_id = $2
   AND source_type = 'comment_mention'
@@ -767,6 +1009,12 @@ func (q *Queries) ListCommentMentionTodoItems(ctx context.Context, arg ListComme
 			&i.DeletedAt,
 			&i.ModuleID,
 			&i.LinkedCockpitNodeID,
+			&i.Number,
+			&i.DueTime,
+			&i.RemindAt,
+			&i.Recurrence,
+			&i.Subtasks,
+			&i.Tags,
 		); err != nil {
 			return nil, err
 		}
@@ -880,6 +1128,7 @@ SELECT t.id, t.workspace_id, t.title, t.notes, t.status, t.priority,
        t.source_type, t.project_id, t.module_id, t.linked_issue_id, t.source_comment_id,
        t.linked_meeting_id, t.linked_work_item_id, t.linked_cockpit_node_id, t.promoted_issue_id,
        t.idempotency_key, t.revision, t.created_at, t.updated_at, t.deleted_at,
+       t.number, t.due_time, t.remind_at, t.recurrence, t.subtasks, t.tags,
        m.title AS module_title,
        li.number AS linked_issue_number,
        li.title AS linked_issue_title,
@@ -941,13 +1190,20 @@ WHERE t.workspace_id = $1
   AND ($13::text IS NULL OR t.source_type = $13)
   AND ($14::text IS NULL OR t.priority = $14)
   AND ($15::text IS NULL OR t.visibility = $15)
-  AND ($16::text IS NULL OR t.title ILIKE '%' || $16::text || '%' OR t.notes ILIKE '%' || $16::text || '%')
+  AND ($16::text IS NULL OR $16::text = ANY(t.tags))
+  AND (
+      ($17::text IS NULL AND $18::int4 IS NULL)
+      OR t.number = $18::int4
+      OR t.title ILIKE '%' || $17::text || '%'
+      OR t.notes ILIKE '%' || $17::text || '%'
+      OR EXISTS (SELECT 1 FROM unnest(t.tags) AS tag WHERE tag ILIKE '%' || $17::text || '%')
+  )
   -- Private todos are visible only to their human creator.
-  AND (t.visibility = 'workspace' OR (t.creator_type = 'member' AND t.creator_id = $17))
+  AND (t.visibility = 'workspace' OR (t.creator_type = 'member' AND t.creator_id = $19))
   -- Private projects the viewer cannot see (MUL-8472).
-  AND ($18::uuid[] IS NULL OR NOT (COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($18::uuid[])))
+  AND ($20::uuid[] IS NULL OR NOT (COALESCE(li.project_id, m.project_id, ct_wi.project_id, ct_cn.project_id, t.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($20::uuid[])))
 ORDER BY CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END, t.due_date ASC, t.position ASC, t.created_at DESC
-LIMIT $20 OFFSET $19
+LIMIT $22 OFFSET $21
 `
 
 type ListTodoItemsParams struct {
@@ -966,7 +1222,9 @@ type ListTodoItemsParams struct {
 	SourceType            pgtype.Text   `json:"source_type"`
 	Priority              pgtype.Text   `json:"priority"`
 	Visibility            pgtype.Text   `json:"visibility"`
+	Tag                   pgtype.Text   `json:"tag"`
 	Q                     pgtype.Text   `json:"q"`
+	QNumber               pgtype.Int4   `json:"q_number"`
 	ViewerUserID          pgtype.UUID   `json:"viewer_user_id"`
 	HiddenProjectIds      []pgtype.UUID `json:"hidden_project_ids"`
 	Offset                int32         `json:"offset"`
@@ -1004,6 +1262,12 @@ type ListTodoItemsRow struct {
 	CreatedAt              pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	DeletedAt              pgtype.Timestamptz `json:"deleted_at"`
+	Number                 int32              `json:"number"`
+	DueTime                pgtype.Text        `json:"due_time"`
+	RemindAt               pgtype.Timestamptz `json:"remind_at"`
+	Recurrence             string             `json:"recurrence"`
+	Subtasks               []byte             `json:"subtasks"`
+	Tags                   []string           `json:"tags"`
 	ModuleTitle            pgtype.Text        `json:"module_title"`
 	LinkedIssueNumber      pgtype.Int4        `json:"linked_issue_number"`
 	LinkedIssueTitle       pgtype.Text        `json:"linked_issue_title"`
@@ -1034,7 +1298,9 @@ func (q *Queries) ListTodoItems(ctx context.Context, arg ListTodoItemsParams) ([
 		arg.SourceType,
 		arg.Priority,
 		arg.Visibility,
+		arg.Tag,
 		arg.Q,
+		arg.QNumber,
 		arg.ViewerUserID,
 		arg.HiddenProjectIds,
 		arg.Offset,
@@ -1078,6 +1344,12 @@ func (q *Queries) ListTodoItems(ctx context.Context, arg ListTodoItemsParams) ([
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.Number,
+			&i.DueTime,
+			&i.RemindAt,
+			&i.Recurrence,
+			&i.Subtasks,
+			&i.Tags,
 			&i.ModuleTitle,
 			&i.LinkedIssueNumber,
 			&i.LinkedIssueTitle,
@@ -1101,7 +1373,7 @@ func (q *Queries) ListTodoItems(ctx context.Context, arg ListTodoItemsParams) ([
 }
 
 const lockTodoItemForUpdate = `-- name: LockTodoItemForUpdate :one
-SELECT id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id FROM todo_item
+SELECT id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id, number, due_time, remind_at, recurrence, subtasks, tags FROM todo_item
 WHERE id = $1
   AND workspace_id = $2
   AND deleted_at IS NULL
@@ -1147,8 +1419,37 @@ func (q *Queries) LockTodoItemForUpdate(ctx context.Context, arg LockTodoItemFor
 		&i.DeletedAt,
 		&i.ModuleID,
 		&i.LinkedCockpitNodeID,
+		&i.Number,
+		&i.DueTime,
+		&i.RemindAt,
+		&i.Recurrence,
+		&i.Subtasks,
+		&i.Tags,
 	)
 	return i, err
+}
+
+const nextTodoNumber = `-- name: NextTodoNumber :one
+
+INSERT INTO todo_workspace_counter (workspace_id, next_number)
+VALUES (
+    $1,
+    COALESCE((SELECT MAX(t.number) FROM todo_item t
+              WHERE t.workspace_id = $1 AND t.number > 0), 0) + 1
+)
+ON CONFLICT (workspace_id) DO UPDATE
+    SET next_number = GREATEST(todo_workspace_counter.next_number + 1, EXCLUDED.next_number)
+RETURNING next_number
+`
+
+// Team todos (BayClaw fork). Every list/count/summary query shares the same
+// visibility and private-project predicates; change them together.
+// Recover from a missing or stale counter using the highest reserved number.
+func (q *Queries) NextTodoNumber(ctx context.Context, workspaceID pgtype.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, nextTodoNumber, workspaceID)
+	var next_number int32
+	err := row.Scan(&next_number)
+	return next_number, err
 }
 
 const reopenAllTodoItemAssignees = `-- name: ReopenAllTodoItemAssignees :execrows
@@ -1185,7 +1486,7 @@ SET status = 'open',
 WHERE id = $1
   AND workspace_id = $2
   AND deleted_at IS NULL
-RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id
+RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id, number, due_time, remind_at, recurrence, subtasks, tags
 `
 
 type ReopenTodoItemParams struct {
@@ -1227,6 +1528,12 @@ func (q *Queries) ReopenTodoItem(ctx context.Context, arg ReopenTodoItemParams) 
 		&i.DeletedAt,
 		&i.ModuleID,
 		&i.LinkedCockpitNodeID,
+		&i.Number,
+		&i.DueTime,
+		&i.RemindAt,
+		&i.Recurrence,
+		&i.Subtasks,
+		&i.Tags,
 	)
 	return i, err
 }
@@ -1429,7 +1736,7 @@ SET position = $1,
 WHERE id = $2
   AND workspace_id = $3
   AND deleted_at IS NULL
-RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id
+RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id, number, due_time, remind_at, recurrence, subtasks, tags
 `
 
 type SetTodoItemPositionParams struct {
@@ -1472,6 +1779,12 @@ func (q *Queries) SetTodoItemPosition(ctx context.Context, arg SetTodoItemPositi
 		&i.DeletedAt,
 		&i.ModuleID,
 		&i.LinkedCockpitNodeID,
+		&i.Number,
+		&i.DueTime,
+		&i.RemindAt,
+		&i.Recurrence,
+		&i.Subtasks,
+		&i.Tags,
 	)
 	return i, err
 }
@@ -1484,7 +1797,7 @@ SET promoted_issue_id = $1,
 WHERE id = $2
   AND workspace_id = $3
   AND deleted_at IS NULL
-RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id
+RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id, number, due_time, remind_at, recurrence, subtasks, tags
 `
 
 type SetTodoItemPromotedIssueParams struct {
@@ -1527,6 +1840,12 @@ func (q *Queries) SetTodoItemPromotedIssue(ctx context.Context, arg SetTodoItemP
 		&i.DeletedAt,
 		&i.ModuleID,
 		&i.LinkedCockpitNodeID,
+		&i.Number,
+		&i.DueTime,
+		&i.RemindAt,
+		&i.Recurrence,
+		&i.Subtasks,
+		&i.Tags,
 	)
 	return i, err
 }
@@ -1539,7 +1858,7 @@ SET deleted_at = now(),
 WHERE id = $1
   AND workspace_id = $2
   AND deleted_at IS NULL
-RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id
+RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id, number, due_time, remind_at, recurrence, subtasks, tags
 `
 
 type SoftDeleteTodoItemParams struct {
@@ -1581,6 +1900,12 @@ func (q *Queries) SoftDeleteTodoItem(ctx context.Context, arg SoftDeleteTodoItem
 		&i.DeletedAt,
 		&i.ModuleID,
 		&i.LinkedCockpitNodeID,
+		&i.Number,
+		&i.DueTime,
+		&i.RemindAt,
+		&i.Recurrence,
+		&i.Subtasks,
+		&i.Tags,
 	)
 	return i, err
 }
@@ -1592,7 +1917,7 @@ SET revision = revision + 1,
 WHERE id = $1
   AND workspace_id = $2
   AND deleted_at IS NULL
-RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id
+RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id, number, due_time, remind_at, recurrence, subtasks, tags
 `
 
 type TouchTodoItemRevisionParams struct {
@@ -1634,6 +1959,12 @@ func (q *Queries) TouchTodoItemRevision(ctx context.Context, arg TouchTodoItemRe
 		&i.DeletedAt,
 		&i.ModuleID,
 		&i.LinkedCockpitNodeID,
+		&i.Number,
+		&i.DueTime,
+		&i.RemindAt,
+		&i.Recurrence,
+		&i.Subtasks,
+		&i.Tags,
 	)
 	return i, err
 }
@@ -1644,45 +1975,57 @@ SET title = COALESCE($1::text, title),
     notes = COALESCE($2::text, notes),
     priority = COALESCE($3::text, priority),
     due_date = CASE WHEN $4::bool THEN NULL ELSE COALESCE($5::date, due_date) END,
-    assignee_user_id = COALESCE($6::uuid, assignee_user_id),
-    visibility = COALESCE($7::text, visibility),
-    project_id = CASE WHEN $8::bool THEN NULL ELSE COALESCE($9::uuid, project_id) END,
-    module_id = CASE WHEN $10::bool THEN NULL ELSE COALESCE($11::uuid, module_id) END,
-    linked_issue_id = CASE WHEN $12::bool THEN NULL ELSE COALESCE($13::uuid, linked_issue_id) END,
-    linked_work_item_id = CASE WHEN $14::bool THEN NULL ELSE COALESCE($15::uuid, linked_work_item_id) END,
-    linked_cockpit_node_id = CASE WHEN $16::bool THEN NULL ELSE COALESCE($17::uuid, linked_cockpit_node_id) END,
-    position = COALESCE($18::double precision, position),
+    due_time = CASE WHEN $6::bool THEN NULL ELSE COALESCE($7::text, due_time) END,
+    remind_at = CASE WHEN $8::bool THEN NULL ELSE COALESCE($9::timestamptz, remind_at) END,
+    recurrence = COALESCE($10::text, recurrence),
+    subtasks = COALESCE($11::jsonb, subtasks),
+    tags = COALESCE($12::text[], tags),
+    assignee_user_id = COALESCE($13::uuid, assignee_user_id),
+    visibility = COALESCE($14::text, visibility),
+    project_id = CASE WHEN $15::bool THEN NULL ELSE COALESCE($16::uuid, project_id) END,
+    module_id = CASE WHEN $17::bool THEN NULL ELSE COALESCE($18::uuid, module_id) END,
+    linked_issue_id = CASE WHEN $19::bool THEN NULL ELSE COALESCE($20::uuid, linked_issue_id) END,
+    linked_work_item_id = CASE WHEN $21::bool THEN NULL ELSE COALESCE($22::uuid, linked_work_item_id) END,
+    linked_cockpit_node_id = CASE WHEN $23::bool THEN NULL ELSE COALESCE($24::uuid, linked_cockpit_node_id) END,
+    position = COALESCE($25::double precision, position),
     revision = revision + 1,
     updated_at = now()
-WHERE id = $19
-  AND workspace_id = $20
+WHERE id = $26
+  AND workspace_id = $27
   AND deleted_at IS NULL
-  AND ($21::bigint IS NULL OR revision = $21)
-RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id
+  AND ($28::bigint IS NULL OR revision = $28)
+RETURNING id, workspace_id, title, notes, status, priority, due_date, position, visibility, assignee_user_id, creator_type, creator_id, source_task_id, completed_by_type, completed_by_id, completed_at, source_type, project_id, linked_issue_id, source_comment_id, linked_meeting_id, linked_work_item_id, promoted_issue_id, idempotency_key, revision, created_at, updated_at, deleted_at, module_id, linked_cockpit_node_id, number, due_time, remind_at, recurrence, subtasks, tags
 `
 
 type UpdateTodoItemParams struct {
-	Title                    pgtype.Text   `json:"title"`
-	Notes                    pgtype.Text   `json:"notes"`
-	Priority                 pgtype.Text   `json:"priority"`
-	ClearDueDate             bool          `json:"clear_due_date"`
-	DueDate                  pgtype.Date   `json:"due_date"`
-	AssigneeUserID           pgtype.UUID   `json:"assignee_user_id"`
-	Visibility               pgtype.Text   `json:"visibility"`
-	ClearProjectID           bool          `json:"clear_project_id"`
-	ProjectID                pgtype.UUID   `json:"project_id"`
-	ClearModuleID            bool          `json:"clear_module_id"`
-	ModuleID                 pgtype.UUID   `json:"module_id"`
-	ClearLinkedIssueID       bool          `json:"clear_linked_issue_id"`
-	LinkedIssueID            pgtype.UUID   `json:"linked_issue_id"`
-	ClearLinkedWorkItemID    bool          `json:"clear_linked_work_item_id"`
-	LinkedWorkItemID         pgtype.UUID   `json:"linked_work_item_id"`
-	ClearLinkedCockpitNodeID bool          `json:"clear_linked_cockpit_node_id"`
-	LinkedCockpitNodeID      pgtype.UUID   `json:"linked_cockpit_node_id"`
-	Position                 pgtype.Float8 `json:"position"`
-	ID                       pgtype.UUID   `json:"id"`
-	WorkspaceID              pgtype.UUID   `json:"workspace_id"`
-	ExpectedRevision         pgtype.Int8   `json:"expected_revision"`
+	Title                    pgtype.Text        `json:"title"`
+	Notes                    pgtype.Text        `json:"notes"`
+	Priority                 pgtype.Text        `json:"priority"`
+	ClearDueDate             bool               `json:"clear_due_date"`
+	DueDate                  pgtype.Date        `json:"due_date"`
+	ClearDueTime             bool               `json:"clear_due_time"`
+	DueTime                  pgtype.Text        `json:"due_time"`
+	ClearRemindAt            bool               `json:"clear_remind_at"`
+	RemindAt                 pgtype.Timestamptz `json:"remind_at"`
+	Recurrence               pgtype.Text        `json:"recurrence"`
+	Subtasks                 []byte             `json:"subtasks"`
+	Tags                     []string           `json:"tags"`
+	AssigneeUserID           pgtype.UUID        `json:"assignee_user_id"`
+	Visibility               pgtype.Text        `json:"visibility"`
+	ClearProjectID           bool               `json:"clear_project_id"`
+	ProjectID                pgtype.UUID        `json:"project_id"`
+	ClearModuleID            bool               `json:"clear_module_id"`
+	ModuleID                 pgtype.UUID        `json:"module_id"`
+	ClearLinkedIssueID       bool               `json:"clear_linked_issue_id"`
+	LinkedIssueID            pgtype.UUID        `json:"linked_issue_id"`
+	ClearLinkedWorkItemID    bool               `json:"clear_linked_work_item_id"`
+	LinkedWorkItemID         pgtype.UUID        `json:"linked_work_item_id"`
+	ClearLinkedCockpitNodeID bool               `json:"clear_linked_cockpit_node_id"`
+	LinkedCockpitNodeID      pgtype.UUID        `json:"linked_cockpit_node_id"`
+	Position                 pgtype.Float8      `json:"position"`
+	ID                       pgtype.UUID        `json:"id"`
+	WorkspaceID              pgtype.UUID        `json:"workspace_id"`
+	ExpectedRevision         pgtype.Int8        `json:"expected_revision"`
 }
 
 func (q *Queries) UpdateTodoItem(ctx context.Context, arg UpdateTodoItemParams) (TodoItem, error) {
@@ -1692,6 +2035,13 @@ func (q *Queries) UpdateTodoItem(ctx context.Context, arg UpdateTodoItemParams) 
 		arg.Priority,
 		arg.ClearDueDate,
 		arg.DueDate,
+		arg.ClearDueTime,
+		arg.DueTime,
+		arg.ClearRemindAt,
+		arg.RemindAt,
+		arg.Recurrence,
+		arg.Subtasks,
+		arg.Tags,
 		arg.AssigneeUserID,
 		arg.Visibility,
 		arg.ClearProjectID,
@@ -1741,6 +2091,12 @@ func (q *Queries) UpdateTodoItem(ctx context.Context, arg UpdateTodoItemParams) 
 		&i.DeletedAt,
 		&i.ModuleID,
 		&i.LinkedCockpitNodeID,
+		&i.Number,
+		&i.DueTime,
+		&i.RemindAt,
+		&i.Recurrence,
+		&i.Subtasks,
+		&i.Tags,
 	)
 	return i, err
 }

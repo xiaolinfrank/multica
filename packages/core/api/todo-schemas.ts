@@ -11,9 +11,9 @@ import {
 
 /**
  * Lenient schemas for `/api/todos` (see `parseWithFallback`). Enum-like fields
- * stay `z.string()` so a backend that grows a value still parses; the UI treats
- * anything it does not recognize as the neutral default. Optional fields carry
- * defaults so an older backend's omission degrades instead of throwing.
+ * accept strings so a backend that grows a value still parses. Recurrence
+ * normalizes unsupported values to the neutral default. Optional fields carry
+ * defaults so payloads from older backends still parse.
  */
 const nullableString = z.union([z.string(), z.null()]).default(null);
 const nullableNumber = z.union([z.number(), z.null()]).default(null);
@@ -27,15 +27,31 @@ export const TodoAssigneeSchema = z
   })
   .loose();
 
+const TodoSubtaskSchema = z
+  .object({
+    id: z.string().default(""),
+    title: z.string().default(""),
+    done: z.boolean().default(false),
+  })
+  .loose();
+
 const RawTodoItemSchema = z
   .object({
     id: z.string().default(""),
     workspace_id: z.string().default(""),
+    number: z.number().default(0),
+    code: z.string().optional(),
     title: z.string().default(""),
     notes: z.string().default(""),
     status: z.string().default("open"),
     priority: z.string().default("none"),
     due_date: nullableString,
+    due_time: nullableString,
+    remind_at: nullableString,
+    recurrence: z.string().default("none"),
+    subtasks: z.array(TodoSubtaskSchema).default([]),
+    tags: z.array(z.string()).default([]),
+    next_todo: z.unknown().optional(),
     position: z.number().default(0),
     visibility: z.string().default("workspace"),
     assignee_user_id: z.string().default(""),
@@ -73,7 +89,15 @@ const RawTodoItemSchema = z
   })
   .loose();
 
-export const TodoItemSchema = RawTodoItemSchema.transform((raw) => {
+export const TodoItemSchema = RawTodoItemSchema.transform(({ code, recurrence, ...fields }) => {
+  const raw = {
+    ...fields,
+    code: code?.trim() ? code : (fields.number > 0 ? `TD-${fields.number}` : ""),
+    recurrence:
+      recurrence === "daily" || recurrence === "weekdays" || recurrence === "weekly" || recurrence === "monthly"
+        ? recurrence
+        : "none" as const,
+  };
   const isDone = raw.status === "done";
   const synthesizedCompletedAt = isDone ? (raw.completed_at ?? raw.updated_at ?? "") : null;
   const synthesizedCompletedByType = isDone ? raw.completed_by_type : null;

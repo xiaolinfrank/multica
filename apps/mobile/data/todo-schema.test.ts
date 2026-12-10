@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { EMPTY_TODO, EMPTY_TODO_LIST, EMPTY_TODO_SUMMARY } from "@multica/core/api/todo-schemas";
+import type { UpdateTodoRequest } from "@multica/core/types";
 import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
@@ -79,6 +80,52 @@ describe("mobile todo API responses", () => {
     expect(fetchMock).toHaveBeenCalledWith(`${todoPath}/${rawTodo.id}`, expect.any(Object));
     expect(result.assignee_user_ids).toEqual(["u1"]);
     expect(result.assignees).toMatchObject([{ user_id: "u1", completed_at: doneAt }]);
+  });
+
+  it("defaults missing unified fields for an older backend", async () => {
+    fetchMock.mockResolvedValue(Response.json(rawTodo));
+    await expect(api.getTodo(rawTodo.id)).resolves.toMatchObject({
+      ...rawTodo, number: 0, code: "", due_time: null, remind_at: null, recurrence: "none", subtasks: [], tags: [],
+    });
+  });
+
+  it("forwards a tag filter and decodes unified list fields", async () => {
+    const fields = {
+      number: 12,
+      due_date: "2026-12-08",
+      due_time: "15:00",
+      remind_at: doneAt,
+      recurrence: "weekly",
+      subtasks: [{ id: "subtask-1", title: "Read", done: true }],
+      tags: ["review notes"],
+    };
+    fetchMock.mockResolvedValue(Response.json({ todos: [{ ...rawTodo, ...fields }] }));
+    await expect(api.listTodos({ tag: "review notes" })).resolves.toMatchObject({
+      todos: [{ ...rawTodo, ...fields, code: "TD-12" }],
+    });
+    expect(fetchMock).toHaveBeenCalledWith(`${todoPath}?tag=review+notes`, expect.any(Object));
+  });
+
+  it("sends unified field edits and clear flags in a revision-checked patch", async () => {
+    const body = {
+      expected_revision: 3,
+      clear_due_time: true,
+      clear_remind_at: true,
+      recurrence: "weekdays",
+      subtasks: [{ title: "Reply", done: false }],
+      tags: [],
+    } satisfies UpdateTodoRequest;
+    const saved = {
+      ...rawTodo, number: 12, revision: 4, recurrence: body.recurrence,
+      subtasks: [{ id: "subtask-2", ...body.subtasks[0] }], tags: [],
+    };
+    fetchMock.mockResolvedValue(Response.json(saved));
+    await expect(api.updateTodo(rawTodo.id, body)).resolves.toMatchObject({
+      ...saved, code: "TD-12", due_time: null, remind_at: null,
+    });
+    expect(fetchMock).toHaveBeenCalledWith(`${todoPath}/${rawTodo.id}`, expect.objectContaining({
+      method: "PATCH", body: JSON.stringify(body),
+    }));
   });
 
   it("returns typed fallbacks for malformed list, summary, detail and write bodies", async () => {

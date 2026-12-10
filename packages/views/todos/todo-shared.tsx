@@ -10,8 +10,9 @@ import { useCurrentMember } from "@multica/core/permissions";
 import { projectListOptions } from "@multica/core/projects/queries";
 import { useCompleteTodo, useReopenTodo } from "@multica/core/todos";
 import { agentListOptions, memberListOptions } from "@multica/core/workspace/queries";
-import type { Agent, CockpitNode, MemberWithUser, Module, Project, TodoAssignee, TodoItem, TodoPriority } from "@multica/core/types";
-import { Bot, Calendar, Check, Globe, Lock, Minus } from "@multica/ui/icons";
+import type { Agent, CockpitNode, MemberWithUser, Module, Project, TodoAssignee, TodoItem, TodoPriority, TodoRecurrence } from "@multica/core/types";
+import { Bot, Calendar, Check, Globe, ListChecks, Lock, Minus, RefreshCw } from "@multica/ui/icons";
+import { NumberFlow } from "@multica/ui/components/ui/number-flow";
 import { cn } from "@multica/ui/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "@multica/ui/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@multica/ui/components/ui/tooltip";
@@ -372,24 +373,74 @@ export function TodoDueChip({
 }) {
   const { t } = useT("todos");
   const locale = useLocale();
-  if (!todo.due_date) return null;
-  const formatted = formatRelativeTodoDate(todo.due_date, today, locale, t, todo.status === "done");
+  if (!todo.due_date && !todo.due_time) return null;
+  const formatted = todo.due_date
+    ? formatRelativeTodoDate(todo.due_date, today, locale, t, todo.status === "done")
+    : null;
   return (
     <span
       className={cn(
         "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-micro",
-        formatted.tone === "overdue"
+        formatted?.tone === "overdue"
           ? "bg-destructive/10 text-destructive"
-          : formatted.tone === "today"
+          : formatted?.tone === "today"
             ? "bg-brand/10 text-brand"
-            : "bg-muted/60",
-        dueToneClass(formatted.tone),
+            : "bg-muted/60 text-muted-foreground",
+        formatted && dueToneClass(formatted.tone),
         className,
       )}
     >
       <Calendar aria-hidden className="size-3" />
-      {formatted.label}
+      {[formatted?.label, todo.due_time].filter(Boolean).join(" ")}
     </span>
+  );
+}
+
+export function useTodoRecurrenceItems(): { value: TodoRecurrence; label: string }[] {
+  const { t } = useT("todos");
+  return [
+    { value: "none", label: t(($) => $.unified.recurrenceNone) },
+    { value: "daily", label: t(($) => $.unified.recurrenceDaily) },
+    { value: "weekdays", label: t(($) => $.unified.recurrenceWeekdays) },
+    { value: "weekly", label: t(($) => $.unified.recurrenceWeekly) },
+    { value: "monthly", label: t(($) => $.unified.recurrenceMonthly) },
+  ];
+}
+
+const TODO_META_CHIP_CLASS = "inline-flex max-w-40 items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground";
+
+export function TodoDetailsChips({ todo }: { todo: TodoItem }) {
+  const { t } = useT("todos");
+  const recurrenceItems = useTodoRecurrenceItems();
+  const total = todo.subtasks.length;
+  const done = todo.subtasks.filter((subtask) => subtask.done).length;
+  const recurrence = recurrenceItems.find((item) => item.value === todo.recurrence);
+  const overflowTags = todo.tags.slice(3);
+  return (
+    <>
+      {todo.recurrence !== "none" && recurrence ? (
+        <span className={TODO_META_CHIP_CLASS}>
+          <RefreshCw aria-hidden className="size-3 shrink-0" />
+          {recurrence.label}
+        </span>
+      ) : null}
+      {total > 0 ? (
+        <span className={TODO_META_CHIP_CLASS} role="img" aria-label={t(($) => $.unified.subtaskProgress, { done, total })}>
+          <ListChecks aria-hidden className="size-3 shrink-0" />
+          <span aria-hidden className="inline-flex items-center"><NumberFlow value={done} />/<NumberFlow value={total} /></span>
+        </span>
+      ) : null}
+      {todo.tags.slice(0, 3).map((tag) => (
+        <span key={tag} className={TODO_META_CHIP_CLASS} title={`#${tag}`}>
+          <span className="truncate">#{tag}</span>
+        </span>
+      ))}
+      {overflowTags.length > 0 ? (
+        <span className={TODO_META_CHIP_CLASS} title={overflowTags.map((tag) => `#${tag}`).join(", ")}>
+          <NumberFlow value={overflowTags.length} prefix="+" />
+        </span>
+      ) : null}
+    </>
   );
 }
 

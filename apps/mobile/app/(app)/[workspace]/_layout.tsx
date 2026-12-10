@@ -194,6 +194,9 @@ export default function WorkspaceLayout() {
         />
         <Stack.Screen name="todo/[id]/picker/assignee" options={SHEET_OPTIONS} />
         <Stack.Screen name="todo/[id]/picker/due-date" options={SHEET_OPTIONS} />
+        <Stack.Screen name="todo/[id]/picker/due-time" options={SHEET_OPTIONS} />
+        <Stack.Screen name="todo/[id]/picker/reminder" options={SHEET_OPTIONS} />
+        <Stack.Screen name="todo/[id]/picker/recurrence" options={SHEET_OPTIONS} />
         <Stack.Screen name="todo/[id]/picker/priority" options={SHEET_OPTIONS} />
         <Stack.Screen name="todo/[id]/picker/project" options={SHEET_OPTIONS} />
         <Stack.Screen name="todo/[id]/picker/visibility" options={SHEET_OPTIONS} />

@@ -7,7 +7,7 @@ import { useUpdateTodo } from "@/data/mutations/todos";
 import { todoDetailOptions } from "@/data/queries/todos";
 import { useNewTodoDraftStore } from "@/data/stores/new-todo-draft-store";
 import { useT } from "@/lib/i18n";
-import type { TodoPickerField } from "./todo-form-fields";
+import type { TodoPickerField, TodoScheduleField } from "./todo-form-fields";
 import { TodoPickerContent } from "./todo-picker-content";
 import { isTodoUnavailable, TodoRecordState, useTodoViewer, useTodoWorkspaceId } from "./todo-record-state";
 
@@ -47,7 +47,7 @@ export function DraftTodoPickerRoute({ field }: { field: TodoPickerField }) {
   );
 }
 
-export function ExistingTodoPickerRoute({ field }: { field: TodoPickerField }) {
+export function ExistingTodoPickerRoute({ field }: { field: TodoPickerField | TodoScheduleField }) {
   const { t } = useT("todos");
   const { workspace, id } = useLocalSearchParams<{ workspace: string; id: string }>();
   const navigation = useNavigation();
@@ -95,6 +95,7 @@ export function ExistingTodoPickerRoute({ field }: { field: TodoPickerField }) {
         assigneeUserIds: todo.assignee_user_ids,
         projectId: todo.project_id,
       }}
+      schedule={todo}
       wsId={wsId}
       members={directory.data}
       membersLoading={directory.isPending}

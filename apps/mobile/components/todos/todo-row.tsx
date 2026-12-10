@@ -4,7 +4,7 @@ import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import { Alert, Pressable, View } from "react-native";
 import type { Project, TodoItem } from "@multica/core/types";
-import { formatDateOnly, isPastDateOnly } from "@multica/core/issues/date";
+import { isPastDateOnly } from "@multica/core/issues/date";
 import { SwipeableRowAction } from "@/components/inbox/swipeable-inbox-row";
 import { PriorityIcon } from "@/components/ui/priority-icon";
 import { Text } from "@/components/ui/text";
@@ -16,7 +16,7 @@ import { useT } from "@/lib/i18n";
 import { PRIORITY_LABEL } from "@/lib/issue-status";
 import { memberRoleOf } from "@/lib/member-role";
 import { THEME } from "@/lib/theme";
-import { todoDisplayPriority } from "@/lib/todo-list-display";
+import { todoDisplayPriority, todoDisplayRecurrence, todoDueLabel, todoSubtaskProgress } from "@/lib/todo-list-display";
 import { cn } from "@/lib/utils";
 
 const EMPTY_PROJECTS: Project[] = [];
@@ -111,7 +111,11 @@ export function TodoRow({
     );
   };
 
-  const dueLabel = formatDateOnly(todo.due_date, { month: "short", day: "numeric" }, locale);
+  const dueLabel = todoDueLabel(todo, locale);
+  const recurrence = todoDisplayRecurrence(todo.recurrence);
+  const subtaskProgress = todoSubtaskProgress(todo.subtasks);
+  const visibleTags = todo.tags.slice(0, 3);
+  const remainingTags = todo.tags.length - visibleTags.length;
   const overdue = todo.status === "open" && isPastDateOnly(todo.due_date);
   const targetIssueId = hideLinkedIssue
     ? todo.promoted_issue_id && todo.promoted_issue_id !== todo.linked_issue_id
@@ -140,7 +144,10 @@ export function TodoRow({
   const scopeLabel = (independentNode && nodeLabel) || workItemLabel ||
     (scopeTitle && referenceLabel(todo.linked_cockpit_node_code, scopeTitle)) || nodeLabel;
   const priority = todoDisplayPriority(todo.priority);
-  const metadataVisible = Boolean(dueLabel || priority !== "none" || todo.visibility === "private" || multiAssignee || scopeLabel);
+  const metadataVisible = Boolean(
+    dueLabel || recurrence !== "none" || subtaskProgress.total || visibleTags.length ||
+    priority !== "none" || todo.visibility === "private" || multiAssignee || scopeLabel,
+  );
 
   const row = (
     <View className="flex-row items-start bg-background pr-3">
@@ -173,9 +180,14 @@ export function TodoRow({
         }}
         className="min-h-11 min-w-0 flex-1 justify-center gap-1 py-2 active:bg-secondary"
       >
-        <Text className={cn("text-sm font-medium", viewerDone && "text-muted-foreground line-through")} numberOfLines={2}>
-          {todo.title}
-        </Text>
+        <View className="flex-row items-start gap-2">
+          {todo.code ? (
+            <Text className="shrink-0 rounded-sm bg-secondary px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{todo.code}</Text>
+          ) : null}
+          <Text className={cn("min-w-0 flex-1 text-sm font-medium", viewerDone && "text-muted-foreground line-through")} numberOfLines={2}>
+            {todo.title}
+          </Text>
+        </View>
         {metadataVisible ? (
           <View className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
             {dueLabel ? (
@@ -205,6 +217,15 @@ export function TodoRow({
                 {t("row.progress", { defaultValue: "{{completed}}/{{total}}", completed, total })}
               </Text>
             ) : null}
+            {recurrence !== "none" ? <TodoReferenceChip label={t(`recurrence.${recurrence}`)} /> : null}
+            {subtaskProgress.total > 0 ? (
+              <TodoReferenceChip
+                label={t("row.progress", subtaskProgress)}
+                accessibilityLabel={t("row.subtask_progress", subtaskProgress)}
+              />
+            ) : null}
+            {visibleTags.map((tag) => <TodoReferenceChip key={tag} label={`#${tag}`} />)}
+            {remainingTags > 0 ? <TodoReferenceChip label={`+${remainingTags}`} /> : null}
             {scopeLabel ? <TodoReferenceChip label={scopeLabel} /> : null}
           </View>
         ) : null}
@@ -254,9 +275,9 @@ function referenceLabel(code: string | null, name: string | null): string {
   return title || prefix;
 }
 
-function TodoReferenceChip({ label }: { label: string }) {
+function TodoReferenceChip({ label, accessibilityLabel }: { label: string; accessibilityLabel?: string }) {
   return (
-    <Text className="max-w-full rounded-sm bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground" numberOfLines={1}>
+    <Text accessibilityLabel={accessibilityLabel} className="max-w-full rounded-sm bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground" numberOfLines={1}>
       {label}
     </Text>
   );

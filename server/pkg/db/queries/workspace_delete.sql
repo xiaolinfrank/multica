@@ -409,6 +409,9 @@ deleted_todo_assignees AS (
 deleted_todos AS (
     DELETE FROM todo_item WHERE workspace_id = $1
 ),
+deleted_todo_counter AS (
+    DELETE FROM todo_workspace_counter WHERE workspace_id = $1
+),
 deleted_issue_blockers AS (
  DELETE FROM issue_blocker WHERE workspace_id=$1
 ),

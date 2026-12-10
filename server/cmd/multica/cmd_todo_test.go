@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -50,7 +51,7 @@ func TestTodoListSendsFilters(t *testing.T) {
 	cmd := newTodoListCommand()
 	runTodoTestCommand(t, cmd, "--view", "from_agents", "--assignee", "me", "--status", "open",
 		"--source-type", "agent_cli", "--issue", "BIO-7", "--project", todoTestProject,
-		"--module", todoTestModule, "--q", "quote", "--limit", "10")
+		"--module", todoTestModule, "--q", "quote", "--tag", "budget review", "--limit", "10")
 
 	if gotPath != "/api/todos" {
 		t.Fatalf("path = %q", gotPath)
@@ -59,7 +60,7 @@ func TestTodoListSendsFilters(t *testing.T) {
 	if values["view"] != "from_agents" || values["assignee_user_id"] != "me" || values["status"] != "open" ||
 		values["source_type"] != "agent_cli" || values["linked_issue_id"] != "BIO-7" ||
 		values["project_id"] != todoTestProject || values["module_id"] != todoTestModule ||
-		values["q"] != "quote" || values["limit"] != "10" {
+		values["q"] != "quote" || values["tag"] != "budget review" || values["limit"] != "10" {
 		t.Fatalf("query = %s", gotQuery)
 	}
 }
@@ -108,8 +109,8 @@ func TestTodoListTableRendersScopeAndIssueColumns(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"todos": []any{
 				map[string]any{
-					"id": "aaaaaaaa-1111-4111-8111-111111111111", "status": "open", "priority": "high",
-					"due_date": nil, "title": "Ethics review",
+					"id": "aaaaaaaa-1111-4111-8111-111111111111", "code": "TD-12", "status": "open", "priority": "high",
+					"due_date": "2026-12-01", "due_time": "09:30", "title": "Ethics review",
 					"project_id": todoTestProject, "module_id": todoTestModule, "linked_work_item_id": todoTestWork,
 					"linked_cockpit_node_level": 4, "linked_cockpit_node_code": "01.01.01.01",
 					"linked_cockpit_node_name":  "Ethics",
@@ -137,13 +138,24 @@ func TestTodoListTableRendersScopeAndIssueColumns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list table: %v", err)
 	}
-	for _, want := range []string{"SCOPE", "ISSUE", "aaaaaaaa-1111", "L4 01.01.01.01 Ethics", "->BIO-9", "01.02 Phase 1", "BIO-10"} {
+	for _, want := range []string{"CODE", "DUE", "SCOPE", "ISSUE", "TD-12", "2026-12-01 09:30", "bbbbbbbb-1111", "L4 01.01.01.01 Ethics", "->BIO-9", "01.02 Phase 1", "BIO-10"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("list table missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "aaaaaaaa-1111-4111") {
-		t.Fatalf("list table should truncate ids to 13-char UUIDv7 prefix unless --full-id:\n%s", out)
+	if strings.Contains(out, "aaaaaaaa-1111") || strings.Contains(out, "bbbbbbbb-1111-4111") {
+		t.Fatalf("list table should show the code or a short UUID fallback:\n%s", out)
+	}
+	full, err := captureStdout(t, func() error {
+		cmd := newTodoListCommand()
+		cmd.SetArgs([]string{"--output", "table", "--full-id"})
+		return cmd.Execute()
+	})
+	if err != nil {
+		t.Fatalf("list table with full IDs: %v", err)
+	}
+	if !strings.Contains(full, "TD-12") || !strings.Contains(full, "aaaaaaaa-1111-4111-8111-111111111111") {
+		t.Fatalf("list table with --full-id should include both the code and UUID:\n%s", full)
 	}
 }
 
@@ -245,6 +257,56 @@ func TestTodoCreateSendsBody(t *testing.T) {
 	ids, _ := body["assignee_user_ids"].([]any)
 	if len(ids) != 1 || ids[0] != "u-1" {
 		t.Fatalf("assignee_user_ids = %#v, want [u-1]", body["assignee_user_ids"])
+	}
+}
+
+func TestTodoCreateAndUpdateSendDetails(t *testing.T) {
+	const timestamp = "2026-12-01T09:00:00+08:00"
+	var bodies []map[string]any
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		bodies = append(bodies, body)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": todoTestUUID})
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+
+	details := []string{"--due-time", "09:30", "--remind-at", timestamp, "--recurrence", "monthly",
+		"--tag", "finance,planning", "--tag", "internal", "--subtask", "Check receipts,Review totals", "--subtask", "Send summary"}
+	runTodoTestCommand(t, newTodoCreateCommand(), append([]string{"--title", "Review expenses", "--private",
+		"--assignee", "me", "--done", "--completed-at", timestamp, "--silent"}, details...)...)
+	runTodoTestCommand(t, newTodoUpdateCommand(), append([]string{"#td-12"}, details...)...)
+	runTodoTestCommand(t, newTodoUpdateCommand(), "TD-12", "--clear-due-time", "--clear-remind-at", "--clear-tags", "--clear-subtasks")
+
+	wantCalls := []string{"POST /api/todos", "PATCH /api/todos/TD-12", "PATCH /api/todos/TD-12"}
+	if !reflect.DeepEqual(calls, wantCalls) {
+		t.Fatalf("calls = %v, want %v", calls, wantCalls)
+	}
+	wantDetails := map[string]any{
+		"due_time": "09:30", "remind_at": timestamp, "recurrence": "monthly",
+		"tags": []any{"finance", "planning", "internal"},
+		"subtasks": []any{map[string]any{"title": "Check receipts"}, map[string]any{"title": "Review totals"},
+			map[string]any{"title": "Send summary"}},
+	}
+	for i, body := range bodies[:2] {
+		for key, want := range wantDetails {
+			if !reflect.DeepEqual(body[key], want) {
+				t.Errorf("body %d field %s = %#v, want %#v", i, key, body[key], want)
+			}
+		}
+	}
+	if create := bodies[0]; create["visibility"] != "private" || create["status"] != "done" ||
+		create["completed_at"] != timestamp || create["silent"] != true {
+		t.Errorf("completed private create body = %#v", create)
+	}
+	wantClear := map[string]any{"clear_due_time": true, "clear_remind_at": true, "tags": []any{}, "subtasks": []any{}}
+	if !reflect.DeepEqual(bodies[2], wantClear) {
+		t.Errorf("clear body = %#v, want %#v", bodies[2], wantClear)
 	}
 }
 
@@ -474,6 +536,71 @@ func TestTodoUpdateCompletePromoteDelete(t *testing.T) {
 	}
 	if promoteBody["project_id"] != todoTestProject || promoteBody["mark_done"] != true {
 		t.Fatalf("promote body = %#v", promoteBody)
+	}
+}
+
+func TestTodoReorderSendsPositions(t *testing.T) {
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/todos/reorder" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode reorder request: %v", err)
+		}
+		bodies = append(bodies, body)
+		_ = json.NewEncoder(w).Encode(map[string]any{"updated": 2})
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+
+	runTodoTestCommand(t, newTodoReorderCommand(), "--item", "#td-12:0", "--item", todoTestUUID+":2.5")
+	table, err := captureStdout(t, func() error {
+		cmd := newTodoReorderCommand()
+		cmd.SetArgs([]string{"--output", "table", "--items-json",
+			`[{"id":"TD-12","position":0},{"id":"` + todoTestUUID + `","position":2.5}]`})
+		return cmd.Execute()
+	})
+	if err != nil {
+		t.Fatalf("reorder table: %v", err)
+	}
+	if table != "UPDATED\n2\n" {
+		t.Fatalf("reorder table = %q, want an UPDATED column with a count of 2", table)
+	}
+
+	want := map[string]any{"items": []any{
+		map[string]any{"id": "TD-12", "position": float64(0)},
+		map[string]any{"id": todoTestUUID, "position": 2.5},
+	}}
+	if !reflect.DeepEqual(bodies, []map[string]any{want, want}) {
+		t.Fatalf("reorder bodies = %#v, want two requests with %#v", bodies, want)
+	}
+}
+
+func TestTodoReorderRejectsInvalidItems(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no flags", []string{}, "at least one"},
+		{"both formats", []string{"--item", "TD-12:0", "--items-json", "[]"}, "none of the others can be"},
+		{"missing separator", []string{"--item", "TD-12"}, "expected <id>:<position>"},
+		{"invalid position", []string{"--item", "TD-12:NaN"}, "expected a finite number"},
+		{"invalid JSON", []string{"--items-json", "{"}, "invalid --items-json"},
+		{"empty JSON array", []string{"--items-json", "[]"}, "at least one"},
+		{"missing position", []string{"--items-json", `[{"id":"TD-12"}]`}, "requires an id and a position"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := newTodoReorderCommand()
+			cmd.SetArgs(tt.args)
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("reorder %v = %v, want %q", tt.args, err, tt.want)
+			}
+		})
 	}
 }
 

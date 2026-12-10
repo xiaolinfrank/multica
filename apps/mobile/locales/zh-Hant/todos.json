@@ -34,6 +34,7 @@
     "overdue": "已逾期，到期日為 {{date}}",
     "priority": "優先順序：{{priority}}",
     "signoff_progress": "{{total}} 人中已有 {{completed}} 人確認完成",
+    "subtask_progress": "已完成 {{completed}}/{{total}} 個子任務",
     "progress": "{{completed}}/{{total}}",
     "open_issue": "開啟 {{identifier}}"
   },
@@ -79,6 +80,29 @@
     "assignees": "負責人",
     "visibility": "可見範圍",
     "assignee_count": "負責人（{{count}} 人）"
+  },
+  "schedule": {
+    "due_time": "截止時間",
+    "reminder": "提醒",
+    "recurrence": "重複",
+    "unset": "未設定"
+  },
+  "recurrence": {
+    "none": "不重複",
+    "daily": "每天",
+    "weekdays": "平日",
+    "weekly": "每週",
+    "monthly": "每月"
+  },
+  "checklist": {
+    "title": "子任務",
+    "add": "新增子任務",
+    "remove": "移除子任務 {{title}}"
+  },
+  "tags": {
+    "title": "標籤",
+    "add": "新增標籤",
+    "remove": "移除標籤 {{tag}}"
   },
   "picker": {
     "change_private_assignees": "變更可見範圍？",

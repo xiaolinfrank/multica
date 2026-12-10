@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { EMPTY_TODO } from "@multica/core/api/todo-schemas";
 import type { CockpitNode, Module, TodoItem } from "@multica/core/types";
 import {
   buildScopeCreateFields,
@@ -63,6 +64,7 @@ function makeModule(overrides: Partial<Module> & Pick<Module, "id" | "project_id
 
 function makeTodo(overrides: Partial<TodoItem>): TodoItem {
   return {
+    ...EMPTY_TODO,
     id: "todo-1",
     workspace_id: "ws-1",
     title: "Todo",

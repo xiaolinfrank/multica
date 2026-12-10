@@ -60,6 +60,7 @@ import {
 } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@multica/ui/components/ui/select";
 import {
   Popover,
   PopoverContent,
@@ -343,12 +344,13 @@ export function TodosPage() {
 
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [tag, setTag] = useState("");
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search.trim()), 250);
     return () => clearTimeout(timer);
   }, [search]);
 
-  const params: ListTodosParams = useMemo(() => ({
+  const baseParams: ListTodosParams = useMemo(() => ({
     view: preferences.preset,
     status: preferences.status,
     limit: PAGE_SIZE,
@@ -358,10 +360,31 @@ export function TodosPage() {
     ...(debouncedSearch ? { q: debouncedSearch } : {}),
   }), [preferences, debouncedSearch]);
 
+  const params = useMemo(() => tag ? { ...baseParams, tag } : baseParams, [baseParams, tag]);
   const list = useInfiniteQuery({
     ...todoListOptions(wsId, params),
     enabled: !!wsId && !isGuest,
   });
+  // Preserve the other loaded tags when the active filter narrows the main list.
+  const { data: unfilteredByTag } = useInfiniteQuery({
+    ...todoListOptions(wsId, baseParams),
+    enabled: false,
+  });
+  const tagOptions = useMemo(() => {
+    const available = new Set(tag ? [tag] : []);
+    for (const data of [unfilteredByTag, list.data]) {
+      for (const page of data?.pages ?? []) {
+        for (const todo of page.todos) {
+          for (const value of todo.tags) available.add(value);
+        }
+      }
+    }
+    return [...available].sort((a, b) => a.localeCompare(b));
+  }, [list.data, tag, unfilteredByTag]);
+  const tagItems = [
+    { value: "", label: t(($) => $.unified.allTags) },
+    ...tagOptions.map((value) => ({ value, label: `#${value}` })),
+  ];
   const serverTodos = useMemo(
     () => list.data?.pages.flatMap((page) => page.todos) ?? [],
     [list.data],
@@ -607,12 +630,14 @@ export function TodosPage() {
     (preferences.status !== "open" ? 1 : 0) +
     (preferences.assignee !== null ? 1 : 0) +
     (preferences.creator !== "all" ? 1 : 0) +
-    (preferences.project !== null ? 1 : 0);
+    (preferences.project !== null ? 1 : 0) +
+    (tag ? 1 : 0);
   const hasActiveFilters = activeFilterCount > 0;
   const hasSearch = debouncedSearch.length > 0;
   const resetFiltersAndSearch = () => {
     setSearch("");
     setDebouncedSearch("");
+    setTag("");
     setPreferences(wsId, {
       status: "open",
       assignee: null,
@@ -651,6 +676,7 @@ export function TodosPage() {
     preferences.grouping === "none" &&
     preferences.status === "open" &&
     !expandedTodoId &&
+    !tag &&
     !isGuest &&
     todos.length > 1;
 
@@ -734,6 +760,7 @@ export function TodosPage() {
               value={search}
               onChange={setSearch}
               label={t(($) => $.filters.search)}
+              placeholder={t(($) => $.unified.searchPlaceholder)}
             />
             <Popover>
               <PopoverTrigger render={<CollectionFilterButton count={activeFilterCount} />} />
@@ -847,6 +874,21 @@ export function TodosPage() {
                       className="max-w-none justify-start"
                     />
                   </div>
+                  {tagOptions.length > 0 ? (
+                    <div className="flex flex-col gap-1">
+                      <span className="text-micro font-medium text-muted-foreground">
+                        {t(($) => $.unified.filterTag)}
+                      </span>
+                      <Select items={tagItems} value={tag} onValueChange={(next) => setTag(next ?? "")}>
+                        <SelectTrigger size="sm" className="w-full text-caption" aria-label={t(($) => $.unified.filterTag)}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent alignItemWithTrigger={false}>
+                          {tagItems.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ) : null}
                 </div>
               </PopoverContent>
             </Popover>
@@ -982,6 +1024,19 @@ export function TodosPage() {
           {/* Active filter summary pills */}
           {hasActiveFilters ? (
             <div className="flex flex-wrap items-center gap-1.5">
+              {tag ? (
+                <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-micro text-foreground">
+                  <span className="truncate">#{tag}</span>
+                  <button
+                    type="button"
+                    aria-label={t(($) => $.unified.removeTag, { tag })}
+                    onClick={() => setTag("")}
+                    className="shrink-0 rounded-sm text-muted-foreground hover:text-foreground"
+                  >
+                    <X aria-hidden className="size-3" />
+                  </button>
+                </span>
+              ) : null}
               {preferences.status !== "open" ? (
                 <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-micro text-foreground">
                   {statusLabel(t, preferences.status)}
@@ -1059,6 +1114,7 @@ export function TodosPage() {
                 <Input
                   ref={titleRef}
                   value={title}
+                  maxLength={300}
                   onChange={(event) => {
                     setTitle(event.target.value);
                     setCaret(event.target.selectionStart ?? event.target.value.length);

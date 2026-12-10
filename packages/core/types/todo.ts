@@ -14,6 +14,14 @@ export type TodoPriority = "none" | "low" | "medium" | "high" | "urgent";
 
 export type TodoVisibility = "workspace" | "private";
 
+export type TodoRecurrence = "none" | "daily" | "weekdays" | "weekly" | "monthly";
+
+export interface TodoSubtask {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
 export type TodoSourceType =
   | "manual"
   | "comment_mention"
@@ -46,12 +54,21 @@ export interface TodoCompletionOptions {
 export interface TodoItem {
   id: string;
   workspace_id: string;
+  number: number;
+  code: string;
   title: string;
   notes: string;
   status: TodoStatus;
   priority: TodoPriority;
   /** `YYYY-MM-DD`, or null when the todo has no deadline. */
   due_date: string | null;
+  /** `HH:mm`, or null when no time is set. */
+  due_time: string | null;
+  /** An ISO-8601 timestamp, or null when no reminder is set. */
+  remind_at: string | null;
+  recurrence: TodoRecurrence;
+  subtasks: TodoSubtask[];
+  tags: string[];
   position: number;
   visibility: TodoVisibility;
   /** Always a human member; primary/first assignee kept in sync with `assignees[0]`. */
@@ -134,6 +151,7 @@ export interface ListTodosParams {
   source_type?: TodoSourceType;
   priority?: TodoPriority;
   visibility?: TodoVisibility | "all";
+  tag?: string;
   q?: string;
   /** Server default 50, ceiling 200. */
   limit?: number;
@@ -149,6 +167,11 @@ export interface CreateTodoRequest {
   assignee_user_ids?: string[];
   priority?: TodoPriority;
   due_date?: string;
+  due_time?: string;
+  remind_at?: string;
+  recurrence?: TodoRecurrence;
+  subtasks?: Array<{ id?: string; title: string; done?: boolean }>;
+  tags?: string[];
   visibility?: TodoVisibility;
   project_id?: string;
   module_id?: string;
@@ -167,6 +190,13 @@ export interface UpdateTodoRequest {
   priority?: TodoPriority;
   due_date?: string;
   clear_due_date?: boolean;
+  due_time?: string;
+  clear_due_time?: boolean;
+  remind_at?: string;
+  clear_remind_at?: boolean;
+  recurrence?: TodoRecurrence;
+  subtasks?: Array<{ id?: string; title: string; done?: boolean }>;
+  tags?: string[];
   assignee_user_id?: string;
   assignee_user_ids?: string[];
   visibility?: TodoVisibility;
@@ -214,11 +244,18 @@ export interface ReorderTodosRequest {
 export const EMPTY_TODO: TodoItem = {
   id: "",
   workspace_id: "",
+  number: 0,
+  code: "",
   title: "",
   notes: "",
   status: "open",
   priority: "none",
   due_date: null,
+  due_time: null,
+  remind_at: null,
+  recurrence: "none",
+  subtasks: [],
+  tags: [],
   position: 0,
   visibility: "workspace",
   assignee_user_id: "",

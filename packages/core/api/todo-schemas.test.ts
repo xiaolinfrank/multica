@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { parseWithFallback } from "./schema";
 import {
@@ -61,6 +62,42 @@ describe("TodoItemSchema", () => {
     expect(parsed.due_date).toBe("2026-12-01");
   });
 
+  it("parses unified todo fields and preserves the recurring completion payload", () => {
+    const nextTodo = { id: "todo-2", number: 13, code: "TD-13" };
+    const fields = {
+      number: 12,
+      code: "TD-12",
+      due_time: "14:30",
+      remind_at: "2026-12-01T06:15:00Z",
+      recurrence: "weekly",
+      subtasks: [{ id: "subtask-1", title: "Check the quote", done: true, future_field: "keep" }],
+      tags: ["procurement", "review"],
+      next_todo: nextTodo,
+    };
+    const parsed = parseWithFallback({ ...TODO, ...fields }, TodoItemSchema, EMPTY_TODO, { endpoint: "test" });
+    expect(parsed).toMatchObject(fields);
+    expect(TodoItemSchema.parse({ ...TODO, next_todo: "future-shape" })).toMatchObject({
+      id: TODO.id,
+      next_todo: "future-shape",
+    });
+  });
+
+  it("derives a missing or blank code and defaults partial subtasks", () => {
+    expect(TodoItemSchema.parse({ ...TODO, number: 12 }).code).toBe("TD-12");
+    expect(TodoItemSchema.parse({ ...TODO, number: 12, code: "  " }).code).toBe("TD-12");
+    expect(TodoItemSchema.parse({ ...TODO, number: 12, code: "custom" }).code).toBe("custom");
+    expect(TodoItemSchema.parse({ ...TODO, subtasks: [{}] }).subtasks).toEqual([
+      { id: "", title: "", done: false },
+    ]);
+  });
+
+  it("normalizes an unsupported recurrence without discarding the todo", () => {
+    expect(TodoItemSchema.parse({ ...TODO, recurrence: "yearly" })).toMatchObject({
+      id: TODO.id,
+      recurrence: "none",
+    });
+  });
+
   it("keeps an unknown enum value parseable instead of failing the row", () => {
     const parsed = parseWithFallback(
       { ...TODO, status: "archived", priority: "someday" },
@@ -88,6 +125,16 @@ describe("TodoItemSchema", () => {
     expect(parsed.due_date).toBeNull();
     expect(parsed.effective_project_id).toBeNull();
     expect(parsed.revision).toBe(1);
+    expect(parsed).toMatchObject({
+      number: 0,
+      code: "",
+      due_time: null,
+      remind_at: null,
+      recurrence: "none",
+      subtasks: [],
+      tags: [],
+    });
+    expect(parsed).not.toHaveProperty("next_todo");
   });
 
   it("falls back when the payload is not an object", () => {

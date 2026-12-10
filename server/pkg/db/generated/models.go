@@ -3399,6 +3399,12 @@ type TodoItem struct {
 	DeletedAt           pgtype.Timestamptz `json:"deleted_at"`
 	ModuleID            pgtype.UUID        `json:"module_id"`
 	LinkedCockpitNodeID pgtype.UUID        `json:"linked_cockpit_node_id"`
+	Number              int32              `json:"number"`
+	DueTime             pgtype.Text        `json:"due_time"`
+	RemindAt            pgtype.Timestamptz `json:"remind_at"`
+	Recurrence          string             `json:"recurrence"`
+	Subtasks            []byte             `json:"subtasks"`
+	Tags                []string           `json:"tags"`
 }
 
 type TodoItemAssignee struct {
@@ -3410,6 +3416,11 @@ type TodoItemAssignee struct {
 	CompletedByType pgtype.Text        `json:"completed_by_type"`
 	CompletedByID   pgtype.UUID        `json:"completed_by_id"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+}
+
+type TodoWorkspaceCounter struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	NextNumber  int32       `json:"next_number"`
 }
 
 type User struct {

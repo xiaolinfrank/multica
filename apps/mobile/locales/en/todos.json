@@ -34,6 +34,7 @@
     "overdue": "Overdue: {{date}}",
     "priority": "Priority: {{priority}}",
     "signoff_progress": "{{completed}} of {{total}} signed off",
+    "subtask_progress": "{{completed}} of {{total}} subtasks complete",
     "progress": "{{completed}}/{{total}}",
     "open_issue": "Open {{identifier}}"
   },
@@ -79,6 +80,29 @@
     "assignees": "Assignees",
     "visibility": "Visibility",
     "assignee_count": "Assignees ({{count}})"
+  },
+  "schedule": {
+    "due_time": "Due time",
+    "reminder": "Reminder",
+    "recurrence": "Repeat",
+    "unset": "Not set"
+  },
+  "recurrence": {
+    "none": "Never",
+    "daily": "Daily",
+    "weekdays": "Weekdays",
+    "weekly": "Weekly",
+    "monthly": "Monthly"
+  },
+  "checklist": {
+    "title": "Subtasks",
+    "add": "Add subtask",
+    "remove": "Remove subtask {{title}}"
+  },
+  "tags": {
+    "title": "Tags",
+    "add": "Add tag",
+    "remove": "Remove tag {{tag}}"
   },
   "picker": {
     "change_private_assignees": "Change visibility?",

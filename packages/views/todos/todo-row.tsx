@@ -40,6 +40,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@multica/ui/components/ui/alert-dialog";
+import { copyText } from "@multica/ui/lib/clipboard";
 import { cn } from "@multica/ui/lib/utils";
 import { PanelDisclosure } from "../layout/panel-nav";
 import { PriorityIcon } from "../issues/components/priority-icon";
@@ -53,6 +54,7 @@ import {
   scopeFromTodo,
   type FlatCockpitNodeOption,
 } from "./todo-cockpit-tree";
+import { TodoDetailsEditor } from "./todo-details-editor";
 import {
   TodoAssigneePicker,
   TodoDatePicker,
@@ -65,6 +67,7 @@ import {
   TodoAssigneesChip,
   TodoCheckbox,
   TodoCreatorChip,
+  TodoDetailsChips,
   TodoDueChip,
   TodoMemberChip,
   TodoPriorityChip,
@@ -214,12 +217,14 @@ export function TodoRow({
     todo.creator_id === currentUserId &&
     assignees.length === 1 &&
     assignees[0]?.user_id === currentUserId;
+  const canDraftBePrivate = canBePrivate && draftAssigneeIds.length === 1 && draftAssigneeIds[0] === currentUserId;
+  const editingPending = update.isPending || toggling;
 
   const commitPatch = (
     partial: Omit<UpdateTodoRequest, "expected_revision">,
     options?: { includeDirtyText?: boolean },
-  ) => {
-    if (!canComplete) return;
+  ): Promise<boolean> => {
+    if (!canComplete) return Promise.resolve(false);
     const includeText = options?.includeDirtyText ?? true;
     const patch: UpdateTodoRequest = {
       ...partial,
@@ -234,11 +239,15 @@ export function TodoRow({
         patch.notes = draftRef.current.notes;
       }
     }
-    void update.mutateAsync({ id: todo.id, ...patch }).catch((error) => {
+    return update.mutateAsync({ id: todo.id, ...patch }).then(() => true, (error) => {
       if (patch.assignee_user_ids) {
         submittedAssigneeKeyRef.current = null;
+        const previousIds = getTodoAssigneeIds(todo);
+        draftAssigneeIdsRef.current = previousIds;
+        setDraftAssigneeIds(previousIds);
       }
       toast.error(error instanceof Error && error.message ? error.message : t(($) => $.edit.failed));
+      return false;
     });
   };
 
@@ -260,7 +269,7 @@ export function TodoRow({
       nextIds[0] !== currentUserId;
     return {
       assignee_user_ids: nextIds,
-      ...(notSoleSelf ? { visibility: "workspace" as const } : {}),
+      ...(todo.visibility === "private" && notSoleSelf ? { visibility: "workspace" as const } : {}),
     };
   };
 
@@ -320,14 +329,13 @@ export function TodoRow({
   }, [expanded, todo.notes, todo.title]);
 
   useEffect(() => {
+    if (assigneePickerOpen) return;
     submittedAssigneeKeyRef.current = null;
-    if (!assigneePickerOpen) {
-      const nextIds = getTodoAssigneeIds(todo);
-      draftAssigneeIdsRef.current = nextIds;
-      setDraftAssigneeIds(nextIds);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- synced from canonical todo assignees while picker is closed
-  }, [assigneeIdsKey, assigneePickerOpen, todo.revision]);
+    const nextIds = getTodoAssigneeIds(todo);
+    draftAssigneeIdsRef.current = nextIds;
+    setDraftAssigneeIds(nextIds);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- opening loads the draft and closing keeps it until the server responds
+  }, [assigneeIdsKey, todo.revision]);
 
   const finishEditing = () => {
     committedRef.current = true;
@@ -406,6 +414,10 @@ export function TodoRow({
     showAssignee ||
     todo.priority !== "none" ||
     !!todo.due_date ||
+    !!todo.due_time ||
+    todo.recurrence !== "none" ||
+    todo.subtasks.length > 0 ||
+    todo.tags.length > 0 ||
     !!moduleTitle ||
     !!projectTitle ||
     !!workItemLabel ||
@@ -573,6 +585,7 @@ export function TodoRow({
               <Input
                 ref={titleInputRef}
                 value={draftTitle}
+                maxLength={300}
                 onChange={(event) => setDraftTitle(event.target.value)}
                 onKeyDown={(event) => {
                   if (isImeComposing(event)) return;
@@ -603,6 +616,22 @@ export function TodoRow({
                 >
                   {todo.title}
                 </span>
+                {!expanded && todo.code ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="shrink-0 bg-muted/60 font-mono text-micro tabular-nums text-muted-foreground"
+                    aria-label={t(($) => $.unified.copyCode, { code: todo.code })}
+                    onClick={async (event) => {
+                      event.stopPropagation();
+                      if (await copyText(todo.code)) toast.success(t(($) => $.unified.codeCopied));
+                      else toast.error(t(($) => $.unified.codeCopyFailed));
+                    }}
+                  >
+                    {todo.code}
+                  </Button>
+                ) : null}
 
                 {!expanded && rowIssueActions.length > 0 ? (
                   <div
@@ -708,11 +737,12 @@ export function TodoRow({
                   ) : null}
                   <TodoPriorityChip priority={todo.priority} />
                   <TodoDueChip todo={todo} today={todayDateOnly()} />
+                  <TodoDetailsChips todo={todo} />
                   {renderOwnershipChip()}
                   {todo.visibility === "private" ? (
                     <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground">
                       <Lock aria-hidden className="size-3" />
-                      {t(($) => $.row.private)}
+                      {t(($) => $.edit.private)}
                     </span>
                   ) : null}
                   {!creatorIsAssignee && creatorName ? (
@@ -771,6 +801,8 @@ export function TodoRow({
                   </div>
                 ) : null}
 
+                <TodoDetailsEditor todo={todo} pending={editingPending} onPatch={commitPatch} />
+
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <TodoAssigneePicker
@@ -779,6 +811,7 @@ export function TodoRow({
                       currentUserId={currentUserId}
                       multiple
                       minSelected={1}
+                      disabled={editingPending}
                       ariaLabel={t(($) => $.edit.assignee)}
                       onOpenChange={(nextOpen) => {
                         setAssigneePickerOpen(nextOpen);
@@ -803,15 +836,9 @@ export function TodoRow({
                         setDraftAssigneeIds(next);
                       }}
                     />
-                    <TodoDatePicker
-                      value={todo.due_date}
-                      isDone={done}
-                      ariaLabel={t(($) => $.edit.due)}
-                      onChange={(next) =>
-                        commitPatch(next ? { due_date: next } : { clear_due_date: true })}
-                    />
                     <TodoPriorityPicker
                       value={todo.priority}
+                      disabled={editingPending}
                       ariaLabel={t(($) => $.edit.priority)}
                       onChange={(next) => {
                         if (next === todo.priority) return;
@@ -823,20 +850,22 @@ export function TodoRow({
                       modules={modules}
                       cockpitNodes={cockpitNodes}
                       value={scopeValue}
+                      disabled={editingPending}
                       ariaLabel={t(($) => $.scope.trigger_empty)}
                       onChange={handleScopeChange}
                     />
                     <TodoIssuePicker
                       wsId={wsId}
                       value={linkedIssueValue}
+                      disabled={editingPending}
                       onChange={(next) => {
                         if ((next?.id ?? null) === todo.linked_issue_id) return;
                         commitPatch(next ? { linked_issue_id: next.id } : { clear_linked_issue_id: true });
                       }}
                     />
                     <TodoVisibilityToggle
-                      visibility={canBePrivate ? todo.visibility : "workspace"}
-                      disabled={!canBePrivate || update.isPending}
+                      visibility={canDraftBePrivate ? todo.visibility : "workspace"}
+                      disabled={!canDraftBePrivate || editingPending}
                       onToggle={() =>
                         commitPatch({
                           visibility: todo.visibility === "private" ? "workspace" : "private",
@@ -935,6 +964,7 @@ export function TodoRow({
                     )}
                     <TodoPriorityChip priority={todo.priority} />
                     <TodoDueChip todo={todo} today={todayDateOnly()} />
+                    <TodoDetailsChips todo={todo} />
                     {renderOwnershipChip()}
                     {!creatorIsAssignee && creatorName ? (
                       <TodoCreatorChip name={creatorName} fromAgent={fromAgent} />

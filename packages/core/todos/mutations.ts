@@ -141,6 +141,12 @@ export function useUpdateTodo() {
     mutationFn: ({ id, ...data }: { id: string } & UpdateTodoRequest) => api.updateTodo(id, data),
     onSuccess: (todo) => {
       applyTodoPatch(qc, wsId, todo);
+      if (todo.id) {
+        // Match the cached row by ID so a detail opened by its short code gets the new revision too.
+        qc.setQueriesData<TodoItem>({ queryKey: todoKeys.details(wsId) }, (cached) =>
+          cached?.id === todo.id && cached.revision <= todo.revision ? todo : cached,
+        );
+      }
       qc.invalidateQueries({ queryKey: todoKeys.all(wsId) });
     },
   });
@@ -225,7 +231,9 @@ function useTodoStatusMutation(options: {
       applyTodoPatch(qc, wsId, todo);
     },
     onSettled: () => {
-      qc.invalidateQueries({ queryKey: todoKeys.all(wsId) });
+      // Await the server-filtered lists and counts, including any recurring
+      // successor created by the completion, even if realtime is delayed.
+      return qc.invalidateQueries({ queryKey: todoKeys.all(wsId) });
     },
   });
 }

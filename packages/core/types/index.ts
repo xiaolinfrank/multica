@@ -604,6 +604,8 @@ export type {
   TodoSummary,
   TodoStatus,
   TodoPriority,
+  TodoRecurrence,
+  TodoSubtask,
   TodoVisibility,
   TodoSourceType,
   TodoViewPreset,

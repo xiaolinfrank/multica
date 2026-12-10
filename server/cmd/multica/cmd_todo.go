@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,12 +17,10 @@ import (
 
 var todoCmd = &cobra.Command{
 	Use:   "todo",
-	Short: "Workspace team todos: assign a human, track it until done",
-	Long: "Team todos are the lightweight human hand-off ledger next to issues.\n\n" +
-		"Use them when a person must do or decide something and the item should stay\n" +
-		"visible until it is done — an agent asking its owner to confirm a number, a\n" +
-		"reviewer asking a colleague for material, or a comment that names someone\n" +
-		"with `@`.\n\n" +
+	Short: "Manage personal reminders and team todos",
+	Long: "Use todos for personal reminders and work that people need to follow up on.\n" +
+		"A todo can track a recurring check, a reviewer's request for material, or\n" +
+		"a decision an agent needs from its owner.\n\n" +
 		"Humans are the only assignees. Work that an agent should execute belongs in\n" +
 		"an issue; `todo promote` turns a todo into one. Agents may create, read and\n" +
 		"update their own open todos, but cannot mark a human's todo complete or\n" +
@@ -43,8 +43,8 @@ ancestor), and an L1 project clears any stale module/work-item link. On
 (work item, else module, else project) plus the matching cockpit node. An
 explicit scope flag always wins over that inheritance.
 
-Ids and references: <todo-id> accepts a full UUID or a short prefix (at least 4
-hex characters). --project accepts a UUID or short prefix. --module accepts a
+Todo references accept a code (TD-12 or '#TD-12'), full UUID, or short UUID
+prefix (at least 4 hex characters). --project accepts a UUID or short prefix. --module accepts a
 UUID, short prefix, or module title. --work-item and --cockpit-node accept a
 UUID or cockpit code (e.g. 01.02.01). --assignee accepts "me" or a member user
 id. --issue accepts an issue UUID or identifier (e.g. BIO-1157).`
@@ -57,6 +57,7 @@ func init() {
 		newTodoSummaryCommand(),
 		newTodoCreateCommand(),
 		newTodoUpdateCommand(),
+		newTodoReorderCommand(),
 		newTodoCompleteCommand(),
 		newTodoReopenCommand(),
 		newTodoPromoteCommand(),
@@ -92,8 +93,8 @@ func formatTodoTable(value any) string {
 	return formatTodoTableWithFullID(value, false)
 }
 
-func displayTodoID(id string, full bool) string {
-	if full || len(id) <= 13 {
+func shortTodoID(id string) string {
+	if len(id) <= 13 {
 		return id
 	}
 	// Todos use time-ordered UUIDv7: the first 8 hex chars share a ~16s bucket,
@@ -103,6 +104,9 @@ func displayTodoID(id string, full bool) string {
 }
 
 func formatTodoTableWithFullID(value any, fullID bool) string {
+	if result, ok := value.(todoReorderResult); ok {
+		return fmt.Sprintf("UPDATED\n%d", result.Updated)
+	}
 	rows, ok := todoRows(value)
 	if !ok {
 		if promoted := formatTodoPromoted(value, fullID); promoted != "" {
@@ -115,22 +119,26 @@ func formatTodoTableWithFullID(value any, fullID bool) string {
 	if len(rows) == 0 {
 		return "No todos."
 	}
-	idWidth := 13
-	if fullID {
-		idWidth = 36
-	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%-*s  %-30s  %-12s  %-8s  %-10s  %-10s  %s\n",
-		idWidth, "ID", "SCOPE", "STATUS", "PRIORITY", "DUE", "ISSUE", "TITLE")
+	fmt.Fprintf(&b, "%-13s  ", "CODE")
+	if fullID {
+		fmt.Fprintf(&b, "%-36s  ", "ID")
+	}
+	const columns = "%-30s  %-12s  %-8s  %-16s  %-10s  %s\n"
+	fmt.Fprintf(&b, columns, "SCOPE", "STATUS", "PRIORITY", "DUE", "ISSUE", "TITLE")
 	for _, item := range rows {
-		due := strVal(item, "due_date")
-		if due == "" {
-			due = "-"
+		id := strVal(item, "id")
+		code := strVal(item, "code")
+		if code == "" {
+			code = shortTodoID(id)
 		}
-		fmt.Fprintf(&b, "%-*s  %-30s  %-12s  %-8s  %-10s  %-10s  %s\n",
-			idWidth, displayTodoID(strVal(item, "id"), fullID), formatTodoScopeCell(item),
-			formatTodoStatusCell(item), strVal(item, "priority"), due,
-			formatTodoIssueCell(item), strVal(item, "title"))
+		fmt.Fprintf(&b, "%-13s  ", code)
+		if fullID {
+			fmt.Fprintf(&b, "%-36s  ", id)
+		}
+		due := labelOrDash(joinNonEmpty(strVal(item, "due_date"), strVal(item, "due_time")))
+		fmt.Fprintf(&b, columns, formatTodoScopeCell(item), formatTodoStatusCell(item),
+			strVal(item, "priority"), due, formatTodoIssueCell(item), strVal(item, "title"))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -324,11 +332,18 @@ func todoIntVal(m map[string]any, key string) int {
 	return 0
 }
 
-// resolveTodoID accepts a full UUID with no extra call, or a short UUID prefix
-// matched against the visible workspace todos.
+var todoCodeRegexp = regexp.MustCompile(`(?i)^#?TD-[1-9][0-9]{0,7}$`)
+
+// resolveTodoID passes codes and full UUIDs directly to the server. Short UUID
+// prefixes are matched against visible workspace todos.
 func resolveTodoID(ctx context.Context, client *cli.APIClient, input string) (resolvedID, error) {
+	trimmed := strings.TrimSpace(input)
+	if todoCodeRegexp.MatchString(trimmed) {
+		code := strings.ToUpper(strings.TrimPrefix(trimmed, "#"))
+		return resolvedID{ID: code, Display: code}, nil
+	}
 	return resolveIDByPrefixWithListHint(ctx, client, "todo", input,
-		"run `multica todo list --full-id`", fetchTodoCandidates)
+		"run `multica todo list --output table --full-id`", fetchTodoCandidates)
 }
 
 func fetchTodoCandidates(ctx context.Context, client *cli.APIClient) ([]idCandidate, error) {
@@ -370,7 +385,7 @@ func newTodoListCommand() *cobra.Command {
 			}
 			defer cancel()
 			query := url.Values{}
-			for _, flag := range []string{"view", "status", "priority", "visibility", "q"} {
+			for _, flag := range []string{"view", "status", "priority", "visibility", "q", "tag"} {
 				if v, _ := cmd.Flags().GetString(flag); v != "" {
 					query.Set(flag, v)
 				}
@@ -440,7 +455,8 @@ func newTodoListCommand() *cobra.Command {
 	f.String("source-type", "", "manual | comment_mention | issue_action | meeting | chat | agent_cli")
 	f.String("priority", "", "none | low | medium | high | urgent")
 	f.String("visibility", "", "workspace | private | all")
-	f.String("q", "", "search title and notes")
+	f.String("q", "", "Search by todo code, title, notes, or tags")
+	f.String("tag", "", "Filter by exact tag")
 	f.Int("limit", 50, "maximum rows (1-200)")
 	f.String("output", "json", "Output format: json or table")
 	f.Bool("full-id", false, "Show full UUIDs in table output")
@@ -451,7 +467,7 @@ func newTodoGetCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get <todo-id>",
 		Short: "Show one todo",
-		Long:  todoLong + "\n\n<todo-id> accepts a full UUID or a short prefix (at least 4 hex characters).",
+		Long:  todoLong,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, ctx, cancel, err := todoClient(cmd)
@@ -496,6 +512,38 @@ func newTodoSummaryCommand() *cobra.Command {
 	}
 	cmd.Flags().String("output", "json", "Output format: json or table")
 	return cmd
+}
+
+func addTodoDetailFlags(cmd *cobra.Command) {
+	f := cmd.Flags()
+	f.String("due-time", "", "Due time HH:mm (24-hour clock)")
+	f.String("remind-at", "", "Reminder timestamp (RFC 3339)")
+	f.String("recurrence", "", "none | daily | weekdays | weekly | monthly")
+	f.StringSlice("tag", nil, "Tags (repeatable or comma-separated)")
+	f.StringSlice("subtask", nil, "Subtask titles (repeatable or comma-separated)")
+}
+
+func setTodoDetails(cmd *cobra.Command, body map[string]any) {
+	f := cmd.Flags()
+	for flag, key := range map[string]string{
+		"due-time": "due_time", "remind-at": "remind_at", "recurrence": "recurrence",
+	} {
+		if f.Changed(flag) {
+			body[key], _ = f.GetString(flag)
+		}
+	}
+	if f.Changed("tag") {
+		tags, _ := f.GetStringSlice("tag")
+		body["tags"] = append([]string{}, tags...)
+	}
+	if f.Changed("subtask") {
+		titles, _ := f.GetStringSlice("subtask")
+		subtasks := make([]map[string]string, 0, len(titles))
+		for _, title := range titles {
+			subtasks = append(subtasks, map[string]string{"title": title})
+		}
+		body["subtasks"] = subtasks
+	}
 }
 
 func newTodoCreateCommand() *cobra.Command {
@@ -562,6 +610,16 @@ func newTodoCreateCommand() *cobra.Command {
 			if v, _ := cmd.Flags().GetString("idempotency-key"); v != "" {
 				body["idempotency_key"] = v
 			}
+			setTodoDetails(cmd, body)
+			if v, _ := cmd.Flags().GetBool("done"); v {
+				body["status"] = "done"
+			}
+			if cmd.Flags().Changed("completed-at") {
+				body["completed_at"], _ = cmd.Flags().GetString("completed-at")
+			}
+			if v, _ := cmd.Flags().GetBool("silent"); v {
+				body["silent"] = true
+			}
 			var todo map[string]any
 			if err := client.PostJSON(ctx, "/api/todos", body, &todo); err != nil {
 				return err
@@ -584,7 +642,11 @@ func newTodoCreateCommand() *cobra.Command {
 	f.Bool("private", false, "Only the creator can see this todo (must be assigned to self)")
 	f.String("source-type", "", "manual | agent_cli | issue_action | meeting | chat")
 	f.String("idempotency-key", "", "Make a retry return the todo already created instead of a duplicate")
+	f.Bool("done", false, "Create a completed private todo assigned to yourself")
+	f.String("completed-at", "", "Completion timestamp (RFC 3339) for --done")
+	f.Bool("silent", false, "Suppress the assignment notification for a private todo assigned to yourself")
 	f.String("output", "json", "Output format: json or table")
+	addTodoDetailFlags(cmd)
 	return cmd
 }
 
@@ -654,6 +716,19 @@ func newTodoUpdateCommand() *cobra.Command {
 			if v, _ := cmd.Flags().GetBool("clear-due"); v {
 				body["clear_due_date"] = true
 			}
+			setTodoDetails(cmd, body)
+			if v, _ := cmd.Flags().GetBool("clear-due-time"); v {
+				body["clear_due_time"] = true
+			}
+			if v, _ := cmd.Flags().GetBool("clear-remind-at"); v {
+				body["clear_remind_at"] = true
+			}
+			if v, _ := cmd.Flags().GetBool("clear-tags"); v {
+				body["tags"] = []string{}
+			}
+			if v, _ := cmd.Flags().GetBool("clear-subtasks"); v {
+				body["subtasks"] = []map[string]string{}
+			}
 			if v, _ := cmd.Flags().GetBool("clear-project"); v {
 				body["clear_project_id"] = true
 			}
@@ -688,6 +763,10 @@ func newTodoUpdateCommand() *cobra.Command {
 	f.StringSlice("assignee", nil, "Reassign to me or member user id(s), repeatable or comma-separated")
 	f.String("due", "", "New due date YYYY-MM-DD")
 	f.Bool("clear-due", false, "Remove the due date")
+	f.Bool("clear-due-time", false, "Remove the due time")
+	f.Bool("clear-remind-at", false, "Remove the reminder timestamp")
+	f.Bool("clear-tags", false, "Remove all tags")
+	f.Bool("clear-subtasks", false, "Remove all subtasks")
 	f.String("priority", "", "none | low | medium | high | urgent")
 	f.String("visibility", "", "workspace | private")
 	f.String("project", "", "Project UUID or short prefix")
@@ -702,6 +781,90 @@ func newTodoUpdateCommand() *cobra.Command {
 	f.Bool("clear-cockpit-node", false, "Clear cockpit node and all linked ownership")
 	f.Int64("expected-revision", 0, "Reject the update when the todo changed since this revision")
 	f.String("output", "json", "Output format: json or table")
+	addTodoDetailFlags(cmd)
+	cmd.MarkFlagsMutuallyExclusive("due-time", "clear-due-time")
+	cmd.MarkFlagsMutuallyExclusive("remind-at", "clear-remind-at")
+	cmd.MarkFlagsMutuallyExclusive("tag", "clear-tags")
+	cmd.MarkFlagsMutuallyExclusive("subtask", "clear-subtasks")
+	return cmd
+}
+
+type todoReorderItem struct {
+	ID       string   `json:"id"`
+	Position *float64 `json:"position"`
+}
+
+type todoReorderResult struct {
+	Updated int `json:"updated"`
+}
+
+func parseTodoReorderItems(cmd *cobra.Command) ([]todoReorderItem, error) {
+	var items []todoReorderItem
+	if cmd.Flags().Changed("items-json") {
+		raw, _ := cmd.Flags().GetString("items-json")
+		if err := json.Unmarshal([]byte(raw), &items); err != nil {
+			return nil, fmt.Errorf("invalid --items-json: %w", err)
+		}
+	} else {
+		entries, _ := cmd.Flags().GetStringArray("item")
+		for _, entry := range entries {
+			id, rawPosition, ok := strings.Cut(entry, ":")
+			if !ok {
+				return nil, fmt.Errorf("invalid --item %q: expected <id>:<position>", entry)
+			}
+			position, err := strconv.ParseFloat(strings.TrimSpace(rawPosition), 64)
+			if err != nil || math.IsInf(position, 0) || math.IsNaN(position) {
+				return nil, fmt.Errorf("invalid position for --item %q: expected a finite number", entry)
+			}
+			items = append(items, todoReorderItem{ID: id, Position: &position})
+		}
+	}
+	if len(items) == 0 {
+		return nil, fmt.Errorf("provide at least one reorder item")
+	}
+	for i, item := range items {
+		if strings.TrimSpace(item.ID) == "" || item.Position == nil {
+			return nil, fmt.Errorf("reorder item %d requires an id and a position", i+1)
+		}
+	}
+	return items, nil
+}
+
+func newTodoReorderCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "reorder (--item <id>:<position> | --items-json <json>)",
+		Short: "Set the ordering positions of todos",
+		Long:  todoLong + "\n\nPass repeated --item flags or a JSON array of objects with id and position fields.",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			items, err := parseTodoReorderItems(cmd)
+			if err != nil {
+				return err
+			}
+			client, ctx, cancel, err := todoClient(cmd)
+			if err != nil {
+				return err
+			}
+			defer cancel()
+			for i := range items {
+				ref, err := resolveTodoID(ctx, client, items[i].ID)
+				if err != nil {
+					return err
+				}
+				items[i].ID = ref.ID
+			}
+			var result todoReorderResult
+			if err := client.PostJSON(ctx, "/api/todos/reorder", map[string]any{"items": items}, &result); err != nil {
+				return err
+			}
+			return printTodoResult(cmd, result)
+		},
+	}
+	cmd.Flags().StringArray("item", nil, "Todo ID and numeric position as <id>:<position> (repeatable)")
+	cmd.Flags().String("items-json", "", "JSON array of objects with id and position fields")
+	cmd.Flags().String("output", "json", "Output format: json or table")
+	cmd.MarkFlagsMutuallyExclusive("item", "items-json")
+	cmd.MarkFlagsOneRequired("item", "items-json")
 	return cmd
 }
 

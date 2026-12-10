@@ -1,9 +1,9 @@
-# Team todos
+# Todos
 
-A todo is a lightweight hand-off: one or more named people must do or decide
-something, and the item stays open until every assignee marks their part done.
-Use it when the loop is human — a reviewer needs material, colleagues must sign
-off on a plan, or you need confirmation from the people who own the account.
+Todos cover personal reminders and work that people need to follow up on.
+They share the same fields for due dates and times, reminders, recurrence,
+tags, and subtasks. When several people are assigned, the todo stays open
+until each has marked their part done.
 
 Do not use a todo for work an agent should execute. That belongs in an issue
 (assignment or an explicit `@agent` mention). When a todo turns out to be real
@@ -13,6 +13,7 @@ work, promote it.
 - [Reading](#reading)
 - [Creating](#creating)
 - [Updating](#updating)
+- [Reordering](#reordering)
 - [Completing and reopening](#completing-and-reopening)
 - [Promoting to an issue](#promoting-to-an-issue)
 - [Agents: what you may and may not do](#agents-what-you-may-and-may-not-do)
@@ -37,8 +38,16 @@ never reaches the workspace event stream.
     multica todo list --view assigned_by_me --status open --output json
     multica todo list --view from_agents --output json
     multica todo list --view all --assignee <user-id> --q "quote" --output json
-    multica todo get <todo-id> --output json
+    multica todo list --tag finance --output table
+    multica todo get TD-12 --output json
     multica todo summary --output json
+
+Use a workspace-scoped code such as `TD-12` anywhere a command takes a todo
+ID. Codes are case-insensitive and accept an optional `#` (quote `'#TD-12'`
+in the shell). Full UUIDs and unique UUID prefixes of at least four hex
+characters also work. Table output shows a `CODE` column, with a short
+UUID as a fallback, and a `DUE` column that includes the time when set.
+Use `todo list --output table --full-id` to see the UUID alongside the code.
 
 `--view` values: `my` (todos where you are an assignee), `assigned_by_me` (you
 created it with at least one assignee other than yourself), `from_agents` (an
@@ -47,9 +56,14 @@ open|done|cancelled|all`, `--creator me|<id>`, `--creator-type member|agent`,
 `--priority`, `--visibility`, `--project`, `--module`, `--issue
 <uuid-or-identifier>`, `--work-item <uuid-or-code>`, `--cockpit-node
 <uuid-or-code>` and `--limit` (1–200). `--assignee` and `--creator` accept the
-literal `me`.
+literal `me`. Use `--tag` to match an exact tag. `--q` searches by todo code,
+title, notes, or tags.
 
-Each todo response carries:
+Todo JSON includes `id` (UUID), `number` and `code` (workspace reference),
+`due_date`, `due_time`, `remind_at`, `recurrence`, `tags`, and `subtasks`. Each
+subtask has an `id`, a `title`, and a `done` flag.
+
+Each todo response carries the assignee fields below.
 
 - `assignee_user_id` — the primary (first) assignee's user ID, kept in sync for
   backward compatibility;
@@ -80,20 +94,33 @@ todos where **the caller's own** assignee entry is still incomplete;
     multica todo create --title "Review protocol work item" --work-item 01.02.01 --assignee <user-id>
     multica todo create --title "Check phase 1 milestone" --cockpit-node 01.02 --assignee <user-id>
     multica todo create --title "Confirm clinical site list" --module "一期临床方案" --assignee <user-id>
+    multica todo create --title "Review expenses" --private --due 2026-12-01 --due-time 09:30 --remind-at 2026-12-01T09:00:00+08:00 --recurrence monthly --tag finance --subtask "Check receipts"
+    multica todo create --title "Review November expenses" --private --done --completed-at 2026-11-30T09:30:00+08:00 --silent
 
-Flags: `--title` (required), `--assignee` (repeatable or comma-separated, 1–50
+Flags: `--title` (required, up to 300 characters), `--assignee` (repeatable or comma-separated, 1–50
 non-guest human members; accepts `me`), `--notes`, `--due YYYY-MM-DD`,
 `--priority none|low|medium|high|urgent`, `--issue`, `--comment`, `--project`,
 `--module`, `--work-item` (L3 work item UUID or cockpit code), `--cockpit-node`
 (any level L1/L2/L3/L4+ cockpit node UUID or code), `--source-type`, and
 `--private`. A human who omits `--assignee` gets the todo themselves.
-`--idempotency-key` makes a retry return the todo already created instead of a
-duplicate; use it whenever a create may be retried. On the HTTP API, create and
+`--idempotency-key` makes a retried create return the existing todo. The
+`recurrence:` prefix is reserved for successors. On the HTTP API, create and
 update accept `assignee_user_ids` (array) as well as legacy `assignee_user_id`
 (single string).
 
+Use `--due-time HH:mm` for a 24-hour due time, `--remind-at <RFC3339>` for a
+reminder timestamp, and `--recurrence none|daily|weekdays|weekly|monthly`
+for the repeat schedule. `--tag` and `--subtask` accept repeated flags or
+comma-separated values. Each `--subtask` value creates an unchecked subtask
+with that title.
+
 Creating a todo sends one `todo_assigned` inbox notification to each assignee
-other than the creator. Creating one solely for yourself sends none.
+other than the creator. A todo assigned solely to the creator sends none.
+For a private todo assigned solely to yourself, a
+human caller can pass `--done` to import it as completed, `--completed-at
+<RFC3339>` to preserve the historical completion time, and `--silent` to
+suppress the assignment notification. Omit `--completed-at` to record the
+current time.
 
 ### Linked ownership is bidirectional
 
@@ -125,7 +152,7 @@ Clear flags cascade instead of leaving a half-linked row:
 
 References: `--project` accepts a UUID or short prefix; `--module` accepts a
 UUID, short prefix, or module title; `--work-item` and `--cockpit-node` accept a
-UUID or cockpit code; `<todo-id>` accepts a full UUID or short prefix.
+UUID or cockpit code.
 
 ## Updating
 
@@ -135,22 +162,38 @@ UUID or cockpit code; `<todo-id>` accepts a full UUID or short prefix.
     multica todo update <todo-id> --clear-due
     multica todo update <todo-id> --cockpit-node 01.02
     multica todo update <todo-id> --visibility private
+    multica todo update TD-12 --due-time 10:30 --recurrence weekdays --tag finance --subtask "Check receipts"
+    multica todo update TD-12 --clear-due-time --clear-remind-at --clear-tags --clear-subtasks
 
 Partial updates: `--title`, `--notes`, `--priority`, `--assignee` (repeatable or
 comma-separated; replaces the full assignee list, 1–50 non-guest human members),
 `--due`, `--clear-due`, `--visibility`, `--project`, `--clear-project`,
 `--module`, `--clear-module`, `--issue`, `--clear-issue`, `--work-item`,
 `--clear-work-item`, `--cockpit-node`, `--clear-cockpit-node` and
-`--expected-revision`.
+`--expected-revision`. Set or clear scheduling fields with `--due-time`,
+`--clear-due-time`, `--remind-at`, and `--clear-remind-at`. Use `--recurrence
+none` to stop repeating. `--tag` and `--subtask` each replace their entire
+list. The replacement subtasks start unchecked. Use `--clear-tags` and
+`--clear-subtasks` to empty the lists. Supply either a set flag or its clear
+flag for a field.
 
 When `--assignee` updates the list, existing assignees keep their completion
 state, newly added assignees start incomplete and receive a `todo_assigned`
 notice, and removed assignees are dropped. If the todo is non-cancelled, its
 overall `status` stays synchronized with the resulting assignees (adding an
 incomplete assignee to a `done` todo reopens it to `open`; removing the last
-incomplete assignee marks it `done`). Setting `--visibility private` requires a
-single self-assignee. `--expected-revision` turns a concurrent edit into a
-conflict instead of overwriting it.
+incomplete assignee marks it `done`). Adding a collaborator to a private todo
+changes its visibility to `workspace` if `--visibility` is omitted. Setting
+`--visibility private` requires a single self-assignee. Use
+`--expected-revision` to detect concurrent edits.
+
+## Reordering
+
+    multica todo reorder --item TD-12:100 --item TD-13:200
+    multica todo reorder --items-json '[{"id":"TD-12","position":100},{"id":"TD-13","position":200}]'
+
+Each entry sets a todo's numeric position. The command returns the `updated`
+count from the server.
 
 ## Completing and reopening
 
@@ -181,6 +224,9 @@ Any assignee, the human creator, and workspace owners/admins may complete or
 reopen within these scope rules. Completing notifies the human creator once
 (`todo_completed`) when the overall todo transitions to `done` (all assignees
 complete), and does not notify an agent creator. Both commands are idempotent.
+When a recurring todo first becomes `done`, completing it creates the next
+occurrence with unchecked subtasks. The JSON response includes `next_todo`
+when this happens.
 
 ## Promoting to an issue
 
@@ -194,8 +240,7 @@ returns the issue already created. Add `--module`, `--work-item`, `--status`,
 `--priority`, `--assignee` or `--assignee-agent` to shape the issue. Only
 humans may promote, because the issue create is attributed to a person.
 `--work-item` on promote accepts a cockpit code (e.g. `01.02.01`) as well as a
-UUID, and fills the issue's module and project from that node. `<todo-id>`
-accepts a full UUID or short prefix.
+UUID, and fills the issue's module and project from that node.
 
 ## Agents: what you may and may not do
 

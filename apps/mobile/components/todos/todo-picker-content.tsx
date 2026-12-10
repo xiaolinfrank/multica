@@ -1,9 +1,10 @@
 import { useRef, useState } from "react";
-import { ActivityIndicator, Alert, FlatList, Pressable, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, FlatList, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
+import DateTimePicker, { DateTimePickerAndroid } from "@react-native-community/datetimepicker";
 import { Image } from "expo-image";
 import { useColorScheme } from "nativewind";
 import { useQuery } from "@tanstack/react-query";
-import type { MemberWithUser, UpdateTodoRequest } from "@multica/core/types";
+import type { MemberWithUser, TodoItem, UpdateTodoRequest } from "@multica/core/types";
 import { DueDatePickerBody, type DueDatePickerBodyHandle } from "@/components/issue/pickers/due-date-picker-body";
 import { PriorityPickerBody } from "@/components/issue/pickers/priority-picker-body";
 import { ProjectPickerBody } from "@/components/issue/pickers/project-picker-body";
@@ -13,14 +14,15 @@ import { MOBILE_PLACEHOLDER_COLOR } from "@/components/ui/input-tokens";
 import { Text } from "@/components/ui/text";
 import { projectListOptions } from "@/data/queries/projects";
 import { useT } from "@/lib/i18n";
-import { todoDisplayPriority } from "@/lib/todo-list-display";
+import { TODO_RECURRENCES, todoDisplayPriority, todoDisplayRecurrence } from "@/lib/todo-list-display";
 import { THEME } from "@/lib/theme";
-import type { TodoAttributes, TodoPickerField } from "./todo-form-fields";
+import type { TodoAttributes, TodoPickerField, TodoScheduleField } from "./todo-form-fields";
 import { TodoRecordState } from "./todo-record-state";
 
 export type TodoPickerContentProps = {
-  field: TodoPickerField;
+  field: TodoPickerField | TodoScheduleField;
   values: TodoAttributes;
+  schedule?: Pick<TodoItem, "due_time" | "remind_at" | "recurrence">;
   wsId: string | null;
   members: MemberWithUser[] | undefined;
   membersLoading: boolean;
@@ -220,6 +222,100 @@ function VisibilityPicker({ values, canMakePrivate, busy, onCommit }: TodoPicker
   );
 }
 
+function ScheduleTimePicker({ field, schedule, busy, onCommit }: TodoPickerContentProps) {
+  const { t, i18n } = useT("todos");
+  const { colorScheme } = useColorScheme();
+  const isReminder = field === "reminder";
+  const current = (isReminder ? schedule?.remind_at : schedule?.due_time) ?? null;
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const [value, setValue] = useState(() => {
+    const now = new Date();
+    if (isReminder && current) {
+      const reminder = new Date(current);
+      if (Number.isFinite(reminder.getTime())) return reminder;
+    }
+    if (!isReminder && current && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(current)) {
+      const [hours, minutes] = current.split(":").map(Number);
+      return new Date(2000, 0, 1, hours, minutes);
+    }
+    now.setSeconds(0, 0);
+    return now;
+  });
+
+  function save() {
+    if (isReminder) {
+      const iso = value.toISOString();
+      onCommit(current && new Date(current).getTime() === value.getTime() ? {} : { remind_at: iso });
+      return;
+    }
+    const time = `${String(value.getHours()).padStart(2, "0")}:${String(value.getMinutes()).padStart(2, "0")}`;
+    onCommit(time === current ? {} : { due_time: time });
+  }
+
+  function openAndroidPicker(mode: "date" | "time") {
+    DateTimePickerAndroid.open({ value, mode, onValueChange: (_event, date) => setValue(date) });
+  }
+
+  return (
+    <>
+      <PickerHeader title={isReminder ? t("schedule.reminder") : t("schedule.due_time")}>
+        {current ? (
+          <Button variant="ghost" disabled={busy} onPress={() => onCommit(isReminder ? { clear_remind_at: true } : { clear_due_time: true })}>
+            <Text className="text-destructive">{t("issues:picker.clear")}</Text>
+          </Button>
+        ) : null}
+        <Button variant="ghost" disabled={busy} onPress={save}><Text>{t("common:actions.done")}</Text></Button>
+      </PickerHeader>
+      <View className="items-center gap-2 px-4 py-2">
+        {Platform.OS === "android" ? (
+          <>
+            {isReminder ? (
+              <Button variant="outline" onPress={() => openAndroidPicker("date")}>
+                <Text>{value.toLocaleDateString(locale, { dateStyle: "medium" })}</Text>
+              </Button>
+            ) : null}
+            <Button variant="outline" onPress={() => openAndroidPicker("time")}>
+              <Text>{value.toLocaleTimeString(locale, { timeStyle: "short" })}</Text>
+            </Button>
+          </>
+        ) : (
+          <DateTimePicker
+            mode={isReminder ? "datetime" : "time"}
+            value={value}
+            display="spinner"
+            locale={locale}
+            themeVariant={colorScheme === "dark" ? "dark" : "light"}
+            onValueChange={(_event, date) => setValue(date)}
+          />
+        )}
+      </View>
+    </>
+  );
+}
+
+function RecurrencePicker({ schedule, busy, onCommit }: TodoPickerContentProps) {
+  const { t } = useT("todos");
+  const current = todoDisplayRecurrence(schedule?.recurrence ?? "none");
+  return (
+    <ScrollView contentContainerClassName="pb-4">
+      <PickerHeader title={t("schedule.recurrence")} />
+      {TODO_RECURRENCES.map((recurrence) => (
+        <Pressable
+          key={recurrence}
+          accessibilityRole="radio"
+          accessibilityState={{ selected: recurrence === current, disabled: busy }}
+          disabled={busy}
+          onPress={() => onCommit(recurrence === current ? {} : { recurrence })}
+          className="min-h-12 flex-row items-center justify-between gap-2 px-4 py-2 active:bg-secondary"
+        >
+          <Text className="text-foreground">{t(`recurrence.${recurrence}`)}</Text>
+          {recurrence === current ? <Text accessible={false} className="text-primary">✓</Text> : null}
+        </Pressable>
+      ))}
+    </ScrollView>
+  );
+}
+
 export function TodoPickerContent(props: TodoPickerContentProps) {
   const { t } = useT("todos");
   let body;
@@ -232,6 +328,13 @@ export function TodoPickerContent(props: TodoPickerContentProps) {
       break;
     case "due-date":
       body = <DueDatePicker {...props} />;
+      break;
+    case "due-time":
+    case "reminder":
+      body = <ScheduleTimePicker {...props} />;
+      break;
+    case "recurrence":
+      body = <RecurrencePicker {...props} />;
       break;
     case "visibility":
       body = <VisibilityPicker {...props} />;

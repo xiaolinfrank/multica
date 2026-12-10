@@ -1,9 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
+import { EMPTY_TODO } from "@multica/core/api/todo-schemas";
+import { WorkspaceSlugProvider } from "@multica/core/paths";
+import { workspaceKeys } from "@multica/core/workspace/queries";
 import { useTodoViewStore } from "@multica/core/todos";
-import type { TodoItem } from "@multica/core/types";
+import { copyText } from "@multica/ui/lib/clipboard";
+import type { TodoItem, UpdateTodoRequest } from "@multica/core/types";
 import { renderWithI18n } from "../test/i18n";
 import { NavigationProvider, type NavigationAdapter } from "../navigation";
 import {
@@ -38,6 +43,7 @@ const todo = (overrides: Partial<TodoItem> = {}): TodoItem => {
   const assigneeUserIds =
     overrides.assignee_user_ids ?? assignees.map((assignee) => assignee.user_id);
   return {
+    ...EMPTY_TODO,
     id: "todo-1",
     workspace_id: "ws-1",
     title: "Confirm CRO quote ceiling",
@@ -112,6 +118,8 @@ const apiMock = vi.hoisted(() => ({
   searchIssues: vi.fn(),
 }));
 
+vi.mock("@multica/ui/lib/clipboard", () => ({ copyText: vi.fn(async () => true) }));
+
 vi.mock("@multica/core/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/api")>()),
   api: apiMock,
@@ -121,15 +129,6 @@ vi.mock("@multica/core/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/hooks")>()),
   useWorkspaceId: () => "ws-1",
 }));
-
-vi.mock("@multica/core/paths", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@multica/core/paths")>();
-  return {
-    ...actual,
-    useWorkspacePaths: () => actual.paths.workspace("acme"),
-    useCurrentWorkspace: () => ({ id: "ws-1" }),
-  };
-});
 
 vi.mock("@multica/core/auth", async (importOriginal) => {
   const state = { user: { id: "user-1" } };
@@ -156,11 +155,14 @@ function renderPage(searchParams = new URLSearchParams()) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } },
   });
+  qc.setQueryData(workspaceKeys.list(), [{ id: "ws-1", slug: "acme" }]);
   return renderWithI18n(
     <QueryClientProvider client={qc}>
-      <NavigationProvider value={{ ...nav, searchParams }}>
-        <TodosPage />
-      </NavigationProvider>
+      <WorkspaceSlugProvider slug="acme">
+        <NavigationProvider value={{ ...nav, searchParams }}>
+          <TodosPage />
+        </NavigationProvider>
+      </WorkspaceSlugProvider>
     </QueryClientProvider>,
   );
 }
@@ -493,6 +495,150 @@ describe("TodosPage", () => {
 
     const locked = within(bar).getByRole("button", { name: "Only your own todos can be private" });
     expect(locked.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("shows unified metadata and copies the todo code without opening the row", async () => {
+    apiMock.listTodos.mockResolvedValue({
+      todos: [todo({
+        number: 12,
+        code: "TD-12",
+        due_date: "2030-12-12",
+        due_time: "15:00",
+        recurrence: "weekly",
+        subtasks: [
+          { id: "step-1", title: "Verify quote", done: true },
+          { id: "step-2", title: "Sign off", done: false },
+        ],
+        tags: ["research", "review", "finance", "vendors"],
+        visibility: "private",
+      })],
+      total: 1, has_more: false, counts: SUMMARY,
+    });
+    const copied = vi.spyOn(toast, "success");
+    renderPage();
+    const code = await screen.findByRole("button", { name: "Copy todo code TD-12" });
+    const row = within(code.closest("li")!);
+    expect(row.getByText(/Dec 12.*15:00/)).toBeDefined();
+    expect(row.getByText("Weekly")).toBeDefined();
+    expect(row.getByRole("img", { name: "1 of 2 subtasks completed" })).toBeDefined();
+    expect(row.getByText("#research")).toBeDefined();
+    expect(row.getByTitle("#vendors")).toBeDefined();
+    expect(row.queryByText("#vendors")).toBeNull();
+    expect(row.getByText("Only me")).toBeDefined();
+    fireEvent.click(code);
+    await waitFor(() => expect(copied).toHaveBeenCalledWith("Todo code copied"));
+    expect(copyText).toHaveBeenCalledWith("TD-12");
+    expect(screen.queryByTestId("todo-inline-editor")).toBeNull();
+    copied.mockRestore();
+  });
+
+  it("searches by code and applies a server-side tag filter", async () => {
+    const user = userEvent.setup();
+    apiMock.listTodos.mockResolvedValue({
+      todos: [todo({ code: "TD-12", tags: ["finance", "research"] })],
+      total: 1, has_more: false, counts: SUMMARY,
+    });
+    renderPage();
+    await screen.findByText("TD-12");
+    fireEvent.click(screen.getByRole("button", { name: "Search todos" }));
+    const search = screen.getByPlaceholderText("Search title, notes, or code (e.g. TD-12)");
+    fireEvent.change(search, { target: { value: "TD-12" } });
+    await waitFor(() => expect(apiMock.listTodos).toHaveBeenCalledWith(expect.objectContaining({ q: "TD-12" })));
+
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    fireEvent.click(await screen.findByRole("combobox", { name: "Filter by tag" }));
+    await user.click(await screen.findByRole("option", { name: "#finance" }));
+    await waitFor(() => expect(apiMock.listTodos).toHaveBeenCalledWith(expect.objectContaining({ q: "TD-12", tag: "finance" })));
+  });
+
+  it("updates and clears due time and reminder from the inline editor", async () => {
+    let item = todo({ due_date: "2030-12-12" });
+    apiMock.listTodos.mockImplementation(async () => ({ todos: [item], total: 1, has_more: false, counts: SUMMARY }));
+    apiMock.updateTodo.mockImplementation(async (_id: string, patch: UpdateTodoRequest) => {
+      item = {
+        ...item,
+        due_time: patch.clear_due_time ? null : patch.due_time ?? item.due_time,
+        remind_at: patch.clear_remind_at ? null : patch.remind_at ?? item.remind_at,
+        revision: item.revision + 1,
+      };
+      return item;
+    });
+    renderPage();
+    fireEvent.click(await screen.findByText(item.title));
+    expect(screen.getByLabelText("Title").getAttribute("maxlength")).toBe("300");
+    const time = screen.getByLabelText("Due time");
+    await act(async () => {
+      fireEvent.change(time, { target: { value: "15:00" } });
+    });
+    await act(async () => { fireEvent.blur(time); });
+    expect(apiMock.updateTodo).toHaveBeenCalled();
+    const clearTime = await screen.findByRole("button", { name: "Clear due time" });
+    expect(apiMock.updateTodo).toHaveBeenLastCalledWith(item.id, { due_time: "15:00", expected_revision: 1 });
+    fireEvent.click(clearTime);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Clear due time" })).toBeNull());
+    expect(apiMock.updateTodo).toHaveBeenLastCalledWith(item.id, { clear_due_time: true, expected_revision: 2 });
+
+    const reminder = screen.getByLabelText("Reminder");
+    const localTime = "2030-12-12T14:30";
+    fireEvent.change(reminder, { target: { value: localTime } });
+    fireEvent.blur(reminder);
+    const clearReminder = await screen.findByRole("button", { name: "Clear reminder" });
+    expect(apiMock.updateTodo).toHaveBeenLastCalledWith(item.id, {
+      remind_at: new Date(localTime).toISOString(), expected_revision: 3,
+    });
+    fireEvent.click(clearReminder);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Clear reminder" })).toBeNull());
+    expect(apiMock.updateTodo).toHaveBeenLastCalledWith(item.id, { clear_remind_at: true, expected_revision: 4 });
+  });
+
+  it("sets recurrence from the inline editor", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByText("Confirm CRO quote ceiling"));
+    fireEvent.click(screen.getByRole("combobox", { name: "Repeat" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Weekdays" }));
+    await waitFor(() => {
+      expect(apiMock.updateTodo).toHaveBeenLastCalledWith("todo-1", { recurrence: "weekdays", expected_revision: 1 });
+    });
+  });
+
+  it("adds, toggles, and removes subtasks and deduplicates tags", async () => {
+    let item = todo({ tags: ["review"] });
+    apiMock.listTodos.mockImplementation(async () => ({ todos: [item], total: 1, has_more: false, counts: SUMMARY }));
+    apiMock.updateTodo.mockImplementation(async (_id: string, patch: UpdateTodoRequest) => {
+      const subtasks = patch.subtasks?.map(({ id, title, done }) => ({ id: id ?? "step-1", title, done: done ?? false }));
+      item = { ...item, subtasks: subtasks ?? item.subtasks, tags: patch.tags ?? item.tags, revision: item.revision + 1 };
+      return item;
+    });
+    renderPage();
+    fireEvent.click(await screen.findByText(item.title));
+    const subtask = screen.getByLabelText("Add subtask");
+    fireEvent.change(subtask, { target: { value: "  Draft reply  " } });
+    fireEvent.keyDown(subtask, { key: "Enter" });
+    await waitFor(() => expect(apiMock.updateTodo).toHaveBeenLastCalledWith(item.id, {
+      subtasks: [{ title: "Draft reply", done: false }], expected_revision: 1,
+    }));
+    const subtaskRow = (await screen.findByText("Draft reply")).closest("li")!;
+    const checkbox = within(subtaskRow).getByRole("checkbox", { name: "Draft reply" });
+    await waitFor(() => expect(checkbox.getAttribute("aria-disabled")).not.toBe("true"));
+    await userEvent.click(checkbox);
+    await waitFor(() => expect(checkbox.getAttribute("aria-checked")).toBe("true"));
+    expect(apiMock.updateTodo).toHaveBeenLastCalledWith(item.id, {
+      subtasks: [{ id: "step-1", title: "Draft reply", done: true }], expected_revision: 2,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove subtask Draft reply" }));
+    await waitFor(() => expect(apiMock.updateTodo).toHaveBeenLastCalledWith(item.id, { subtasks: [], expected_revision: 3 }));
+
+    const tagInput = screen.getByLabelText("Add tag");
+    await waitFor(() => expect(tagInput.hasAttribute("readonly")).toBe(false));
+    fireEvent.change(tagInput, { target: { value: "#review" } });
+    fireEvent.keyDown(tagInput, { key: "Enter" });
+    expect(apiMock.updateTodo).toHaveBeenCalledTimes(3);
+    fireEvent.change(tagInput, { target: { value: "#urgent" } });
+    fireEvent.keyDown(tagInput, { key: "Enter" });
+    const removeUrgent = await screen.findByRole("button", { name: "Remove tag urgent" });
+    expect(apiMock.updateTodo).toHaveBeenLastCalledWith(item.id, { tags: ["review", "urgent"], expected_revision: 4 });
+    fireEvent.click(removeUrgent);
+    await waitFor(() => expect(apiMock.updateTodo).toHaveBeenLastCalledWith(item.id, { tags: ["review"], expected_revision: 5 }));
   });
 
   it("filters the list by creator type via the header Filter popover", async () => {
@@ -836,7 +982,12 @@ describe("TodosPage", () => {
     expect(otherToggle.hasAttribute("disabled")).toBe(true);
   });
 
-  it("commits multi-assignee edits in a single PATCH when closing the inline assignee picker", async () => {
+  it("promotes a private todo in the same PATCH that adds a collaborator", async () => {
+    apiMock.listTodos.mockResolvedValue({
+      todos: [todo({ visibility: "private" })], total: 1, has_more: false, counts: SUMMARY,
+    });
+    let confirmUpdate!: (value: TodoItem) => void;
+    apiMock.updateTodo.mockReturnValueOnce(new Promise<TodoItem>((resolve) => { confirmUpdate = resolve; }));
     renderPage();
     const rowTitle = await screen.findByText("Confirm CRO quote ceiling");
     fireEvent.click(rowTitle);
@@ -864,6 +1015,12 @@ describe("TodosPage", () => {
         expected_revision: 1,
       }),
     );
+    const visibility = within(inlineEditor).getByRole("button", { name: "Only your own todos can be private" });
+    expect(visibility.getAttribute("aria-pressed")).toBe("false");
+
+    const shared = todo({ visibility: "workspace", assignee_user_ids: [ME, COLLEAGUE], revision: 2 });
+    apiMock.listTodos.mockResolvedValue({ todos: [shared], total: 1, has_more: false, counts: SUMMARY });
+    await act(async () => { confirmUpdate(shared); });
   });
 
   it("renders prominent direct open-issue buttons on bound todo rows without expanding the row", async () => {

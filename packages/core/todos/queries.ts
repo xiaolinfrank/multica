@@ -14,7 +14,8 @@ export const todoKeys = {
   lists: (wsId: string) => [...todoKeys.all(wsId), "list"] as const,
   list: (wsId: string, params: ListTodosParams) => [...todoKeys.lists(wsId), normalizeTodoParams(params)] as const,
   summary: (wsId: string) => [...todoKeys.all(wsId), "summary"] as const,
-  detail: (wsId: string, id: string) => [...todoKeys.all(wsId), "detail", id] as const,
+  details: (wsId: string) => [...todoKeys.all(wsId), "detail"] as const,
+  detail: (wsId: string, id: string) => [...todoKeys.details(wsId), id] as const,
   byIssue: (wsId: string, issueId: string) => [...todoKeys.all(wsId), "issue", issueId] as const,
 };
 
@@ -22,8 +23,8 @@ export const todoKeys = {
 export const todoIssuePrefix = (wsId: string) => [...todoKeys.all(wsId), "issue"] as const;
 
 /**
- * Drop empty values and sort keys so `{ view: "my" }` and
- * `{ view: "my", status: undefined }` are one cache entry.
+ * Drop empty values and sort keys so an unset tag shares the unfiltered
+ * cache entry. Non-empty tags distinguish the filtered lists.
  */
 export function normalizeTodoParams(params: ListTodosParams): Record<string, string | number> {
   const normalized: Record<string, string | number> = {};

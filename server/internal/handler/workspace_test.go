@@ -715,6 +715,37 @@ WHERE storage_key = $1
 	}
 }
 
+func TestWorkspaceDeleteTodoCounter(t *testing.T) {
+	makeWorkspace := func(label string, number int) string {
+		t.Helper()
+		slug := fmt.Sprintf("todo-counter-%s-%d", label, time.Now().UnixNano())
+		id := dbfx.Workspace(t, "Todo counter "+label, slug)
+		t.Cleanup(func() {
+			dbfx.Exec(t, `DELETE FROM todo_workspace_counter WHERE workspace_id = $1`, id)
+			dbfx.Exec(t, `DELETE FROM member WHERE workspace_id = $1`, id)
+			dbfx.Exec(t, `DELETE FROM workspace WHERE id = $1`, id)
+		})
+		dbfx.Member(t, id, testUserID, "owner")
+		dbfx.Exec(t, `INSERT INTO todo_workspace_counter (workspace_id, next_number) VALUES ($1, $2)`, id, number)
+		return id
+	}
+	targetID := makeWorkspace("target", 17)
+	neighborID := makeWorkspace("neighbor", 42)
+
+	req := withURLParam(newRequest(http.MethodDelete, "/api/workspaces/"+targetID, nil), "id", targetID)
+	testutil.Call(t, testHandler.DeleteWorkspace, req).Want(http.StatusNoContent)
+
+	var targetCount, neighborNumber int
+	dbfx.QueryRow(t, `SELECT count(*) FROM todo_workspace_counter WHERE workspace_id = $1`, targetID).Scan(&targetCount)
+	if targetCount != 0 {
+		t.Fatalf("deleted workspace counter rows = %d, want 0", targetCount)
+	}
+	dbfx.QueryRow(t, `SELECT next_number FROM todo_workspace_counter WHERE workspace_id = $1`, neighborID).Scan(&neighborNumber)
+	if neighborNumber != 42 {
+		t.Fatalf("neighbor workspace counter = %d, want 42", neighborNumber)
+	}
+}
+
 // TestUpdateWorkspace_AvatarURL covers the avatar_url field added to
 // UpdateWorkspaceRequest: a PATCH with avatar_url is persisted and surfaced
 // back on the response, and partial updates leave other fields untouched.
@@ -1744,7 +1775,7 @@ func TestListWorkspacesTaskCredentialSeesOnlyBoundWorkspace(t *testing.T) {
 	}
 
 	// The CLI lists workspaces without a workspace selector.
-	asAgent := middleware.Auth(testHandler.Queries, nil,nil)(http.HandlerFunc(testHandler.ListWorkspaces))
+	asAgent := middleware.Auth(testHandler.Queries, nil, nil)(http.HandlerFunc(testHandler.ListWorkspaces))
 	req := testutil.WithHeaders(testutil.JSONRequest(http.MethodGet, "/api/workspaces", nil), "Authorization", "Bearer "+token)
 	var agent []WorkspaceResponse
 	testutil.Call(t, asAgent.ServeHTTP, req).Want(http.StatusOK).JSON(&agent)

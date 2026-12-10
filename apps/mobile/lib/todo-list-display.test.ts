@@ -1,7 +1,27 @@
 // @vitest-environment node
 import { EMPTY_TODO, EMPTY_TODO_LIST } from "@multica/core/api/todo-schemas";
 import { expect, it } from "vitest";
-import { todoDisplayPriority, uniqueTodosFromPages } from "./todo-list-display";
+import { todoDisplayPriority, todoDisplayRecurrence, todoDueLabel, todoSubtaskProgress, uniqueTodosFromPages } from "./todo-list-display";
+
+it("displays known recurrence and falls back for values introduced by a newer server", () => {
+  expect(todoDisplayRecurrence("weekdays")).toBe("weekdays");
+  expect(todoDisplayRecurrence("yearly")).toBe("none");
+});
+
+it("adds due time without changing the calendar date or requiring a date", () => {
+  expect(todoDueLabel({ due_date: "2026-12-12", due_time: "15:00" }, "en-US")).toBe("Dec 12 15:00");
+  expect(todoDueLabel({ due_date: "2026-12-12", due_time: null }, "en-US")).toBe("Dec 12");
+  expect(todoDueLabel({ due_date: null, due_time: "15:00" }, "en-US")).toBe("15:00");
+  expect(todoDueLabel(EMPTY_TODO, "en-US")).toBe("");
+});
+
+it("counts completed subtasks independently of assignee sign-off", () => {
+  expect(todoSubtaskProgress([])).toEqual({ completed: 0, total: 0 });
+  expect(todoSubtaskProgress([
+    { id: "s1", title: "Read", done: true },
+    { id: "s2", title: "Reply", done: false },
+  ])).toEqual({ completed: 1, total: 2 });
+});
 
 it("uses neutral priority for values introduced by a newer server", () => {
   expect(todoDisplayPriority("critical")).toBe("none");

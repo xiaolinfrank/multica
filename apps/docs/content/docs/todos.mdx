@@ -1,9 +1,9 @@
 ---
 title: Team todos
-description: Lightweight hand-offs for people — assign a review, a decision, or a confirmation to one or more members and track it until everyone completes their part.
+description: Keep track of personal reminders and shared work, from quick follow-ups to multi-person sign-offs.
 ---
 
-A team todo is a small, workspace-shared hand-off: one or more named people have to do or decide something, and the item stays open until every assignee marks their part done. Use one for a review request, a confirmation, a multi-person sign-off, or a reminder that would otherwise get lost in a chat thread.
+Use a todo to keep track of a personal reminder, request a review, or collect sign-offs from several people. A shared todo stays open until every assignee marks their part done.
 
 Every todo is assigned to one or more human members (up to 50). Work an agent should execute belongs in an [issue](/issues); when a todo turns out to be real work, promote it to an issue from the todo itself.
 
@@ -11,7 +11,6 @@ Every todo is assigned to one or more human members (up to 50). Work an agent sh
 
 - They are shared with the workspace by default, so a hand-off doesn't live only in one person's inbox.
 - They are always assigned to one or more people (up to 50 per todo). Agents, squads, and guests cannot be assignees.
-- They are light. There is no status workflow, no runs, and no description body to maintain — just a title, optional notes, a due date, a priority, and independent per-assignee completion when multiple people are assigned.
 - Guests cannot open the Todos page at all.
 
 ## Where to find them
@@ -23,21 +22,23 @@ The page has four views:
 - **My todos** (`my`) — todos where you are an assignee. On multi-assignee todos, the **Open** / **Done** filter and badge counts reflect **your own** remaining part: once you tick off your part, the item leaves your open list even while co-assignees are still pending.
 - **Assigned by me** (`assigned_by_me`) — you created it with at least one other person assigned.
 - **From agents** (`from_agents`) — an agent asked you for something (open counts reflect your own pending parts).
-- **All workspace todos** (`all`) — everything you can see.
+- **All todos** (`all`) — everything you can see.
 
-Each view supports an **Open** / **Done** filter, search, and a project filter. Lists page in; a **Load more** row at the end brings the rest. In a large workspace, narrow the list with search and the filters instead of loading everything.
+Each view supports **Open** / **Done** and project filters. On Web and Desktop, search by title, notes, or a todo code like `TD-12`, and use the tag filter to narrow the list. Click the code on a todo row to copy it. Select **Load more** at the end of the list to see more todos.
 
 ## Create and edit
 
-The composer at the top of the list creates a todo without leaving the page. Type a title, then press Enter. While typing, `@` opens a picker where you can attach:
+Type a title in the field at the top of the list and press Enter. You can keep a todo on its own or link it to an issue or project. While typing, enter `@` to select members, link an issue, or set the ownership scope to a project, module, or cockpit category. All selected members are assigned to the same todo.
 
-- one or more **members** (or choose multiple members in the assignee picker); all selected members are assigned to **one** todo;
-- an **issue**;
-- a **project**, a **module**, or a **cockpit category**, to set the ownership scope inline.
+You can also add a todo with multiple assignees from the **Todos** section on an issue page.
 
-Adding a todo from the **Todos** section on an issue page also lets you select multiple members for a single todo.
+On Web and Desktop, expand a row to edit the title, notes, assignees, priority, ownership scope, and visibility. Open the todo details on Mobile to edit its schedule and checklist.
 
-Click any row to expand it and edit in place: title, notes, assignees (add or remove members), priority, due date, ownership scope, and visibility. There is no separate edit dialog.
+- **Due date and time.** Set a date and add a time if the todo is due at a specific hour.
+- **Reminder.** Pick when you want to be reminded.
+- **Repeat.** Set the todo to repeat daily, on weekdays, weekly, or monthly. Completing a repeating todo creates the next occurrence.
+- **Subtasks.** Add checklist items and check them off as you go. The list shows how many subtasks are done, such as `2/4`.
+- **Tags.** Add tags like `#review` to group related todos.
 
 Completing a todo — or your own part on a multi-assignee todo — shows an **Undo** toast. Open todos can be dragged to reorder them; the order is kept.
 
@@ -68,7 +69,7 @@ Each row shows its single finest ownership badge. Clicking a Project or Module b
 
 Todos are shared with the workspace by default. Todos linked to a private project — directly, or through its issue, module, work item, or cockpit node — are visible only to the members of that private project.
 
-**Private** (shown as **Only me**) todos are visible only to you. They require a single self-assignee (assigned solely to yourself — selecting another member or multiple assignees requires workspace visibility), and they never appear in the shared workspace event stream.
+For a personal todo assigned only to yourself, set visibility to **Only me**. It appears in **My todos** and **All todos** for you alone and stays out of the shared workspace event stream. Adding another assignee switches the todo to workspace visibility.
 
 ## From issue comments and promoting to an issue
 

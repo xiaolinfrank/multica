@@ -1,9 +1,9 @@
 ---
 title: Todos d'équipe
-description: Des relais légers entre personnes — confier une relecture, une décision ou une confirmation à un ou plusieurs membres, et suivre jusqu'à ce que chacun termine sa part.
+description: Gérez vos rappels personnels et suivez les demandes de relecture ou de validation en équipe.
 ---
 
-Un todo d'équipe est un petit relais partagé dans l'espace de travail : une ou plusieurs personnes nommées doivent faire ou décider quelque chose, et l'élément reste ouvert jusqu'à ce que chaque assigné marque sa part comme terminée. Utilisez-le pour une demande de relecture, une confirmation, une validation à plusieurs ou un rappel qui se perdrait autrement dans une conversation.
+Utilisez un todo pour vous laisser un rappel, demander une relecture ou recueillir plusieurs validations. Un todo partagé reste ouvert jusqu'à ce que chaque assigné termine sa part.
 
 Un todo est toujours assigné à un ou plusieurs membres humains (jusqu'à 50). Le travail qu'un agent doit exécuter appartient à une [tâche](/issues) ; quand un todo devient du vrai travail, convertissez-le en tâche depuis le todo.
 
@@ -11,7 +11,6 @@ Un todo est toujours assigné à un ou plusieurs membres humains (jusqu'à 50). 
 
 - Il est partagé avec l'espace de travail par défaut, pour qu'un relais ne reste pas dans la boîte de réception d'une seule personne.
 - Il est toujours assigné à une ou plusieurs personnes (de 1 à 50 par todo). Les agents, les squads et les invités ne peuvent pas être assignés.
-- Il reste léger. Pas de flux de statuts, pas d'exécutions, pas de description à entretenir : un titre, des notes facultatives, une échéance, une priorité et un suivi de validation indépendant par assigné lorsqu'il y a plusieurs personnes.
 - Les invités ne peuvent pas ouvrir la page des todos.
 
 ## Où les trouver
@@ -25,19 +24,21 @@ La page propose quatre vues :
 - **Des agents** (`from_agents`) : celles qu'un agent vous a demandées (le compteur ouvert reflète vos propres parts restantes).
 - **Toute l'équipe** (`all`) : tout ce que vous pouvez voir.
 
-Chaque vue accepte un filtre **Ouvertes** / **Terminées**, une recherche et un filtre par projet. Les listes se chargent par pages ; une ligne **Charger la suite** en fin de liste apporte le reste. Dans un grand espace de travail, affinez avec la recherche et les filtres plutôt que de tout charger.
+Chaque vue propose les filtres **Ouvertes** / **Terminées** et un filtre par projet. Sur Web et Desktop, vous pouvez rechercher un titre, des notes ou un code comme `TD-12`, puis affiner la liste par étiquette. Cliquez sur le code dans la liste pour le copier. En bas de la liste, sélectionnez **Charger la suite** pour afficher d'autres todos.
 
 ## Créer et modifier
 
-Le champ en haut de la liste crée un todo sans quitter la page. Saisissez un titre, puis appuyez sur Entrée. Pendant la saisie, `@` ouvre un sélecteur pour joindre sur place :
+Saisissez un titre dans le champ en haut de la liste, puis appuyez sur Entrée. Un todo peut rester autonome ou être lié à une tâche ou à un projet. Saisissez `@` pour choisir des membres, lier une tâche ou définir le périmètre de rattachement en sélectionnant un projet, un module ou une catégorie du cockpit. Les membres sélectionnés sont tous assignés au même todo.
 
-- un ou plusieurs **membres** (ou sélectionnez plusieurs membres dans le sélecteur d'assignés) ; tous les membres choisis sont assignés à **un seul** todo ;
-- une **tâche** ;
-- un **projet**, un **module** ou une **catégorie du cockpit**, pour définir le périmètre de rattachement directement.
+Depuis la section **Tâches liées** d'une tâche, vous pouvez aussi ajouter un todo et l'assigner à plusieurs membres.
 
-Ajouter un todo depuis la section **Tâches liées** de la page d'une tâche permet également de sélectionner plusieurs membres pour un seul todo.
+Sur Web et Desktop, dépliez une ligne pour modifier le titre, les notes, les assignés, la priorité, le périmètre et la visibilité. Sur mobile, ouvrez le détail du todo pour modifier son échéance et sa liste de contrôle.
 
-Cliquez sur une ligne pour la déplier et modifier sur place le titre, les notes, les assignés (ajouter ou retirer des membres), la priorité, l'échéance, le périmètre et la visibilité. Aucun dialogue séparé ne s'ouvre.
+- **Date et heure d'échéance.** Fixez une date et précisez l'heure si nécessaire.
+- **Rappel.** Choisissez la date et l'heure du rappel.
+- **Répétition.** Choisissez une fréquence quotidienne, les jours de semaine, chaque semaine ou chaque mois. Terminer un todo récurrent crée l'occurrence suivante.
+- **Sous-tâches.** Ajoutez des éléments à la liste de contrôle et cochez-les au fur et à mesure. La liste affiche la progression, par exemple `2/4`.
+- **Étiquettes.** Ajoutez des étiquettes comme `#relecture` pour regrouper les todos associés.
 
 Terminer un todo — ou votre propre part sur un todo multi-assignés — affiche une notification **Annuler**. Les todos ouverts peuvent être réordonnés par glisser-déposer ; l'ordre est conservé.
 
@@ -68,7 +69,7 @@ Chaque ligne affiche un seul badge, celui du niveau le plus fin. Cliquer sur un 
 
 Les todos sont partagés avec l'espace de travail par défaut. Un todo lié à un projet privé — directement, ou par sa tâche, son module, son élément de travail ou son nœud de cockpit — n'est visible que par les membres de ce projet privé.
 
-Les todos **privés** (affichés **Moi seul**) ne sont visibles que par vous. Ils exigent un seul assigné qui soit vous-même (assigner quelqu'un d'autre ou plusieurs membres impose la visibilité d'espace de travail) et n'apparaissent jamais dans le flux d'événements partagé de l'espace de travail.
+Pour un todo que vous vous assignez à vous seul, choisissez la visibilité **Moi seul**. Vous seul le voyez dans **Mes tâches** et **Toute l'équipe**, et il reste absent du flux d'événements partagé. Ajouter un autre assigné fait passer le todo à la visibilité d'espace de travail.
 
 ## Depuis les commentaires et conversion en tâche
 

@@ -4,7 +4,8 @@ import { router, useLocalSearchParams, useNavigation } from "expo-router";
 import { Image } from "expo-image";
 import { useColorScheme } from "nativewind";
 import { useQuery } from "@tanstack/react-query";
-import type { TodoCompletionOptions, TodoItem } from "@multica/core/types";
+import type { TodoCompletionOptions, TodoItem, UpdateTodoRequest } from "@multica/core/types";
+import { TodoCollectionFields, TodoScheduleFields } from "@/components/todos/todo-detail-fields";
 import { TodoAttributeChips, TodoTextFields } from "@/components/todos/todo-form-fields";
 import { isTodoUnavailable, TodoRecordState, useTodoViewer, useTodoWorkspaceId } from "@/components/todos/todo-record-state";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
@@ -70,15 +71,24 @@ function TodoDetail({ todo, workspace, wsId }: { todo: TodoItem; workspace: stri
   }
 
   async function act(errorTitle: string, action: () => Promise<void>) {
-    if (acting.current) return;
+    if (acting.current) return false;
     acting.current = true;
     try {
       await action();
+      return true;
     } catch (error) {
       Alert.alert(errorTitle, error instanceof Error ? error.message : t("common:states.error"));
+      return false;
     } finally {
       acting.current = false;
     }
+  }
+
+  async function saveFields(patch: UpdateTodoRequest) {
+    if (!canAct) return false;
+    return act(t("errors.update_failed"), async () => {
+      await update.mutateAsync({ id: todo.id, body: { ...patch, expected_revision: todo.revision } });
+    });
   }
 
   function toggle(isDone: boolean, options: TodoCompletionOptions = {}) {
@@ -168,6 +178,7 @@ function TodoDetail({ todo, workspace, wsId }: { todo: TodoItem; workspace: stri
           </View>
         ) : (
           <View className="gap-2">
+            {todo.code ? <Text selectable className="self-start rounded-sm bg-secondary px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{todo.code}</Text> : null}
             <View className="flex-row items-start justify-between gap-2">
               <Text className="flex-1 text-2xl font-semibold text-foreground" accessibilityRole="header" selectable>{todo.title}</Text>
               {canEdit ? <Button variant="ghost" size="sm" disabled={pending} onPress={() => setDraft({ title: todo.title, notes: todo.notes, revision: todo.revision })}><Text>{t("common:actions.edit")}</Text></Button> : null}
@@ -192,6 +203,14 @@ function TodoDetail({ todo, workspace, wsId }: { todo: TodoItem; workspace: stri
             pathname: `/[workspace]/todo/[id]/picker/${field}`,
             params: { workspace, id: todo.id },
           }) : undefined}
+        />
+        <TodoScheduleFields
+          todo={todo}
+          onOpen={canAct ? (field) => router.push({
+            pathname: `/[workspace]/todo/[id]/picker/${field}`,
+            params: { workspace, id: todo.id },
+          }) : undefined}
+          onUpdate={saveFields}
         />
         {multi ? (
           <View className="gap-1">
@@ -223,6 +242,7 @@ function TodoDetail({ todo, workspace, wsId }: { todo: TodoItem; workspace: stri
           </View>
         ) : null}
         <TodoDetailLinks todo={todo} workspace={workspace} projectTitle={project?.title} openIssue={openIssue} />
+        <TodoCollectionFields todo={todo} canEdit={canEdit} editable={canAct} onUpdate={saveFields} />
         {canEdit ? (
           <View className="flex-row flex-wrap gap-2">
             {!todo.promoted_issue_id ? (

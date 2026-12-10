@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { EMPTY_TODO, EMPTY_TODO_LIST } from "@multica/core/api/todo-schemas";
 import type { ListTodosResponse, TodoItem } from "@multica/core/types";
-import { QueryClient, QueryObserver, type InfiniteData } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClient, QueryObserver, type InfiniteData } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/data/api";
 import { issueKeys } from "@/data/queries/issue-keys";
-import { todoKeys } from "@/data/queries/todos";
+import { todoKeys, todoListOptions } from "@/data/queries/todos";
 import { dropTodoDetail, patchTodoDetail, removeTodoFromLists } from "@/data/realtime/todo-ws-updaters";
 import { useCompleteTodo, useCreateTodo, useDeleteTodo, usePromoteTodo, useReopenTodo, useUpdateTodo } from "./todos";
 
@@ -26,7 +26,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
   };
 });
 vi.mock("@/data/api", () => ({
-  api: { createTodo: vi.fn(), deleteTodo: vi.fn(), updateTodo: vi.fn(), promoteTodo: vi.fn(), completeTodo: vi.fn(), reopenTodo: vi.fn() },
+  api: { listTodos: vi.fn(), createTodo: vi.fn(), deleteTodo: vi.fn(), updateTodo: vi.fn(), promoteTodo: vi.fn(), completeTodo: vi.fn(), reopenTodo: vi.fn() },
 }));
 vi.mock("@/data/workspace-store", () => ({
   useWorkspaceStore: (select: (state: { currentWorkspaceId: string }) => unknown) =>
@@ -160,6 +160,26 @@ describe("mobile todo mutations", () => {
     await expect(pending).resolves.toEqual(canonical);
     expect(state.qc.getQueryData(detailKey)).toEqual(canonical);
     expect(state.qc.getQueryData(listKey)).toMatchObject({ pages: [{ todos: [canonical, otherTodo] }] });
+  });
+
+  it("refreshes the active list to show the next recurring todo without a WebSocket event", async () => {
+    const recurring: TodoItem = { ...open, recurrence: "weekly", due_date: "2026-12-08", tags: ["review"] };
+    const next = { ...recurring, id: "next-todo", code: "TD-13", due_date: "2026-12-15" };
+    seed(recurring);
+    vi.mocked(api.completeTodo).mockResolvedValue({ ...done, recurrence: recurring.recurrence });
+    vi.mocked(api.listTodos).mockResolvedValue({ ...EMPTY_TODO_LIST, todos: [next, otherTodo], total: 30 });
+    const observer = new InfiniteQueryObserver(state.qc, { ...todoListOptions(wsId, { view: "my" }), staleTime: Infinity });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      expect(observer.getCurrentResult().data?.pages[0].todos).toEqual([recurring, otherTodo]);
+      const mutation = useCompleteTodo();
+      state.unmount();
+      await mutation.mutateAsync({ id: todoId });
+      await vi.waitFor(() => expect(observer.getCurrentResult().data?.pages[0].todos).toEqual([next, otherTodo]));
+      expect(api.listTodos).toHaveBeenCalledOnce();
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("creates and deletes only after the server succeeds, including after unmount", async () => {
