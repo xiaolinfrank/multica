@@ -90,7 +90,6 @@ export {
   getIssueSurfaceViewStateRegistrySnapshot,
 } from "./surface-view-store";
 export { useSubIssuesCollapseStore } from "./sub-issues-collapse-store";
-export { useAgentProcessFoldStore } from "./agent-process-fold-store";
 export { usePendingCreationStore } from "./pending-creation-store";
 export {
   useSubIssueDisplayStore,

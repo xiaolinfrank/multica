@@ -2405,12 +2405,6 @@
     "retained_input_history": "This issue has input manifests retained by runs or artifacts. Open the saved list to inspect the history before changing the issue.",
     "meeting_input_references": "This meeting still references fixed materials. Open meeting resources and remove those references before deleting the meeting. The materials themselves are retained."
   },
-  "agent_process": {
-    "view_process": "View process",
-    "loading": "Loading process...",
-    "starting": "Starting...",
-    "empty": "No process was recorded for this run."
-  },
   "view_selector": {
     "trigger": "Views",
     "empty": "No saved views yet",

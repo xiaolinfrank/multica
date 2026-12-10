@@ -145,12 +145,6 @@
   "navigation": {
     "open_in_new_tab": "Open in new tab"
   },
-  "agent_process": {
-    "steps_one": "{{count}} step",
-    "steps_other": "{{count}} steps",
-    "tool_result_named": "{{tool}} result: ",
-    "tool_result_unnamed": "result: "
-  },
   "local_path": {
     "action_open": "Open in the file manager",
     "action_copy": "Copy this path",

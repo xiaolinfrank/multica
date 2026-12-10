@@ -145,11 +145,6 @@
   "navigation": {
     "open_in_new_tab": "새 탭에서 열기"
   },
-  "agent_process": {
-    "steps_other": "단계 {{count}}개",
-    "tool_result_named": "{{tool}} 결과: ",
-    "tool_result_unnamed": "결과: "
-  },
   "local_path": {
     "action_open": "파일 관리자에서 열기",
     "action_copy": "이 경로 복사",

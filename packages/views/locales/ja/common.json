@@ -145,11 +145,6 @@
   "navigation": {
     "open_in_new_tab": "新しいタブで開く"
   },
-  "agent_process": {
-    "steps_other": "ステップ {{count}}個",
-    "tool_result_named": "{{tool}} の結果: ",
-    "tool_result_unnamed": "結果: "
-  },
   "local_path": {
     "action_open": "ファイルマネージャーで開く",
     "action_copy": "このパスをコピー",

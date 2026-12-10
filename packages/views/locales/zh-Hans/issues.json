@@ -2309,12 +2309,6 @@
     "retained_input_history": "此任务的输入清单已被运行或产出物保留，需要保留任务以追溯历史。可打开对应清单查看。",
     "meeting_input_references": "本会议仍引用固定资料。请打开会议资料，移除这些引用后再删除会议；资料本身会保留。"
   },
-  "agent_process": {
-    "view_process": "查看运行过程",
-    "loading": "正在加载运行过程...",
-    "starting": "正在启动...",
-    "empty": "这次运行没有留下过程记录。"
-  },
   "view_selector": {
     "trigger": "视图",
     "empty": "还没有保存的视图",

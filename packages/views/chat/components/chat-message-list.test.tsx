@@ -8,7 +8,6 @@ import { TooltipProvider } from "@multica/ui/components/ui/tooltip";
 import type { Attachment, ChatQuickAction, TaskMessagePayload } from "@multica/core/types";
 import type { ReactElement } from "react";
 import enChat from "../../locales/en/chat.json";
-import { getTestResources } from "../../test/i18n";
 import zhHansAgents from "../../locales/zh-Hans/agents.json";
 import zhHansChat from "../../locales/zh-Hans/chat.json";
 
@@ -53,10 +52,7 @@ vi.mock("react-virtuoso", () => ({
 
 import { ChatMessageList } from "./chat-message-list";
 
-// The production resource map, not a hand-picked slice: the process fold this
-// list renders now lives in `common` (it is shared with the issue page), and a
-// per-file slice would have silently rendered the raw key instead.
-const TEST_RESOURCES = getTestResources("en");
+const TEST_RESOURCES = { en: { chat: enChat } };
 const TASK_ID = "6af44cbe-80ab-4dfe-b07d-bd3cfd588f4d";
 
 function taskMsg(

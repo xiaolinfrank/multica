@@ -428,11 +428,6 @@ vi.mock("@multica/core/issues/stores", async () => ({
   ...(await vi.importActual<
     typeof import("@multica/core/issues/stores/sub-issues-collapse-store")
   >("@multica/core/issues/stores/sub-issues-collapse-store")),
-  // Real store, in-memory: holds the reader's open/closed choice for an agent
-  // run's process fold, which hangs off agent comments in this timeline.
-  ...(await vi.importActual<
-    typeof import("@multica/core/issues/stores/agent-process-fold-store")
-  >("@multica/core/issues/stores/agent-process-fold-store")),
   // Real store, in-memory: the sidebar reads its section order and visibility.
   ...(await vi.importActual<
     typeof import("@multica/core/issues/stores/issue-sidebar-sections-store")

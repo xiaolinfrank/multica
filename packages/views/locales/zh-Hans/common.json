@@ -145,11 +145,6 @@
   "navigation": {
     "open_in_new_tab": "在新标签页打开"
   },
-  "agent_process": {
-    "steps_other": "{{count}} 步",
-    "tool_result_named": "{{tool}} 结果：",
-    "tool_result_unnamed": "结果："
-  },
   "local_path": {
     "action_open": "在文件管理器中打开",
     "action_copy": "复制该路径",
