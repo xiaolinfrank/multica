@@ -886,6 +886,8 @@ export interface BayClawTabBarState {
   theme?: ShellChromeTheme;
   /** Clears the macOS traffic lights while the rail is hidden outside fullscreen. */
   trafficLightInset?: boolean;
+  activePath?: string;
+  canCopyShareLink?: boolean;
   tabs: BayClawTabSummary[];
   activeTabId: string | null;
   canGoBack: boolean;

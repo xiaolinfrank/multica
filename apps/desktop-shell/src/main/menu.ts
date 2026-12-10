@@ -10,6 +10,8 @@ export interface ApplicationMenuActions {
   goBack: () => void;
   goForward: () => void;
   copyCurrentUrl: () => void;
+  focusAddressBar?: () => void;
+  copyShareUrl?: () => void;
   openCurrentPageInBrowser: () => void;
   selectView?: (view: DesktopViewId) => void;
   newTab?: () => void;
@@ -88,7 +90,16 @@ function navigateMenu(
         click: () => actions.goForward(),
       },
       { type: "separator" },
+      ...(actions.focusAddressBar ? [{
+        label: "Open Link…",
+        accelerator: "CmdOrCtrl+L",
+        click: () => actions.focusAddressBar?.(),
+      }] : []),
       { label: "Copy Current URL", click: () => actions.copyCurrentUrl() },
+      ...(actions.copyShareUrl ? [{
+        label: "Copy Share Link",
+        click: () => actions.copyShareUrl?.(),
+      }] : []),
       {
         label: "Open Current Page in Browser",
         click: () => actions.openCurrentPageInBrowser(),

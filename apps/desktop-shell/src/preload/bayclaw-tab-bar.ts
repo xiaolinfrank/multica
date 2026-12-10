@@ -13,7 +13,9 @@ function isTabBarState(value: unknown): value is BayClawTabBarState {
     typeof candidate.canGoForward === "boolean" &&
     typeof candidate.canReopenClosed === "boolean" &&
     (candidate.theme === undefined || candidate.theme === "light" || candidate.theme === "dark") &&
-    (candidate.trafficLightInset === undefined || typeof candidate.trafficLightInset === "boolean")
+    (candidate.trafficLightInset === undefined || typeof candidate.trafficLightInset === "boolean") &&
+    (candidate.activePath === undefined || typeof candidate.activePath === "string") &&
+    (candidate.canCopyShareLink === undefined || typeof candidate.canCopyShareLink === "boolean")
   );
 }
 
@@ -31,6 +33,18 @@ const bayclawTabBarAPI = {
     ipcRenderer.on(STATE_CHANGED_CHANNEL, handler);
     return () => {
       ipcRenderer.removeListener(STATE_CHANGED_CHANNEL, handler);
+    };
+  },
+  openLink: (rawInput: string, options?: { newTab?: boolean }): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke("bayclaw-tabs:open-link", rawInput, options),
+  copyShareLink: (): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke("bayclaw-tabs:copy-share-link"),
+  onFocusAddressBar: (cb: () => void): (() => void) => {
+    const channel = "bayclaw-tabs:focus-address-bar";
+    const handler = (): void => cb();
+    ipcRenderer.on(channel, handler);
+    return () => {
+      ipcRenderer.removeListener(channel, handler);
     };
   },
   activateTab: (tabId: string): void => {

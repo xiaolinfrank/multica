@@ -222,6 +222,31 @@ describe("buildApplicationMenuTemplate on Windows and Linux", () => {
   }
 });
 
+describe("link actions in the Navigate menu", () => {
+  it.each(["darwin", "win32", "linux"] as const)("adds the optional actions on %s", (platform) => {
+    const actions = createActions();
+    const focusAddressBar = vi.fn();
+    const copyShareUrl = vi.fn();
+    const build = (wired: boolean) => findMenu(buildApplicationMenuTemplate({
+      platform,
+      appName: "BayClaw",
+      actions: wired ? { ...actions, focusAddressBar, copyShareUrl } : actions,
+    }), "Navigate");
+
+    expect(submenuOf(build(false)).map((item) => item.label)).not.toContain("Open Link…");
+    expect(submenuOf(build(false)).map((item) => item.label)).not.toContain("Copy Share Link");
+    const navigate = build(true);
+    const open = findItem(navigate, "Open Link…");
+    const labels = submenuOf(navigate).map((item) => item.label);
+    expect(open.accelerator).toBe("CmdOrCtrl+L");
+    expect(labels[labels.indexOf("Copy Current URL") + 1]).toBe("Copy Share Link");
+    invoke(open);
+    invoke(findItem(navigate, "Copy Share Link"));
+    expect(focusAddressBar).toHaveBeenCalledOnce();
+    expect(copyShareUrl).toHaveBeenCalledOnce();
+  });
+});
+
 describe("system permissions menu item", () => {
   it.each([
     ["darwin", "Server Settings…"],

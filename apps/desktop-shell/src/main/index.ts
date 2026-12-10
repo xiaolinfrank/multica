@@ -87,6 +87,14 @@ import {
 } from "./bayclaw-tabs";
 import { writeBayClawTabBarPageFile } from "./bayclaw-tab-bar-page";
 import {
+  bayclawAliasOrigins,
+  buildBayClawProtocolNavigateUrl,
+  buildBayClawShareUrl,
+  formatBayClawDisplayPath,
+  resolveBayClawHandoffPath,
+  resolveBayClawInputToPath,
+} from "./bayclaw-links";
+import {
   buildStarSessionPath,
   buildStarSessionUrl,
   isViewingStarNotificationDestination,
@@ -136,7 +144,6 @@ import {
 import {
   StarSupervisor,
   buildNativeConsoleUrl,
-  bayclawAliasOrigins,
   bayclawNavigationPath,
   decideStarNavigation,
   detectExistingHelixHelm,
@@ -2572,25 +2579,23 @@ function attachNavigationGuards(
     const decision = decideWithBootstrap(targetUrl);
     if (decision === "allow") return;
     event.preventDefault();
-    if (decision === "external") void openExternalSafely(targetUrl);
+    const path = currentConfig && resolveBayClawHandoffPath(targetUrl, currentConfig);
+    if (path) openProtocolNavigate(path);
+    else if (decision === "external") void openExternalSafely(targetUrl);
   });
 
   contents.setWindowOpenHandler(({ url, disposition }) => {
     const decision = decideWithBootstrap(url);
+    const newTab = !!mainWindow && !mainWindow.isDestroyed() &&
+      !!bayclawTabs && bayclawAuthUnlocked && disposition !== "new-window";
+    const activate = disposition !== "background-tab";
     if (decision === "allow") {
-      if (
-        mainWindow &&
-        !mainWindow.isDestroyed() &&
-        bayclawTabs &&
-        bayclawAuthUnlocked &&
-        disposition !== "new-window"
-      ) {
-        openBayClawTab(url, { activate: disposition !== "background-tab" });
-      } else {
-        createChildWindow(url);
-      }
-    } else if (decision === "external") {
-      void openExternalSafely(url);
+      if (newTab) openBayClawTab(url, { activate });
+      else createChildWindow(url);
+    } else {
+      const path = currentConfig && resolveBayClawHandoffPath(url, currentConfig);
+      if (path) openProtocolNavigate(path, newTab ? { newTab, activate } : undefined);
+      else if (decision === "external") void openExternalSafely(url);
     }
     return { action: "deny" };
   });
@@ -2775,6 +2780,37 @@ function loadServerIntoWindow(
   });
 }
 
+function activeBayClawPageUrl(): string {
+  return bayclawTabs?.getActiveTab()?.url ?? bayclawContents()?.getURL() ?? "";
+}
+
+async function copyBayClawShareLink(): Promise<{ ok: boolean }> {
+  const config = currentConfig;
+  const url = config && buildBayClawShareUrl(activeBayClawPageUrl(), config);
+  if (!url) return { ok: false };
+  try {
+    await clipboard.writeText(url);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function openBayClawLinkInput(
+  rawInput: unknown,
+  options?: { newTab?: boolean },
+): { ok: true } | { ok: false; error: string } {
+  const config = currentConfig;
+  if (!config || typeof rawInput !== "string") {
+    return { ok: false, error: "仅支持打开当前 BayClaw 链接或站内路径" };
+  }
+  const result = resolveBayClawInputToPath(rawInput, config);
+  if (!result.ok) return result;
+  openProtocolNavigate(result.path, options);
+  bayclawContents()?.focus();
+  return { ok: true };
+}
+
 function getBayClawTabBarState(): BayClawTabBarState {
   const history = bayclawContents()?.navigationHistory;
   const navigation = {
@@ -2787,8 +2823,12 @@ function getBayClawTabBarState(): BayClawTabBarState {
     canReopenClosed: false,
     ...navigation,
   };
+  const config = currentConfig;
+  const activePath = config ? formatBayClawDisplayPath(activeBayClawPageUrl(), config) : "";
   return {
     ...tabs,
+    activePath,
+    canCopyShareLink: activePath !== "",
     theme: effectiveChromeTheme(),
     trafficLightInset: process.platform === "darwin" && !railVisible && mainWindow?.isFullScreen() !== true,
   };
@@ -2812,12 +2852,51 @@ function ensureBayClawTabBarView(win: BrowserWindow): void {
   bayclawTabBarView.setVisible(false);
   bayclawTabBarView.webContents.on("will-navigate", (event) => event.preventDefault());
   bayclawTabBarView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  bayclawTabBarView.webContents.on("context-menu", (_event, params) => {
+    if (!params.isEditable) return;
+    const { canCut, canCopy, canPaste, canSelectAll } = params.editFlags;
+    Menu.buildFromTemplate([
+      { role: "cut", enabled: canCut },
+      { role: "copy", enabled: canCopy },
+      { role: "paste", enabled: canPaste },
+      {
+        label: "Paste and Go",
+        enabled: canPaste,
+        click: () => {
+          void clipboard.readText().then((text) => openBayClawLinkInput(text)).catch(() => undefined);
+        },
+      },
+      { type: "separator" },
+      { role: "selectAll", enabled: canSelectAll },
+    ]).popup({ window: win });
+  });
   bayclawTabBarView.webContents.on("did-finish-load", () => {
     broadcastBayClawTabBarState();
   });
   void writeBayClawTabBarPageFile(app.getPath("userData"))
     .then((pagePath) => bayclawTabBarView?.webContents.loadFile(pagePath))
     .catch(() => undefined);
+}
+
+function focusBayClawAddressBar(): void {
+  if (!bayclawAuthUnlocked || activeBootstrapAuthUrl || !bayclawTabs?.getActiveTab()) return;
+  if (activeView !== "bayclaw") setActiveView("bayclaw");
+  else layoutViews();
+
+  const contents = bayclawTabBarView?.webContents;
+  if (!contents || contents.isDestroyed()) return;
+  const focus = (): void => {
+    if (contents.isDestroyed() || activeView !== "bayclaw" ||
+        !bayclawAuthUnlocked || activeBootstrapAuthUrl) return;
+    focusMainWindow();
+    contents.focus();
+    contents.send("bayclaw-tabs:focus-address-bar");
+  };
+  if (!contents.getURL() || contents.isLoadingMainFrame()) {
+    contents.once("did-finish-load", focus);
+  } else {
+    focus();
+  }
 }
 
 function reconcileBayClawUrlAuth(sourceContents: WebContents): void {
@@ -3130,6 +3209,9 @@ function showBayClawTabContextMenu(tabId: string): void {
   const canCloseRight =
     tabIndex >= 0 && tabs.slice(tabIndex + 1).some((item) => !item.pinned);
   const canReopenClosed = getBayClawTabBarState().canReopenClosed;
+  const config = currentConfig;
+  const shareUrl = config && buildBayClawShareUrl(tab.url, config);
+  const protocolUrl = config && buildBayClawProtocolNavigateUrl(tab.url, config);
 
   const menu = Menu.buildFromTemplate([
     {
@@ -3167,6 +3249,20 @@ function showBayClawTabContextMenu(tabId: string): void {
       label: "Copy Tab URL",
       click: () => {
         void clipboard.writeText(tab.url).catch(() => undefined);
+      },
+    },
+    {
+      label: "Copy Share Link",
+      enabled: !!shareUrl,
+      click: () => {
+        if (shareUrl) void clipboard.writeText(shareUrl).catch(() => undefined);
+      },
+    },
+    {
+      label: "Copy Protocol Link",
+      enabled: !!protocolUrl,
+      click: () => {
+        if (protocolUrl) void clipboard.writeText(protocolUrl).catch(() => undefined);
       },
     },
     { type: "separator" },
@@ -3656,6 +3752,11 @@ function handleStarNavigation(targetUrl: string): boolean {
     // inside the loaded app instead of reloading the active tab.
     const path = bayclawNavigationPath(targetUrl);
     if (path) openProtocolNavigate(path);
+    return false;
+  }
+  const handoffPath = config && resolveBayClawHandoffPath(targetUrl, config);
+  if (handoffPath) {
+    openProtocolNavigate(handoffPath);
     return false;
   }
   if (decision === "external") {
@@ -4719,7 +4820,10 @@ async function openProtocolPath(targetPath: string): Promise<void> {
   }
 }
 
-function openProtocolNavigate(relativePath: string): void {
+function openProtocolNavigate(
+  relativePath: string,
+  options?: { newTab?: boolean; activate?: boolean },
+): void {
   const config = currentConfig;
   if (!config || !mainWindow || mainWindow.isDestroyed() || !bayclawTabs) {
     pendingProtocolActions.push({ kind: "navigate", path: relativePath });
@@ -4735,6 +4839,11 @@ function openProtocolNavigate(relativePath: string): void {
 
   const targetUrl = resolveProtocolNavigationTarget(config.serverUrl, relativePath);
   if (targetUrl && isTrustedWebOrigin(targetUrl, config.serverUrl)) {
+    if (options?.newTab && bayclawAuthUnlocked) {
+      openBayClawTab(targetUrl, { activate: options.activate !== false });
+      return;
+    }
+
     const existingTab = bayclawTabs.findByResourceKey(targetUrl);
     if (existingTab) {
       const wasLive = bayclawTabViews.has(existingTab.id);
@@ -5744,6 +5853,16 @@ function registerIpcHandlers(): void {
       };
     }
     return getBayClawTabBarState();
+  });
+
+  ipcMain.handle("bayclaw-tabs:open-link", (event, rawInput: unknown, options?: { newTab?: unknown }) => {
+    if (!senderMatchesView(event.sender, bayclawTabBarView)) return { ok: false };
+    return openBayClawLinkInput(rawInput, { newTab: options?.newTab === true });
+  });
+
+  ipcMain.handle("bayclaw-tabs:copy-share-link", (event) => {
+    if (!senderMatchesView(event.sender, bayclawTabBarView)) return { ok: false };
+    return copyBayClawShareLink();
   });
 
   ipcMain.on("bayclaw-tabs:activate", (event, rawTabId: unknown) => {
@@ -7986,6 +8105,10 @@ function buildApplicationMenu(): void {
       goForward: () => navigateHistory("forward"),
       copyCurrentUrl: () => {
         void copyCurrentUrl();
+      },
+      focusAddressBar: focusBayClawAddressBar,
+      copyShareUrl: () => {
+        void copyBayClawShareLink();
       },
       openCurrentPageInBrowser: () => {
         void openCurrentPageInBrowser();

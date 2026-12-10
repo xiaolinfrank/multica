@@ -30,6 +30,8 @@ export function renderBayClawTabBarPageHtml(): string {
         --text: #0b0c10;
         --muted: #646b7a;
         --accent: #1d6bf3;
+        --error: #dc2626;
+        --copied: #15803d;
         --close-hover: rgba(15, 23, 42, 0.09);
       }
       :root[data-theme="dark"] {
@@ -42,6 +44,8 @@ export function renderBayClawTabBarPageHtml(): string {
         --text: #f4f6fb;
         --muted: #949cb0;
         --accent: #60a5fa;
+        --error: #f87171;
+        --copied: #86efac;
         --close-hover: rgba(255, 255, 255, 0.12);
       }
       * { box-sizing: border-box; }
@@ -271,8 +275,65 @@ export function renderBayClawTabBarPageHtml(): string {
         height: 100%;
         -webkit-app-region: drag;
       }
+      .link-controls {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex: 0 0 auto;
+        -webkit-app-region: no-drag;
+      }
+      .address-box {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        padding: 0 7px;
+        height: 28px;
+        width: 210px;
+        min-width: 128px;
+        max-width: 38vw;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--tab-active);
+        transition: width 180ms cubic-bezier(0.23, 1, 0.32, 1), border-color 120ms ease, box-shadow 120ms ease;
+      }
+      .address-box:focus-within {
+        width: 320px;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 1px var(--accent);
+      }
+      .address-box[data-error="true"] {
+        border-color: var(--error);
+        box-shadow: 0 0 0 1px var(--error);
+      }
+      .address-box svg {
+        flex: 0 0 13px;
+        width: 13px;
+        height: 13px;
+        fill: none;
+        stroke: var(--muted);
+        stroke-width: 1.5;
+        stroke-linecap: round;
+      }
+      #address-input {
+        flex: 1;
+        min-width: 0;
+        padding: 0;
+        border: 0;
+        outline: none;
+        background: transparent;
+        color: var(--text);
+        font: inherit;
+        user-select: text;
+        -webkit-user-select: text;
+      }
+      #address-input::placeholder { color: var(--muted); }
+      #copy-share-link[data-copied="true"] { color: var(--copied); }
+      @media (max-width: 720px) {
+        .address-box { width: 148px; }
+        .address-box:focus-within { width: 220px; }
+      }
       @media (prefers-reduced-motion: reduce) {
-        .icon-btn, .tab, .tab-close { transition: none; }
+        .icon-btn, .tab, .tab-close, .address-box { transition: none; }
         .spinner { animation: none; }
       }
     </style>
@@ -333,8 +394,27 @@ export function renderBayClawTabBarPageHtml(): string {
       </button>
 
       <div id="drag-spacer" class="spacer" aria-hidden="true"></div>
+
+      <div class="link-controls">
+        <div id="address-box" class="address-box">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M6.1 9.9l3.8-3.8M5.6 6.9L4 8.5a2.5 2.5 0 0 0 3.5 3.5l1.6-1.6m-2.2-4.9L8.5 4A2.5 2.5 0 0 1 12 7.5l-1.6 1.6" />
+          </svg>
+          <input id="address-input" class="address-input" type="text" spellcheck="false" autocomplete="off" placeholder="粘贴链接或路径 (⌘L)" aria-label="打开 BayClaw 链接或路径" />
+        </div>
+        <button id="copy-share-link" class="icon-btn" type="button" title="复制 APP 分享链接" aria-label="复制 APP 分享链接" disabled>
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M10 3h3v3m0-3L7.5 8.5M13 8v4.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5v-9a.5.5 0 0 1 .5-.5H8" />
+          </svg>
+        </button>
+      </div>
     </div>
 
+    <template id="icon-check">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M3.5 8.2l3 3L12.5 5" />
+      </svg>
+    </template>
     <template id="icon-home">
       <svg viewBox="0 0 16 16" aria-hidden="true">
         <path d="M2.5 7.4L8 2.8l5.5 4.6" />
@@ -411,9 +491,36 @@ export function renderBayClawTabBarPageHtml(): string {
         var reloadBtn = document.getElementById("nav-reload");
         var tabStrip = document.getElementById("tab-strip");
         var newTabBtn = document.getElementById("new-tab-button");
+        var addressBox = document.getElementById("address-box");
+        var addressInput = document.getElementById("address-input");
+        var copyShareBtn = document.getElementById("copy-share-link");
 
         var currentState = null;
         var draggedTabId = null;
+        var addressRevision = 0;
+        var addressTitle = "粘贴 BayClaw 链接或路径 (⌘L)";
+
+        function currentActivePath() {
+          return (currentState && currentState.activePath) || "";
+        }
+
+        function setAddressError(error) {
+          if (addressBox) {
+            if (error) addressBox.setAttribute("data-error", "true");
+            else addressBox.removeAttribute("data-error");
+          }
+          if (addressInput) {
+            if (error) addressInput.setAttribute("aria-invalid", "true");
+            else addressInput.removeAttribute("aria-invalid");
+            addressInput.title = error || currentActivePath() || addressTitle;
+          }
+        }
+
+        function restoreAddress() {
+          addressRevision += 1;
+          if (addressInput) addressInput.value = currentActivePath();
+          setAddressError("");
+        }
 
         function cloneTemplateIcon(templateId) {
           var tmpl = document.getElementById(templateId);
@@ -457,8 +564,13 @@ export function renderBayClawTabBarPageHtml(): string {
           if (!state || typeof state !== "object" || !Array.isArray(state.tabs)) return;
           currentState = state;
           document.documentElement.setAttribute("data-theme", state.theme === "dark" ? "dark" : "light");
-          barEl.setAttribute("data-traffic-light-inset", state.trafficLightInset === true ? "true" : "false");
+          if (barEl) barEl.setAttribute("data-traffic-light-inset", state.trafficLightInset === true ? "true" : "false");
 
+          if (addressInput && document.activeElement !== addressInput && !addressInput.hasAttribute("aria-invalid")) {
+            addressInput.value = currentActivePath();
+            addressInput.title = currentActivePath() || addressTitle;
+          }
+          if (copyShareBtn) copyShareBtn.disabled = state.canCopyShareLink !== true;
           if (backBtn) backBtn.disabled = !state.canGoBack;
           if (forwardBtn) forwardBtn.disabled = !state.canGoForward;
           if (!tabStrip) return;
@@ -634,7 +746,68 @@ export function renderBayClawTabBarPageHtml(): string {
           });
         }
 
+        if (addressInput) {
+          addressInput.addEventListener("focus", function () { addressInput.select(); });
+          addressInput.addEventListener("blur", restoreAddress);
+          addressInput.addEventListener("input", function () {
+            addressRevision += 1;
+            setAddressError("");
+          });
+          addressInput.addEventListener("keydown", async function (event) {
+            if (event.isComposing) return;
+            if (event.key === "Escape") {
+              event.preventDefault();
+              restoreAddress();
+              addressInput.blur();
+              return;
+            }
+            if (event.key !== "Enter" || !api || typeof api.openLink !== "function") return;
+            event.preventDefault();
+            var revision = ++addressRevision;
+            var result;
+            try {
+              result = await api.openLink(addressInput.value, { newTab: event.metaKey || event.ctrlKey });
+            } catch {
+              result = { ok: false };
+            }
+            if (revision !== addressRevision) return;
+            if (result.ok) {
+              setAddressError("");
+              addressInput.blur();
+            } else {
+              setAddressError(result.error || "无法打开链接");
+            }
+          });
+        }
+        if (copyShareBtn) {
+          var shareIcon = copyShareBtn.firstElementChild;
+          var copiedTimeout;
+          copyShareBtn.addEventListener("click", async function () {
+            if (copyShareBtn.disabled || !api || typeof api.copyShareLink !== "function") return;
+            try {
+              var result = await api.copyShareLink();
+              if (!result.ok) return;
+            } catch {
+              return;
+            }
+            var checkIcon = cloneTemplateIcon("icon-check");
+            if (checkIcon) copyShareBtn.replaceChildren(checkIcon);
+            copyShareBtn.setAttribute("data-copied", "true");
+            clearTimeout(copiedTimeout);
+            copiedTimeout = setTimeout(function () {
+              if (shareIcon) copyShareBtn.replaceChildren(shareIcon);
+              copyShareBtn.removeAttribute("data-copied");
+            }, 1500);
+          });
+        }
+
         if (!api) return;
+        if (addressInput && typeof api.onFocusAddressBar === "function") {
+          api.onFocusAddressBar(function () {
+            addressInput.focus();
+            addressInput.select();
+          });
+        }
         if (typeof api.onStateChanged === "function") {
           api.onStateChanged(render);
         }
