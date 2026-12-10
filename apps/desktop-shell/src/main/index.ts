@@ -115,6 +115,7 @@ import {
   buildTrayMenuTemplate,
   resolveTrayIconPath,
 } from "./tray";
+import { resolveFloatingChatUrl, StarFloatingController } from "./star-floating";
 import {
   WINDOW_FOREGROUND_CHANNEL,
   installStarWindowAttentionEvents,
@@ -387,6 +388,15 @@ let starRuntimeCheckInProgress = false;
 let starRuntimeUpdatePromptOpen = false;
 let starAvailableVersion: string | null = null;
 let lastStarUiUrl: string | null = null;
+let starEntryGeneration = 0;
+let floatingStarEntry: string | null = null;
+const starFloating = new StarFloatingController({
+  orbPreload: preloadPath("star-floating-orb.js"),
+  onChange: refreshTray,
+  onFailure: (message) => {
+    void dialog.showMessageBox({ type: "warning", title: "星舵浮窗", message });
+  },
+});
 let lastNativeConsoleUrl: string | null = null;
 let unifiedAuth: UnifiedAuthManager | null = null;
 let unifiedAuthRenewTimer: ReturnType<typeof setInterval> | null = null;
@@ -1207,24 +1217,55 @@ function isStarNativeUiActive(): boolean {
   return false;
 }
 
+function clearFloatingStarEntry(): void {
+  floatingStarEntry = null;
+  starFloating.setEntryUrl(null);
+}
+
+function refreshFloatingStarEntry(unlocked = bayclawAuthUnlocked): void {
+  starFloating.setEntryUrl(unlocked && !isQuitting && starEnabled() ? floatingStarEntry : null);
+}
+
+function invalidateStarEntry(): void {
+  starEntryGeneration += 1;
+  lastStarUiUrl = null;
+  clearFloatingStarEntry();
+}
+
+function setStarEntry(url: string | undefined, cookiesApplied: boolean): void {
+  if (url) lastStarUiUrl = url;
+  const { mode, state, workbenchPort } = starStatus;
+  floatingStarEntry = url && cookiesApplied && state === "running" && mode === "local" && workbenchPort !== null
+    ? resolveFloatingChatUrl(url, workbenchPort)
+    : null;
+  refreshFloatingStarEntry();
+}
+
 /** Writes `Set-Cookie` strings from the Star handshake into `persist:star`. */
 async function applyStarHandshakeCookies(
   setCookies: readonly string[],
   origin: string,
-): Promise<void> {
+): Promise<boolean> {
   const contents = starView?.webContents;
-  if (!contents || contents.isDestroyed()) return;
+  if (!contents || contents.isDestroyed()) return false;
+  const cookies = contents.session.cookies;
+  const generation = starEntryGeneration;
+  let applied = true;
   for (const rawCookie of setCookies) {
+    if (generation !== starEntryGeneration) return false;
     const [pair, ...attrs] = rawCookie.split(";").map((part) => part.trim());
     const eq = pair?.indexOf("=") ?? -1;
-    if (!pair || eq <= 0) continue;
+    if (!pair || eq <= 0) {
+      applied = false;
+      continue;
+    }
     const name = pair.slice(0, eq).trim();
     const value = pair.slice(eq + 1).trim();
     const httpOnly = attrs.some((attr) => attr.toLowerCase() === "httponly");
-    await contents.session.cookies
-      .set({ url: origin, name, value, path: "/", httpOnly })
-      .catch(() => undefined);
+    await cookies.set({ url: origin, name, value, path: "/", httpOnly })
+      .catch(() => { applied = false; });
   }
+  return applied;
 }
 
 /**
@@ -1237,19 +1278,17 @@ async function applyStarOwnerIdentity(
 ): Promise<{ ok: boolean; setCookies: string[] }> {
   const supervisor = starSupervisor;
   if (!supervisor) return { ok: false, setCookies: [] };
+  const generation = starEntryGeneration;
   const result = await supervisor.syncOwnerIdentity(identity);
-  if (!result.ok) return { ok: false, setCookies: [] };
+  if (!result.ok || generation !== starEntryGeneration) return { ok: false, setCookies: [] };
+  const { workbenchPort } = supervisor.getStatus();
+  const cookiesApplied = workbenchPort !== null && await applyStarHandshakeCookies(
+    result.setCookies,
+    `http://127.0.0.1:${workbenchPort}`,
+  );
+  if (generation !== starEntryGeneration) return { ok: false, setCookies: [] };
   lastNativeConsoleUrl = result.browserUrl;
-  if (result.starUiUrl) {
-    lastStarUiUrl = result.starUiUrl;
-  }
-  const status = supervisor.getStatus();
-  if (status.workbenchPort !== null && result.setCookies.length > 0) {
-    await applyStarHandshakeCookies(
-      result.setCookies,
-      `http://127.0.0.1:${status.workbenchPort}`,
-    );
-  }
+  setStarEntry(result.starUiUrl, cookiesApplied);
   return { ok: true, setCookies: result.setCookies };
 }
 
@@ -2285,6 +2324,7 @@ function refreshTray(): void {
         availableUpdateVersion,
         starEnabled,
         starState: starStatus.state,
+        starFloating: starFloating.state,
         actions: {
           openApp: () => showPrimaryWindow(),
           openInbox: () => openInboxFromTray(),
@@ -2307,6 +2347,7 @@ function refreshTray(): void {
           ...(starEnabled
             ? {
                 openStar: () => setActiveView("star"),
+                toggleStarFloating: () => starFloating.toggle(),
                 restartStar: () => {
                   void restartStar();
                 },
@@ -3588,6 +3629,8 @@ function updateBayClawAuthGate(unlocked: boolean): void {
   const config = currentConfig;
   const win = mainWindow;
   if (!config || !win || win.isDestroyed()) return;
+  if (unlocked) refreshFloatingStarEntry(true);
+  else clearFloatingStarEntry();
   if (!shouldGateDesktopOnBayClawLogin(config)) {
     if (bayclawAuthUnlocked === unlocked) return;
     bayclawAuthUnlocked = unlocked;
@@ -3724,6 +3767,7 @@ function setActiveView(viewId: DesktopViewId): void {
 
 function showStarStatusPage(status: StarRuntimeStatus): void {
   starStatus = status;
+  if (status.state !== "running") clearFloatingStarEntry();
   if (activeView === "star") {
     ensureStarStatusView();
     layoutViews();
@@ -3767,12 +3811,20 @@ function handleStarNavigation(targetUrl: string): boolean {
 }
 
 async function startStar(config: ShellConfig): Promise<void> {
-  if (config.star?.enabled !== true || !starView) return;
+  if (isQuitting || config.star?.enabled !== true || !starView) return;
+  invalidateStarEntry();
+  const generation = starEntryGeneration;
   if (!starSupervisor) {
     starSupervisor = new StarSupervisor({
       bayclawProxyFile: resolveNetdProxyEndpointPath(app.getPath("userData")),
       onStatusChange: (status) => {
+        const previous = starStatus;
         starStatus = status;
+        if (status.state !== "running" || status.mode !== previous.mode ||
+            status.workbenchPort !== previous.workbenchPort || status.instanceId !== previous.instanceId ||
+            status.entryUrl !== previous.entryUrl) {
+          clearFloatingStarEntry();
+        }
         broadcastBadgeSummary();
         refreshTray();
         layoutViews();
@@ -3792,6 +3844,7 @@ async function startStar(config: ShellConfig): Promise<void> {
   }
   try {
     const status = await starSupervisor.start(config.star, config);
+    if (generation !== starEntryGeneration) return;
     starStatus = status;
     broadcastBadgeSummary();
     refreshTray();
@@ -3803,7 +3856,6 @@ async function startStar(config: ShellConfig): Promise<void> {
       return;
     }
     let entryUrl = status.entryUrl;
-    lastStarUiUrl = null;
     lastNativeConsoleUrl = status.mode !== "remote" ? status.entryUrl : null;
     const authSnapshot = unifiedAuth?.getSnapshot();
     const ownerIdentity: StarOwnerIdentity | undefined =
@@ -3824,22 +3876,20 @@ async function startStar(config: ShellConfig): Promise<void> {
         undefined,
         ownerIdentity,
       );
+      if (generation !== starEntryGeneration) return;
       if (handshake.ok) {
-        await applyStarHandshakeCookies(handshake.setCookies, workbenchOrigin);
+        const cookiesApplied = await applyStarHandshakeCookies(handshake.setCookies, workbenchOrigin);
+        if (generation !== starEntryGeneration) return;
         lastNativeConsoleUrl = handshake.browserUrl;
-        if (handshake.starUiUrl) {
-          lastStarUiUrl = handshake.starUiUrl;
-          entryUrl = handshake.starUiUrl;
-        } else {
-          lastStarUiUrl = null;
-          entryUrl = handshake.browserUrl;
-        }
+        setStarEntry(handshake.starUiUrl, cookiesApplied);
+        entryUrl = handshake.starUiUrl ?? handshake.browserUrl;
         if (!ownerIdentity) unifiedAuth?.scheduleSync();
       }
     }
     try {
       await starView.webContents.loadURL(entryUrl);
     } catch {
+      if (generation !== starEntryGeneration) return;
       showStarStatusPage({
         ...status,
         state: "error",
@@ -3847,6 +3897,7 @@ async function startStar(config: ShellConfig): Promise<void> {
       });
     }
   } catch (error) {
+    if (generation !== starEntryGeneration) return;
     const failed: StarRuntimeStatus = {
       ...starStatus,
       state: "error",
@@ -3886,7 +3937,11 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
   installSessionPermissionHandlers(starView.webContents.session, () => {
     const origins = starSupervisor?.getNavigationOptions().starOrigins ?? [];
     return origins[0] ?? null;
-  }, { allowAudioCapture: true });
+  }, {
+    allowAudioCapture: true,
+    // The floating chat shares authentication cookies, while permissions belong to the main view.
+    allowWebContents: (requester) => requester === starView?.webContents,
+  });
 
   starView.webContents.on("will-navigate", (event, targetUrl) => {
     if (!handleStarNavigation(targetUrl)) event.preventDefault();
@@ -3932,6 +3987,7 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
 async function restartStar(): Promise<void> {
   const config = currentConfig;
   if (!config || config.star?.enabled !== true) return;
+  invalidateStarEntry();
   starNotificationGate.reset();
   if (starSupervisor) await starSupervisor.stop({ timeoutMs: 2500 });
   starPageLoaded = false;
@@ -4261,6 +4317,7 @@ async function rollbackStarRuntimeFromStatus(): Promise<StarActionResult> {
   if (!starEnabled()) {
     return { ok: false, error: "请先在设置中启用星舵个人助理。" };
   }
+  invalidateStarEntry();
   if (starSupervisor) await starSupervisor.stop({ timeoutMs: 2500 });
   const result = await rollbackStarRuntime(starRuntimeRoot());
   if (!result.ok) {
@@ -4473,8 +4530,8 @@ async function startLocalAgents(config: ShellConfig): Promise<void> {
 
 /** Stops the Star supervisor and Herdr bridge, bounded so quit never hangs. */
 async function stopStarAndHerdr(): Promise<void> {
+  invalidateStarEntry();
   clearExecutionTimers();
-  lastStarUiUrl = null;
   lastNativeConsoleUrl = null;
   if (herdrPtyClient) {
     herdrPtyClient.dispose();
@@ -6428,6 +6485,7 @@ function registerIpcHandlers(): void {
       }
 
       let baseUrl = lastNativeConsoleUrl;
+      const generation = starEntryGeneration;
       const token = starSupervisor?.getHostAuthToken() ?? null;
       if (token && starStatus.mode === "local" && starStatus.workbenchPort !== null) {
         const workbenchOrigin = `http://127.0.0.1:${starStatus.workbenchPort}`;
@@ -6447,14 +6505,16 @@ function registerIpcHandlers(): void {
           undefined,
           ownerIdentity,
         );
+        if (generation !== starEntryGeneration) return { ok: false, error: "Star runtime changed." };
         if (handshake.ok) {
           baseUrl = handshake.browserUrl;
           lastNativeConsoleUrl = handshake.browserUrl;
-          if (handshake.starUiUrl) {
-            lastStarUiUrl = handshake.starUiUrl;
-          }
           if (inView) {
-            await applyStarHandshakeCookies(handshake.setCookies, workbenchOrigin);
+            const cookiesApplied = await applyStarHandshakeCookies(handshake.setCookies, workbenchOrigin);
+            if (generation !== starEntryGeneration) return { ok: false, error: "Star runtime changed." };
+            setStarEntry(handshake.starUiUrl, cookiesApplied);
+          } else if ((handshake.starUiUrl ?? null) !== lastStarUiUrl) {
+            setStarEntry(handshake.starUiUrl, false);
           }
         }
       }
