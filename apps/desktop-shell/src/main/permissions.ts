@@ -52,13 +52,11 @@ function isPermissionOriginTrusted(input: Omit<PermissionCheckInput, "permission
 
 interface PermissionSessionOptions {
   allowAudioCapture?: boolean;
-  allowWebContents?: (contents: Electron.WebContents | null) => boolean;
 }
 
 interface PermissionSessionState {
   getServerUrl: () => string | null;
   allowAudioCapture: boolean;
-  allowWebContents: PermissionSessionOptions["allowWebContents"];
 }
 
 export type PermissionSession = Pick<
@@ -80,22 +78,20 @@ const sessionStates = new WeakMap<PermissionSession, PermissionSessionState>();
 export function installSessionPermissionHandlers(
   session: PermissionSession,
   getServerUrl: () => string | null,
-  { allowAudioCapture = false, allowWebContents }: PermissionSessionOptions = {},
+  { allowAudioCapture = false }: PermissionSessionOptions = {},
 ): void {
   const existing = sessionStates.get(session);
   if (existing) {
     existing.getServerUrl = getServerUrl;
     existing.allowAudioCapture = allowAudioCapture;
-    existing.allowWebContents = allowWebContents;
     return;
   }
 
-  const state: PermissionSessionState = { getServerUrl, allowAudioCapture, allowWebContents };
+  const state: PermissionSessionState = { getServerUrl, allowAudioCapture };
   sessionStates.set(session, state);
 
   session.setPermissionCheckHandler(
-    (webContents, permission, requestingOrigin, details) => {
-      if (state.allowWebContents?.(webContents) === false) return false;
+    (_webContents, permission, requestingOrigin, details) => {
       const allowed = permission === "media"
         ? state.allowAudioCapture && details.mediaType === "audio"
         : ALLOWED_PERMISSIONS.has(permission);
@@ -109,10 +105,6 @@ export function installSessionPermissionHandlers(
 
   session.setPermissionRequestHandler(
     (webContents, permission, callback, details) => {
-      if (state.allowWebContents?.(webContents) === false) {
-        callback(false);
-        return;
-      }
       const mediaTypes = "mediaTypes" in details ? details.mediaTypes : undefined;
       const allowed = permission === "media"
         ? state.allowAudioCapture &&

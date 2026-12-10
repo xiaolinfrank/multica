@@ -81,15 +81,6 @@ segmented switcher provides access to both destinations in the same window.
   status screen (`未安装` / `正在安装` / `正在启动` / `连接失败` / `已停止`) with
   one-click install, attach, retry, rollback, and "open Team Space" actions.
 
-### Star floating chat
-
-With a supported local Star runtime and a signed-in desktop session, choose
-**显示星舵浮窗** in the system tray or macOS menu bar. Drag the grip above
-the orb to move it. Click the orb to open the Star main conversation above
-other windows. Close the chat or press Esc to return to the orb. Choose
-**隐藏星舵浮窗** in the same menu to remove it from the desktop. The orb is
-hidden when the app starts.
-
 ### Managed Star runtime layout
 
 ```text

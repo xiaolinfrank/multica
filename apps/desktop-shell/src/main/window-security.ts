@@ -10,7 +10,7 @@ export type NavigationDecision = "allow" | "external" | "block";
  * receiving realtime events.
  */
 export function buildSecureWebPreferences(
-  preloadPath: string | undefined,
+  preloadPath: string,
   extra: Partial<Electron.WebPreferences> = {},
 ): Electron.WebPreferences {
   return {

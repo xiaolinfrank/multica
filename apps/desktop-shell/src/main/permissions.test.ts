@@ -179,22 +179,6 @@ describe("isPermissionAllowedForOrigin", () => {
 });
 
 describe("installSessionPermissionHandlers", () => {
-  it("denies notifications to another view or an unidentified requester on the same session and origin", () => {
-    const { session, record, runRequest } = createMockSession();
-    const mainContents = { getURL: () => serverUrl };
-    installSessionPermissionHandlers(session, () => serverUrl, {
-      allowWebContents: (contents) => contents === mainContents,
-    });
-    const check = record.checkHandler as CheckHandler;
-    const request = record.requestHandler as RequestHandler;
-    const details = { securityOrigin: serverUrl };
-    expect(check(null, "notifications", serverUrl, details)).toBe(false);
-    expect(check({}, "notifications", serverUrl, details)).toBe(false);
-    expect(check(mainContents, "notifications", serverUrl, details)).toBe(true);
-    expect(runRequest("notifications", serverUrl, serverUrl)).toBe(false);
-    request(mainContents, "notifications", (granted) => expect(granted).toBe(true), { requestingUrl: serverUrl });
-  });
-
   it("allows microphone capture for the trusted Star origin", () => {
     const { session, runCheck, runRequest } = createMockSession();
     installSessionPermissionHandlers(session, () => serverUrl, { allowAudioCapture: true });

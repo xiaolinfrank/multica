@@ -52,7 +52,6 @@ export interface TrayMenuActions {
   quit: () => void;
   openStar?: () => void;
   restartStar?: () => void;
-  toggleStarFloating?: () => void;
   linkStarWorkspace?: () => void;
   syncUnifiedLogin?: () => void;
 }
@@ -67,7 +66,6 @@ export interface BuildTrayMenuOptions {
   /** Adds the Star entries when enabled. */
   starEnabled?: boolean;
   starState?: StarLifecycleState;
-  starFloating?: { enabled: boolean; available: boolean };
   actions: TrayMenuActions;
 }
 
@@ -104,15 +102,6 @@ export function buildTrayMenuTemplate(
       template.push({
         label: "Open Star Assistant",
         click: () => actions.openStar?.(),
-      });
-    }
-    const floating = options.starFloating;
-    if (floating && actions.toggleStarFloating) {
-      const label = floating.available ? "显示星舵浮窗" : "星舵浮窗不可用";
-      template.push({
-        label: floating.enabled ? "隐藏星舵浮窗" : label,
-        enabled: floating.enabled || floating.available,
-        click: () => actions.toggleStarFloating?.(),
       });
     }
     if (actions.restartStar) {
