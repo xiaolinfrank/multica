@@ -17,8 +17,8 @@ import { stripChannelMediaMarkers } from "@multica/core/types/attachment-url";
  * String→string transforms on raw Markdown:
  * 1. Legacy mention shortcodes [@ id="..." label="..."] → [@Label](mention://member/id)
  *    (old serialization format in database, migrated on read)
- * 2. (readonly only) Bare issue identifiers MUL-123 → [MUL-123](mention://issue/MUL-123)
- * 3. (readonly only) Bare mount-rooted paths /Volumes/… → [path](localpath://…)
+ * 2. (readonly only) Bare filesystem paths → [path](localpath://…)
+ * 3. (readonly only) Bare issue identifiers MUL-123 → [MUL-123](mention://issue/MUL-123)
  * 4. Raw URLs → markdown links via linkify-it (so they render as clickable Link nodes)
  * 5. File card syntax (new !file[name](url) + legacy [name](cdnUrl)) → HTML div for
  *    fileCard node parsing
@@ -58,12 +58,9 @@ export function preprocessMarkdown(
   // separately retains the raw controlled value as its server merge base.
   const visibleMarkdown = stripChannelMediaMarkers(markdown);
   const step1 = preprocessMentionShortcodes(visibleMarkdown);
-  const step2 = opts?.autolinkIssueIdentifiers
-    ? preprocessIssueIdentifiers(step1)
-    : step1;
-  // Before preprocessLinks: its own file-path detector would otherwise claim
-  // `/Volumes/share/report.md` as a site-relative link that navigates nowhere.
-  const step3 = opts?.autolinkLocalPaths ? preprocessLocalPaths(step2) : step2;
+  // Match the whole path before linkifying any issue identifier it contains.
+  const step2 = opts?.autolinkLocalPaths ? preprocessLocalPaths(step1) : step1;
+  const step3 = opts?.autolinkIssueIdentifiers ? preprocessIssueIdentifiers(step2) : step2;
   const step4 = preprocessLinks(step3);
   const step5 = preprocessFileCards(step4, cdnDomain);
   return step5;

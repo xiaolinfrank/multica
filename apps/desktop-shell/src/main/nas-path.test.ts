@@ -24,6 +24,7 @@ const LEAF_SUBMOUNT_LIST =
 function makeDeps(overrides: Partial<NasPathDeps> = {}): NasPathDeps {
   return {
     platform: "darwin",
+    homeDir: () => "/Users/demo",
     listMounts: async () => "",
     mountSmbRoot: async () => undefined,
     realpath: async (targetPath) => targetPath,
@@ -457,6 +458,16 @@ describe("macOS root-share mounts", () => {
 
     expect(result).toEqual({ ok: true, action: "opened" });
     expect(openPath).toHaveBeenCalledWith("/Users/demo/project");
+  });
+
+  it("expands a home-relative path for IPC only", async () => {
+    const openPath = vi.fn(async () => "");
+    const deps = makeDeps({ openPath });
+    await expect(openNasPathSafely("~/Project Files", { source: "ipc", trustedHost: "" }, deps))
+      .resolves.toEqual({ ok: true, action: "opened" });
+    await expect(openNasPathSafely("~/Project Files", { source: "protocol", trustedHost: TRUSTED_HOST }, deps))
+      .resolves.toEqual({ ok: false, reason: "invalid" });
+    expect(openPath).toHaveBeenCalledExactlyOnceWith("/Users/demo/Project Files");
   });
 
   it("reports a failed openPath result", async () => {

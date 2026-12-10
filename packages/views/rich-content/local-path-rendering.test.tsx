@@ -13,7 +13,7 @@
  * dispatched an in-app navigation to a route that does not exist, so the link
  * looked real and did nothing.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
@@ -68,6 +68,7 @@ beforeEach(() => {
   mocks.toastSuccess.mockReset();
   mocks.toastError.mockReset();
 });
+afterEach(() => vi.unstubAllGlobals());
 
 describe("local paths in rendered content", () => {
   it("turns a path written in prose into an actionable control", () => {
@@ -94,6 +95,35 @@ describe("local paths in rendered content", () => {
 
     // No desktop bridge in jsdom, so this is the browser branch.
     expect(mocks.copyText).toHaveBeenCalledWith(PATH);
+  });
+
+  it.each([
+    ["`/Users/example/Team Files/报告.pdf`", "/Users/example/Team Files/报告.pdf", "/Users/example/Team Files/报告.pdf"],
+    ["[报告](file:///Users/example/Team%20Files/报告.pdf)", "报告", "/Users/example/Team Files/报告.pdf"],
+    ["[表格](</Volumes/Team Files/表格.xlsx>)", "表格", "/Volumes/Team Files/表格.xlsx"],
+    ["[材料](/Users/example/Team Files/材料 (最终版).pdf)", "材料", "/Users/example/Team Files/材料 (最终版).pdf"],
+    ["[计划][draft]\n\n[draft]: file:///tmp/plan.pdf", "计划", "/tmp/plan.pdf"],
+  ])("opens %s with the desktop bridge", async (markdown, label, path) => {
+    const user = userEvent.setup();
+    const openLocalPath = vi.fn().mockResolvedValue({ ok: true, action: "revealed" });
+    vi.stubGlobal("desktopAPI", { openLocalPath });
+    renderContent(<RichContent content={markdown} />);
+
+    await user.click(screen.getByRole("button", { name: label }));
+
+    expect(openLocalPath).toHaveBeenCalledExactlyOnceWith(path, { allowNasMount: false });
+  });
+
+  it("renders the entire UNC path with its leading separators", () => {
+    const path = String.raw`\\files.example\Team\报告.pdf`;
+    renderContent(<RichContent content={`已写入 ${path}。`} />);
+    expect(screen.getByRole("button", { name: path })).toBeInTheDocument();
+  });
+
+  it("keeps the issue identifier within a path segment", () => {
+    const path = "/Volumes/TeamShare/MUL-1/report.pdf";
+    renderContent(<RichContent content={`Report at ${path}.`} />);
+    expect(screen.getByRole("button", { name: path })).toBeInTheDocument();
   });
 
   it("leaves a path inside inline code as code", () => {

@@ -1,4 +1,5 @@
 import { realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename } from "node:path";
 import { shell } from "electron";
 
@@ -80,7 +81,8 @@ export async function openLocalPathSafely(
   rawPath: unknown,
 ): Promise<OpenLocalPathResult> {
   if (typeof rawPath !== "string") return { ok: false, reason: "invalid" };
-  const path = rawPath.trim();
+  const value = rawPath.trim();
+  const path = value.startsWith("~/") ? `${homedir()}${value.slice(1)}` : value;
   if (!path) return { ok: false, reason: "invalid" };
   if (Buffer.byteLength(path, "utf8") > MAX_PATH_BYTES) {
     return { ok: false, reason: "invalid" };

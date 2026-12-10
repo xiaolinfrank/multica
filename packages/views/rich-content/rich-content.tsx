@@ -47,7 +47,7 @@ import { attachmentIdFromDownloadURL, type Attachment } from "@multica/core/type
 // exports the shiki-based CodeBlock, which would pull shiki into the chunk.
 import { isAllowedFileCardHref } from "@multica/ui/markdown/file-cards";
 import { isIssueIdentifier } from "@multica/ui/markdown/issue-identifiers";
-import { localPathFromHref } from "@multica/ui/markdown/local-paths";
+import { localPathFromHref, remarkLocalPathLinks } from "@multica/ui/markdown/local-paths";
 import {
   markdownSanitizeSchema,
   markdownUrlTransform,
@@ -690,6 +690,7 @@ const REMARK_PLUGINS = [
   [remarkGfm, { singleTilde: false }],
   remarkCjkFriendly,
   remarkRepairCjkStrongTrailingWhitespace,
+  remarkLocalPathLinks,
 ] satisfies NonNullable<ReactMarkdownOptions["remarkPlugins"]>;
 
 const REHYPE_PLUGINS = [

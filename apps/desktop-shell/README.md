@@ -516,6 +516,10 @@ Rules:
   `/Volumes/<share>/...` or a UNC path on the configured host. Arbitrary local
   paths and drive letters are refused.
 
+Paths clicked inside BayClaw issue descriptions and comments use the in-app
+bridge. A path starting with `~/` is resolved in the current user's home
+directory.
+
 ## Security model
 
 - **Host whitelist.** UNC paths are compared case-insensitively against the

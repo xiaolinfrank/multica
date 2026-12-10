@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { realpath as fsRealpath, stat as fsStat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { posix as posixPath, win32 as win32Path } from "node:path";
 import type {
   NetworkTransportState,
@@ -89,6 +90,7 @@ export interface SmbMountEntry {
 /** Everything the NAS opener touches, injectable so both OS branches are testable. */
 export interface NasPathDeps {
   platform: NodeJS.Platform;
+  homeDir: () => string;
   listMounts: () => Promise<string>;
   mountSmbRoot: (smbUrl: string) => Promise<void>;
   realpath: (targetPath: string) => Promise<string>;
@@ -155,6 +157,7 @@ function electronShell(): typeof import("electron").shell {
 function createDefaultDeps(): NasPathDeps {
   return {
     platform: process.platform,
+    homeDir: homedir,
     listMounts: () => runFile("/sbin/mount", []),
     mountSmbRoot: async (smbUrl) => {
       await runFile("/usr/bin/osascript", [
@@ -519,14 +522,18 @@ export async function openNasPathSafely(
   options: OpenNasPathOptions,
   depsOverride: Partial<NasPathDeps> = {},
 ): Promise<OpenLocalPathResult> {
-  const validated = validateInput(rawPath);
+  const source: OpenPathSource = options?.source === "protocol" ? "protocol" : "ipc";
+  const deps: NasPathDeps = { ...createDefaultDeps(), ...depsOverride };
+  const path = typeof rawPath === "string" ? rawPath.trim() : rawPath;
+  const expandedPath = source === "ipc" && typeof path === "string" && path.startsWith("~/")
+    ? `${deps.homeDir()}${path.slice(1)}`
+    : path;
+  const validated = validateInput(expandedPath);
   if (!validated.ok) return validated.result;
   const target = validated.target;
 
-  const source: OpenPathSource = options?.source === "protocol" ? "protocol" : "ipc";
   const trustedHost =
     typeof options?.trustedHost === "string" ? options.trustedHost.trim() : "";
-  const deps: NasPathDeps = { ...createDefaultDeps(), ...depsOverride };
   const platform = deps.platform;
 
   // Host whitelist lock: nothing below this line may see an untrusted host.

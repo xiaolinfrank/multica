@@ -60,6 +60,7 @@ import type { MentionItem } from "./extensions/mention-suggestion";
 import type { IssueIdentifierResolver } from "./extensions/issue-identifier-autolink";
 import type { BuiltinCommandSuggestionOptions } from "./extensions/slash-command-suggestion";
 import { createEditorExtensions, type EditorCollaboration } from "./extensions";
+import { editorLocalPath } from "./extensions/local-path-links";
 import {
   uploadAndInsertFile,
   insertUploadPlaceholder,
@@ -204,6 +205,8 @@ interface ContentEditorBaseProps {
   showBubbleMenu?: boolean;
   /** Additional non-editing action for the current text selection. */
   selectionAction?: { label: string; onSelect: () => boolean | void };
+  /** Opens paths in the issue description without editing its Markdown. */
+  onOpenLocalPath?: (path: string) => void | Promise<void>;
   /**
    * ID of the issue this editor belongs to. When set, the bubble menu exposes
    * a "Create sub-issue from selection" action that parents the new issue
@@ -442,6 +445,7 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
       onUploadingChange,
       showBubbleMenu = true,
       selectionAction,
+      onOpenLocalPath,
       currentIssueId,
       docIssueCreate,
       disableMentions = false,
@@ -475,6 +479,7 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
     const onEnterRef = useRef(onEnter);
     const onBlurRef = useRef(onBlur);
     const onReadyRef = useRef(onReady);
+    const onOpenLocalPathRef = useRef(onOpenLocalPath);
     const onUploadingChangeRef = useRef(onUploadingChange);
     const onUploadFileRef = useRef<
       ((file: File, uploadId: string) => Promise<UploadResult | null>) | undefined
@@ -599,6 +604,7 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
     onEnterRef.current = onEnter;
     onBlurRef.current = onBlur;
     onReadyRef.current = onReady;
+    onOpenLocalPathRef.current = onOpenLocalPath;
     onUploadingChangeRef.current = onUploadingChange;
     onUploadFileRef.current = wrappedOnUploadFile;
     pasteAsFileThresholdRef.current = pasteAsFileThreshold;
@@ -702,17 +708,26 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
         },
         resolveIssueIdentifierRef,
         collaboration,
+        enableLocalPathLinks: onOpenLocalPath !== undefined,
       }),
     );
     const editorProps = useMemo<EditorProps>(
       () => ({
         handleDOMEvents: {
-          click(_view, event) {
+          click(view, event) {
             const target = event.target as HTMLElement;
             // Skip links inside NodeView wrappers — they handle their own clicks
             if (isInNodeViewChrome(target)) return false;
 
             const link = target.closest("a");
+            const path = editorLocalPath(link);
+            if (path) {
+              event.preventDefault();
+              if (view.state.selection.empty && !event.shiftKey) {
+                void onOpenLocalPathRef.current?.(path);
+              }
+              return true;
+            }
             const href = link?.getAttribute("href");
             if (!href || isMentionHref(href)) return false;
 
@@ -739,7 +754,12 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
             if (event.button !== 1) return false;
             const target = event.target as HTMLElement;
             if (isInNodeViewChrome(target)) return false;
-            const href = target.closest("a")?.getAttribute("href");
+            const link = target.closest("a");
+            if (editorLocalPath(link)) {
+              event.preventDefault();
+              return true;
+            }
+            const href = link?.getAttribute("href");
             if (!href || isMentionHref(href)) return false;
             event.preventDefault();
             if (desktopTabsRef.current && openAttachmentLinkRef.current(href)) return true;

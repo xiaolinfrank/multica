@@ -73,6 +73,7 @@ import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, Command
 import { AvatarGroup, AvatarGroupCount } from "@multica/ui/components/ui/avatar";
 import { ActorAvatar } from "../../common/actor-avatar";
 import { ActionShortcutKeycaps } from "../../common/shortcut-keycaps";
+import { useLocalPathActions } from "../../common/local-path-link";
 import { COMPOSER_DOCK_GAP, ComposerDock, JumpToLatestButton } from "./composer-dock";
 import { InboxIssueActions, IssueBarActions } from "./inbox-issue-actions";
 import { useInboxSelectionStore, type InboxTransitionDirection } from "@multica/core/inbox/selection-store";
@@ -1258,6 +1259,7 @@ export function IssueDetailSkeleton({
 
 export function IssueDetail({ issueId, onDelete, onDone, inbox, defaultSidebarOpen = true, layoutId = ISSUE_DETAIL_LAYOUT_ID, highlightCommentId: linkedCommentId, highlightRequestToken: linkedRequestToken, highlightRequestPending = false, onHighlightLanded, highlightAppRequestId, leadingAction, variant = "page", trailingActions, readsInbox = true, skipInitialRefetch = false, openDeliverable, onDeliverableLinkDone }: IssueDetailProps) {
   const isPeek = variant === "peek";
+  const { open: openLocalPath } = useLocalPathActions();
   const { t } = useT("issues");
   const { t: tCommon } = useT("common");
   const locale = useLocale();
@@ -4429,6 +4431,7 @@ export function IssueDetail({ issueId, onDelete, onDone, inbox, defaultSidebarOp
                         onUploadFile={handleDescriptionUpload}
                         currentIssueId={id}
                         selectionAction={descriptionSelectionAction}
+                        onOpenLocalPath={openLocalPath}
                         attachments={descEditorAttachments}
                         attachmentsLoading={issueAttachmentsLoading}
                       />
@@ -4478,6 +4481,7 @@ export function IssueDetail({ issueId, onDelete, onDone, inbox, defaultSidebarOp
                     flushPendingOnUnmount
                     currentIssueId={id}
                     selectionAction={descriptionSelectionAction}
+                    onOpenLocalPath={openLocalPath}
                     attachments={descEditorAttachments}
                     attachmentsLoading={issueAttachmentsLoading}
                   />

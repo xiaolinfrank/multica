@@ -5,6 +5,7 @@ import {
   localPathHref,
   preprocessLocalPaths,
 } from "@multica/ui/markdown";
+import { localPathFromDestination, localPathFromText } from "@multica/ui/markdown/local-paths";
 
 /**
  * Pure detector for the mount-rooted path autolink. Lives in
@@ -17,8 +18,8 @@ import {
 
 const NAS = "/Volumes/人机协作空间/AI医药联合创新平台/01高质量数据集";
 
-function link(path: string): string {
-  return `[${path}](${localPathHref(path)})`;
+function link(path: string, label = path.replace(/\\/g, "\\\\").replace(/^~/, "\\~")): string {
+  return `[${label}](${localPathHref(path)})`;
 }
 
 describe("preprocessLocalPaths", () => {
@@ -34,6 +35,10 @@ describe("preprocessLocalPaths", () => {
     ["\\\\nas01\\协作空间\\项目", "a UNC share"],
     ["Z:\\协作空间\\项目", "a mapped drive, backslash form"],
     ["Z:/协作空间/项目", "a mapped drive, forward-slash form"],
+    ["/Users/example/项目/报告.pdf", "a local macOS file"],
+    ["/home/example/projects", "a local Linux directory"],
+    ["/tmp/report.csv", "a temporary file"],
+    ["~/Documents/报告.xlsx", "a path relative to the reader's home"],
   ])("rewrites %s (%s)", (path) => {
     expect(preprocessLocalPaths(`see ${path} ok`)).toBe(`see ${link(path)} ok`);
   });
@@ -62,16 +67,14 @@ describe("preprocessLocalPaths", () => {
     "https://example.com/Volumes/share/x",
     "http://nas/mnt/data",
     "smb://nas/Volumes/share",
-    "~/Volumes/share",
+    "https://example.com/path?source=/Users/example/report.pdf",
     "./media/logo.png",
   ])("leaves %s alone", (text) => {
     expect(preprocessLocalPaths(`see ${text} ok`)).toBe(`see ${text} ok`);
   });
 
-  // Machine-local paths belong to whichever machine wrote the sentence, so an
-  // "open" affordance beside one would point at something the reader lacks.
-  it.each(["/etc/hosts", "/usr/local/bin", "/home/agent/workdir", "/tmp/out.csv"])(
-    "leaves the machine-local path %s alone",
+  it.each(["/etc/hosts", "/usr/local/bin", "/team/issues/MUL-1", "/users/issues/MUL-1", "/api/attachments/example/download"])(
+    "leaves an ambiguous path %s alone",
     (text) => {
       expect(preprocessLocalPaths(`wrote ${text}`)).toBe(`wrote ${text}`);
     },
@@ -153,6 +156,20 @@ describe("preprocessLocalPaths", () => {
     expect(preprocessLocalPaths(input)).toBe(input);
   });
 
+  it("reads a local link written with spaces in its destination", () => {
+    const path = "/Users/example/Team Files/报告 (草稿).pdf";
+    expect(preprocessLocalPaths(`见 [全文](${path})。`)).toBe(`见 ${link(path, "全文")}。`);
+    const withTitle = '[全文](/Users/example/报告.pdf "附加说明")';
+    expect(preprocessLocalPaths(withTitle)).toBe(withTitle);
+  });
+
+  it("rewrites a bare file URL without changing its display text", () => {
+    const href = "file:///Users/example/Team%20Files/report.pdf";
+    expect(preprocessLocalPaths(`See ${href}.`)).toBe(
+      `See ${link("/Users/example/Team Files/report.pdf", href)}.`,
+    );
+  });
+
   it.each([
     "见 /Volumes/share/x)y 完成",
     "见 /Volumes/share/a(b/c 完成",
@@ -165,6 +182,26 @@ describe("preprocessLocalPaths", () => {
   it("returns the input unchanged when there is no mount root", () => {
     const input = "no paths here, just prose about /Volumes";
     expect(preprocessLocalPaths(input)).toBe(input);
+  });
+});
+
+describe("delimited path references", () => {
+  it.each([
+    ["file:///Users/example/资料%20一号.pdf", "/Users/example/资料 一号.pdf"],
+    ["file://localhost/C:/Test%20Files/report.pdf", "C:/Test Files/report.pdf"],
+    ["/Users/example/Team%20Files/report.pdf", "/Users/example/Team Files/report.pdf"],
+    ["file:///workspace/a%23b.pdf#section", "/workspace/a#b.pdf"],
+  ])("reads %s as its filesystem path", (href, path) => {
+    expect(localPathFromDestination(href)).toBe(path);
+  });
+
+  it.each(["file://example.invalid/share", "file:////example.invalid/share", "file:///tmp/a%00b", "/team/issues/MUL-1"])(
+    "leaves %s out of native navigation",
+    (href) => expect(localPathFromDestination(href)).toBeNull(),
+  );
+
+  it("preserves a literal percent escape in an inline path", () => {
+    expect(localPathFromText("/Users/example/report%20draft.pdf")).toBe("/Users/example/report%20draft.pdf");
   });
 });
 

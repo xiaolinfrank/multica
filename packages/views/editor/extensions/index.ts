@@ -83,6 +83,7 @@ import {
 import { MoveBlockExtension } from "./move-block";
 import { TaskPrefixChipExtension } from "./task-prefix-chip";
 import { createIssueHashMentionExtension } from "./issue-mention-suggestion";
+import { LocalPathLinksExtension } from "./local-path-links";
 import { codeLowlight } from "../syntax-highlight";
 
 const LinkExtension = Link.extend({ inclusive: false }).configure({
@@ -114,6 +115,7 @@ export interface EditorCollaboration {
 }
 
 export interface EditorExtensionsOptions {
+  enableLocalPathLinks?: boolean;
   /**
    * Placeholder text, or a getter for it. Prefer a getter when the value can
    * change over the editor's lifetime: Tiptap's Placeholder snapshots a string
@@ -211,6 +213,7 @@ export function createEditorExtensions(
     // linkOnPaste relies on Link's handlePaste plugin firing first;
     // markdownPaste's handlePaste is a catch-all that returns true.
     LinkExtension,
+    ...(options.enableLocalPathLinks ? [LocalPathLinksExtension] : []),
     ImageExtension,
     // renderWrapper wraps the table in `<div class="tableWrapper">` (the same
     // wrapper the resizable NodeView emits), which prose.css styles with

@@ -25,6 +25,7 @@ import { useT } from "../i18n";
 import { openLink, isMentionHref } from "./utils/link-handler";
 import { useEditorOverlayOwner } from "./overlay-owner";
 import { useOpenAttachmentLink } from "./use-open-attachment-link";
+import { editorLocalPath } from "./extensions/local-path-links";
 
 function truncateUrl(url: string, max = 48): string {
   if (url.length <= max) return url;
@@ -69,7 +70,7 @@ function useLinkHover(containerRef: React.RefObject<HTMLElement | null>, disable
     const onMouseOver = (e: MouseEvent) => {
       const target = e.target as HTMLElement;
       const link = target.closest("a") as HTMLAnchorElement | null;
-      if (!link) return;
+      if (!link || editorLocalPath(link)) return;
       const href = link.getAttribute("href");
       if (!href || isMentionHref(href)) return;
       // Mention chips render as <a class="issue-mention"> / <a

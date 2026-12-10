@@ -99,7 +99,8 @@ export function useLocalPathActions() {
       // workspace from asking the shell to mount the shared volume at all.
       cancelHandoff.current?.();
       cancelHandoff.current = null;
-      const result = await openLocalPath(path, { allowNasMount: nasEnabled });
+      const allowNasMount = nasEnabled && (path.startsWith("/Volumes/") || path.startsWith("\\\\"));
+      const result = await openLocalPath(path, { allowNasMount });
       if (result.ok) return;
       // `not_found` is the unmounted-volume case and `untrusted_host` the one
       // the shell's own whitelist refused: the value is still correct for the

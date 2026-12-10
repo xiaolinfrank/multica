@@ -8,27 +8,15 @@
  * forgets. So detection happens here, on the reader's side: the renderer finds
  * the path in the prose and turns it into an affordance that opens the folder.
  *
- * Scope is deliberately narrow — only paths rooted at a place that is, by
- * convention, a mounted volume rather than a machine-local directory:
- *
- *   - `/Volumes/…`            macOS mounts every external and network volume here
- *   - `/mnt/…`, `/media/…`    the Linux equivalents
- *   - `\\host\share\…`        Windows UNC
- *   - `Z:\…` / `Z:/…`         a Windows drive letter, which is how a mapped share appears
- *
- * A bare `/etc/hosts` or `/usr/local/bin` stays plain text. Those are paths on
- * whichever machine wrote the sentence, so an "open" button next to one would
- * point at something the reader does not have; the mount roots above are the
- * shapes that mean "somewhere both of us can reach".
- *
- * Paths are delimited by whitespace, which is the one rule prose can enforce:
- * a directory name containing a space cannot be told apart from the sentence
- * around it, so such a path links only up to the space. The project property
- * renders its stored value verbatim and is unaffected.
+ * Bare paths use recognizable filesystem roots so that app routes stay web
+ * links. Inline code and Markdown destinations can delimit paths with spaces.
+ * A file URL explicitly identifies an absolute path at any root.
  */
 
+import type { Parent, Root } from 'mdast'
 import {
   findCodeRanges,
+  findHtmlTagRanges,
   findMarkdownLinkRanges,
   isInsideCode,
   rangesOverlap,
@@ -41,17 +29,17 @@ export const LOCAL_PATH_PROTOCOL = 'localpath'
 
 const HREF_PREFIX = `${LOCAL_PATH_PROTOCOL}://`
 
-/** Mount roots, as an alternation reused by both the scanner and the cheap
- *  pre-test. Written as source text rather than a RegExp so the two cannot
- *  drift. */
-const MOUNT_ROOT_SOURCE = [
-  String.raw`\/(?:Volumes|mnt|media)\/`,
+const PATH_ROOT_SOURCE = [
+  String.raw`\/(?:Volumes|mnt|media|Users|home|tmp|private|var|Applications|Library)\/`,
+  String.raw`~\/`,
   String.raw`\\\\[^\s\\\/]+\\`,
   String.raw`[A-Za-z]:[\\\/]`,
 ].join('|')
 
-/** Cheap early-out so the common case (no path anywhere) costs one scan. */
-const HAS_MOUNT_ROOT = new RegExp(MOUNT_ROOT_SOURCE)
+const FILE_URL_ROOT = String.raw`file:\/\/(?:localhost)?\/(?:[A-Za-z]:\/)?`
+const HAS_PATH_ROOT = new RegExp(`${FILE_URL_ROOT}|${PATH_ROOT_SOURCE}`, 'i')
+const PATH_AT_START = new RegExp(`^(?:${PATH_ROOT_SOURCE})(?=.)`)
+const CONTROL_CHARACTERS = /\p{Cc}/u
 
 /**
  * Characters a path may run through, as an exclusion set.
@@ -73,12 +61,12 @@ const PATH_RUN =
   `[^\\s<>"'\`|*?\\[\\]:\u3000\u3001\u3002\u2026\u300c\u300d\u300e\u300f\uff01\uff0c\uff1a\uff1b\uff1f]+`
 
 /**
- * A mount root followed by a run of path characters.
+ * A filesystem root followed by a run of path characters.
  *
  * The lookbehind rejects a preceding character that would make this the middle
  * of a longer token rather than the start of a path: a word character, another
  * separator, or the punctuation that glues a URL together. That is what keeps
- * `https://example.com/Volumes/x` and `~/Volumes/x` out while letting through
+ * `https://example.com/Volumes/x` out while letting through
  * every way prose actually introduces a path — after a space, a bracket, a
  * markdown delimiter, or a colon with no space after it — the last of which is
  * how a Chinese sentence introduces one, since full-width punctuation carries
@@ -88,8 +76,8 @@ const PATH_RUN =
  * The run itself is defined by PATH_RUN below.
  */
 const LOCAL_PATH_RE = new RegExp(
-  `(?<![\\w/\\\\.\\-~%@])((${MOUNT_ROOT_SOURCE})${PATH_RUN})`,
-  'g'
+  `(?<![\\w/\\\\.\\-~%@=?&#])((${FILE_URL_ROOT}|${PATH_ROOT_SOURCE})${PATH_RUN})`,
+  'gi'
 )
 
 /**
@@ -146,7 +134,63 @@ function trimSentenceTail(raw: string): string {
 
 /** True when the text might contain a path worth scanning for. */
 export function hasLocalPath(text: string): boolean {
-  return HAS_MOUNT_ROOT.test(text)
+  return HAS_PATH_ROOT.test(text)
+}
+
+/** Read a delimited path, preserving literal percent signs outside file URLs. */
+export function localPathFromText(text: string): string | null {
+  const value = text.trim()
+  if (CONTROL_CHARACTERS.test(value)) return null
+  if (!/^file:/i.test(value)) return PATH_AT_START.test(value) ? value : null
+
+  const match = /^file:\/\/(?:localhost)?(\/[^?#]+)(?:[?#].*)?$/i.exec(value)
+  if (!match?.[1]) return null
+  try {
+    const path = decodeURIComponent(match[1])
+    if (!/^\/[^/\\]/.test(path) || CONTROL_CHARACTERS.test(path)) return null
+    return /^\/[a-z]:[/\\]/i.test(path) ? path.slice(1) : path
+  } catch {
+    return null
+  }
+}
+
+/** Markdown destinations may have percent-encoded path segments. */
+export function localPathFromDestination(href: string): string | null {
+  if (/^file:/i.test(href)) return localPathFromText(href)
+  try {
+    return localPathFromText(decodeURIComponent(href))
+  } catch {
+    return localPathFromText(href)
+  }
+}
+
+const UNQUOTED_LINK = /^\[([^[\]\r\n]+)\]\(([^<>\r\n]+)\)$/
+const MARKDOWN_LINK_TITLE = /[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\))$/
+
+/** Find paths in prose, including link destinations written with literal spaces. */
+export function findLocalPathsInText(text: string): Array<{ start: number; end: number; text: string; path: string }> {
+  if (!hasLocalPath(text)) return []
+  const linkRanges = findMarkdownLinkRanges(text)
+  const paths = []
+  for (const range of linkRanges) {
+    const match = UNQUOTED_LINK.exec(text.slice(range.start, range.end))
+    if (!match) continue
+    const destination = match[2]!.trim()
+    if (!/[ \t]/.test(destination) || MARKDOWN_LINK_TITLE.test(destination)) continue
+    const path = localPathFromDestination(destination)
+    if (path) paths.push({ ...range, text: match[1]!, path })
+  }
+  for (const match of text.matchAll(LOCAL_PATH_RE)) {
+    const raw = match[1]!
+    const root = match[2]!
+    const label = trimSentenceTail(raw)
+    if (label.length <= root.length) continue
+    const range = { start: match.index, end: match.index + label.length }
+    if (linkRanges.some(existing => rangesOverlap(range, existing))) continue
+    const path = localPathFromText(label)
+    if (path) paths.push({ ...range, text: label, path })
+  }
+  return paths.sort((a, b) => a.start - b.start)
 }
 
 /**
@@ -185,7 +229,7 @@ export function localPathFromHref(href: string | null | undefined): string | nul
 }
 
 /**
- * Rewrite bare mount-rooted paths into markdown links carrying the
+ * Rewrite bare filesystem paths into markdown links carrying the
  * `localpath://` scheme.
  *
  * Runs BEFORE `preprocessLinks`: that pass has its own file-path detector
@@ -200,38 +244,46 @@ export function localPathFromHref(href: string | null | undefined): string | nul
  * never typed.
  */
 export function preprocessLocalPaths(text: string): string {
-  if (!text || !HAS_MOUNT_ROOT.test(text)) return text
+  const paths = findLocalPathsInText(text)
+  if (paths.length === 0) return text
 
   const codeRanges = findCodeRanges(text)
-  const linkRanges = findMarkdownLinkRanges(text)
+  const htmlRanges = findHtmlTagRanges(text, codeRanges)
 
-  LOCAL_PATH_RE.lastIndex = 0
   let result = ''
   let lastIndex = 0
-  let match: RegExpExecArray | null
+  for (const match of paths) {
+    if (isInsideCode(match.start, codeRanges)) continue
+    if (htmlRanges.some((range) => rangesOverlap(match, range))) continue
 
-  while ((match = LOCAL_PATH_RE.exec(text)) !== null) {
-    const raw = match[1]
-    const root = match[2]
-    if (!raw || !root) continue
-
-    const start = match.index
-    const path = trimSentenceTail(raw)
-    // Nothing but the mount root survived the trim ("see /Volumes/."), so there
-    // is no directory being named here.
-    if (path.length <= root.length) continue
-    const end = start + path.length
-    const range = { start, end }
-
-    if (isInsideCode(start, codeRanges)) continue
-    if (linkRanges.some((r) => rangesOverlap(range, r))) continue
-
-    result += text.slice(lastIndex, start)
-    result += `[${path}](${localPathHref(path)})`
-    lastIndex = end
+    const label = match.text.replace(/[\\[\]_*~]/g, '\\$&')
+    result += `${text.slice(lastIndex, match.start)}[${label}](${localPathHref(match.path)})`
+    lastIndex = match.end
   }
 
   if (lastIndex === 0) return text
   result += text.slice(lastIndex)
   return result
+}
+
+/** Map existing Markdown links and standalone inline-code paths before sanitize. */
+export function remarkLocalPathLinks() {
+  return (tree: Root) => {
+    const pending: Parent[] = [tree]
+    while (pending.length > 0) {
+      const parent = pending.pop()!
+      for (let index = 0; index < parent.children.length; index++) {
+        const node = parent.children[index]!
+        if (node.type === 'link' || node.type === 'definition') {
+          const path = localPathFromDestination(node.url)
+          if (path) node.url = localPathHref(path)
+        } else if (node.type === 'inlineCode') {
+          const path = localPathFromText(node.value)
+          if (path) parent.children[index] = { type: 'link', url: localPathHref(path), children: [node], position: node.position }
+        } else if (node.type !== 'linkReference' && 'children' in node) {
+          pending.push(node)
+        }
+      }
+    }
+  }
 }

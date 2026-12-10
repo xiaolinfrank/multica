@@ -9,7 +9,7 @@ vi.mock("electron", () => ({
 }));
 
 import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { shell } from "electron";
 import { openLocalPathSafely } from "./local-path";
@@ -47,6 +47,11 @@ beforeEach(() => {
 });
 
 describe("openLocalPathSafely", () => {
+  it("expands the current user's home path", async () => {
+    await expect(openLocalPathSafely("~/")).resolves.toEqual({ ok: true, action: "opened" });
+    expect(shell.openPath).toHaveBeenCalledWith(await realpath(homedir()));
+  });
+
   it("opens a plain directory in the file manager", async () => {
     await expect(openLocalPathSafely(directory)).resolves.toEqual({
       ok: true,
@@ -150,7 +155,7 @@ describe("openLocalPathSafely", () => {
   const refused: Array<[unknown, string]> = [
     ["relative/path", "a relative path"],
     ["./report", "an explicitly relative path"],
-    ["~/Documents", "a home-relative path"],
+    ["~other/Documents", "another user's home path"],
     ["", "an empty string"],
     ["   ", "whitespace"],
     ["/Volumes/share/\u0000etc", "an embedded NUL"],
