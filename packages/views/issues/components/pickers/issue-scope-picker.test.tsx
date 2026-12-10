@@ -6,7 +6,7 @@
  * and project; a module or project clears the levels below it).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { setApiInstance } from "@multica/core/api";
 import type { ApiClient } from "@multica/core/api/client";
@@ -539,5 +539,320 @@ describe("IssueScopePicker", () => {
     const mod01 = await screen.findByRole("button", { name: "01.01 回顾性队列" });
     const mod02 = screen.getByRole("button", { name: "01.02 前瞻性队列" });
     expect(mod01.compareDocumentPosition(mod02) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  describe("locating and highlighting the current ownership on open", () => {
+    /** Stub layout geometry for the tree scroll container and its buttons so
+     *  scrollTop positioning can be verified deterministically in jsdom. */
+    function mockTreeGeometry(
+      offsetsByLocate: Record<string, number>,
+      { viewHeight = 320, scrollHeight = 960, rowHeight = 28 } = {},
+    ) {
+      const originalClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+      const originalScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+      const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+
+      Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.hasAttribute("data-scope-tree-list") ? viewHeight : 0;
+        },
+      });
+      Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.hasAttribute("data-scope-tree-list") ? scrollHeight : 0;
+        },
+      });
+      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement): DOMRect {
+        if (this.hasAttribute("data-scope-tree-list")) {
+          return DOMRect.fromRect({ x: 0, y: 100, width: 320, height: viewHeight });
+        }
+        const locate = this.getAttribute("data-scope-locate");
+        if (locate && locate in offsetsByLocate) {
+          const list = this.closest<HTMLElement>("[data-scope-tree-list]");
+          const scrollTop = list?.scrollTop ?? 0;
+          return DOMRect.fromRect({
+            x: 0,
+            y: 100 + offsetsByLocate[locate]! - scrollTop,
+            width: 280,
+            height: rowHeight,
+          });
+        }
+        return originalGetBoundingClientRect.call(this);
+      };
+
+      return () => {
+        if (originalClientHeight) {
+          Object.defineProperty(HTMLElement.prototype, "clientHeight", originalClientHeight);
+        } else {
+          delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+        }
+        if (originalScrollHeight) {
+          Object.defineProperty(HTMLElement.prototype, "scrollHeight", originalScrollHeight);
+        } else {
+          delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+        }
+        HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+      };
+    }
+
+    it("scrolls to the selected work item after the plan loads and highlights only that row", async () => {
+      let resolvePlan!: (value: ReturnType<typeof planData>) => void;
+      const planPromise = new Promise<ReturnType<typeof planData>>((resolve) => {
+        resolvePlan = resolve;
+      });
+      const nativeScrollIntoView = vi.fn();
+      const originalScrollIntoView = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = nativeScrollIntoView;
+
+      const restoreGeometry = mockTreeGeometry({
+        project: 220,
+        module: 360,
+        "work-item": 540,
+      });
+
+      try {
+        setApiInstance({
+          listProjects: async () => ({ projects: [project], total: 1 }),
+          listModules: async () => ({ modules, total: modules.length }),
+          getCockpitPlan: () => planPromise,
+          searchCockpitScopeNodes: async () => ({
+            workspace_id: "ws-1",
+            scope: { project_id: null, module_id: null, q: "", eligible: true },
+            items: [workItem],
+            total: 1,
+            filtered_total: 1,
+            next_cursor: null,
+          }),
+        } as unknown as ApiClient);
+
+        show(
+          vi.fn(),
+          { project_id: PROJECT_ID, module_id: MODULE_ID, work_item_id: WORK_ITEM_ID },
+          { workItemLabel: "01.02.01 Interface draft" },
+        );
+
+        fireEvent.click(
+          await screen.findByRole("button", { name: "Programme / 01.02 Docking / 01.02.01 Interface draft" }),
+        );
+
+        const list = document.querySelector<HTMLElement>("[data-scope-tree-list]")!;
+        expect(list).toBeTruthy();
+
+        // While the plan is still loading, scroll provisionally to the parent module near the top
+        // so the branch and its loading status are visible instead of the top of the tree.
+        await waitFor(() => {
+          expect(list.scrollTop).toBe(360 - 48);
+        });
+
+        resolvePlan(planData());
+
+        const selectedWorkItem = await screen.findByRole("button", { name: "01.02.01 Interface draft" });
+        const siblingWorkItem = screen.getByRole("button", { name: "01.02.02 Cohort handover" });
+        const parentModule = screen.getByRole("button", { name: "01.02 Docking" });
+        const parentProject = screen.getByRole("button", { name: "Programme" });
+
+        // Centers the work item (offset 540, height 28) inside the 320px scroll box:
+        // 540 - (320 - 28) / 2 = 394.
+        await waitFor(() => {
+          expect(list.scrollTop).toBe(394);
+        });
+        expect(selectedWorkItem).toHaveAttribute("aria-pressed", "true");
+        expect(siblingWorkItem).toHaveAttribute("aria-pressed", "false");
+        expect(parentModule).toHaveAttribute("aria-pressed", "false");
+        expect(parentProject).toHaveAttribute("aria-pressed", "false");
+        // Never calls native scrollIntoView, which would scroll outer page/shell ancestors.
+        expect(nativeScrollIntoView).not.toHaveBeenCalled();
+      } finally {
+        restoreGeometry();
+        Element.prototype.scrollIntoView = originalScrollIntoView;
+      }
+    });
+
+    it("stops auto-scrolling once the user scrolls manually while the plan is loading", async () => {
+      let resolvePlan!: (value: ReturnType<typeof planData>) => void;
+      const planPromise = new Promise<ReturnType<typeof planData>>((resolve) => {
+        resolvePlan = resolve;
+      });
+      const restoreGeometry = mockTreeGeometry({
+        project: 220,
+        module: 360,
+        "work-item": 540,
+      });
+
+      try {
+        setApiInstance({
+          listProjects: async () => ({ projects: [project], total: 1 }),
+          listModules: async () => ({ modules, total: modules.length }),
+          getCockpitPlan: () => planPromise,
+        } as unknown as ApiClient);
+
+        show(
+          vi.fn(),
+          { project_id: PROJECT_ID, module_id: MODULE_ID, work_item_id: WORK_ITEM_ID },
+          { workItemLabel: "01.02.01 Interface draft" },
+        );
+
+        fireEvent.click(
+          await screen.findByRole("button", { name: "Programme / 01.02 Docking / 01.02.01 Interface draft" }),
+        );
+
+        const list = document.querySelector<HTMLElement>("[data-scope-tree-list]")!;
+        await waitFor(() => {
+          expect(list.scrollTop).toBe(360 - 48);
+        });
+
+        // User scrolls back toward the top before the plan settles.
+        fireEvent.wheel(list, { deltaY: -120 });
+        list.scrollTop = 24;
+
+        resolvePlan(planData());
+        await screen.findByRole("button", { name: "01.02.01 Interface draft" });
+
+        expect(list.scrollTop).toBe(24);
+      } finally {
+        restoreGeometry();
+      }
+    });
+
+    it("re-expands and re-locates the current selection after collapsing, closing, and reopening", async () => {
+      const restoreGeometry = mockTreeGeometry({
+        project: 220,
+        module: 360,
+        "work-item": 540,
+      });
+
+      try {
+        show(
+          vi.fn(),
+          { project_id: PROJECT_ID, module_id: MODULE_ID, work_item_id: WORK_ITEM_ID },
+          { workItemLabel: "01.02.01 Interface draft" },
+        );
+
+        const trigger = await screen.findByRole("button", {
+          name: "Programme / 01.02 Docking / 01.02.01 Interface draft",
+        });
+        fireEvent.click(trigger);
+        await screen.findByRole("button", { name: "01.02.01 Interface draft" });
+
+        // Collapse the project and close the popover.
+        fireEvent.click(screen.getByRole("button", { name: "Toggle project Programme" }));
+        expect(screen.queryByRole("button", { name: "01.02.01 Interface draft" })).toBeNull();
+        fireEvent.click(trigger);
+        await waitFor(() => {
+          expect(document.querySelector("[data-scope-tree-list]")).toBeNull();
+        });
+
+        // Reopen: the selected branch re-expands and scrolls back to the selected work item.
+        fireEvent.click(trigger);
+        const reopenedItem = await screen.findByRole("button", { name: "01.02.01 Interface draft" });
+        const reopenedList = document.querySelector<HTMLElement>("[data-scope-tree-list]")!;
+        await waitFor(() => {
+          expect(reopenedList.scrollTop).toBe(394);
+        });
+        expect(reopenedItem).toHaveAttribute("aria-pressed", "true");
+      } finally {
+        restoreGeometry();
+      }
+    });
+
+    it("expands and scrolls to a module-only selection even when project_id is omitted", async () => {
+      const restoreGeometry = mockTreeGeometry({
+        project: 220,
+        module: 420,
+      });
+
+      try {
+        show(vi.fn(), { project_id: null, module_id: MODULE_ID, work_item_id: null });
+
+        const trigger = await screen.findByRole("button", { name: "Programme / 01.02 Docking" });
+        fireEvent.click(trigger);
+
+        const moduleRow = await screen.findByRole("button", { name: "01.02 Docking" });
+        const list = document.querySelector<HTMLElement>("[data-scope-tree-list]")!;
+        // 420 - (320 - 28) / 2 = 274.
+        await waitFor(() => {
+          expect(list.scrollTop).toBe(274);
+        });
+        expect(moduleRow).toHaveAttribute("aria-pressed", "true");
+        expect(screen.getByRole("button", { name: "Programme" })).toHaveAttribute("aria-pressed", "false");
+      } finally {
+        restoreGeometry();
+      }
+    });
+
+    it("scrolls to and highlights a project-only selection", async () => {
+      const restoreGeometry = mockTreeGeometry({
+        project: 500,
+      });
+
+      try {
+        show(vi.fn(), { project_id: PROJECT_ID, module_id: null, work_item_id: null });
+
+        fireEvent.click(await screen.findByRole("button", { name: "Programme" }));
+
+        const list = document.querySelector<HTMLElement>("[data-scope-tree-list]")!;
+        // 500 - (320 - 28) / 2 = 354.
+        await waitFor(() => {
+          expect(list.scrollTop).toBe(354);
+        });
+        expect(screen.getAllByRole("button", { name: "Programme" }).at(-1)).toHaveAttribute("aria-pressed", "true");
+      } finally {
+        restoreGeometry();
+      }
+    });
+
+    it("marks the currently selected work item in search results too", async () => {
+      show(
+        vi.fn(),
+        { project_id: PROJECT_ID, module_id: MODULE_ID, work_item_id: WORK_ITEM_ID },
+        { workItemLabel: "01.02.01 Interface draft" },
+      );
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Programme / 01.02 Docking / 01.02.01 Interface draft" }),
+      );
+      fireEvent.change(screen.getByRole("textbox", { name: "Search work items..." }), {
+        target: { value: "Interface" },
+      });
+
+      const list = document.querySelector<HTMLElement>("[data-scope-tree-list]")!;
+      const match = await within(list).findByRole("button", { name: /01\.02\.01 Interface draft/ });
+      expect(match).toHaveAttribute("aria-pressed", "true");
+    });
+
+    it("keeps mixed batch pickers collapsed with no pressed rows or auto-scroll", async () => {
+      const restoreGeometry = mockTreeGeometry({
+        project: 500,
+        module: 540,
+        "work-item": 580,
+      });
+
+      try {
+        renderWithI18n(
+          <QueryClientProvider client={queryClient}>
+            <IssueScopePicker
+              wsId="ws-1"
+              mixed
+              value={{ project_id: PROJECT_ID, module_id: MODULE_ID, work_item_id: WORK_ITEM_ID }}
+              onUpdate={vi.fn()}
+            />
+          </QueryClientProvider>,
+        );
+
+        fireEvent.click(
+          await screen.findByRole("button", { name: /Programme/ }),
+        );
+
+        const list = document.querySelector<HTMLElement>("[data-scope-tree-list]")!;
+        expect(list.scrollTop).toBe(0);
+        expect(screen.queryByRole("button", { name: "01.02 Docking" })).toBeNull();
+        expect(screen.getByRole("button", { name: "No ownership" })).toHaveAttribute("aria-pressed", "false");
+        expect(screen.getByRole("button", { name: "Programme" })).toHaveAttribute("aria-pressed", "false");
+      } finally {
+        restoreGeometry();
+      }
+    });
   });
 });

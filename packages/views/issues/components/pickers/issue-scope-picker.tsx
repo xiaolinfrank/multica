@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Blocks, ChevronRight, FolderKanban, ListTree } from "@multica/ui/icons";
+import { Blocks, Check, ChevronRight, FolderKanban, ListTree } from "@multica/ui/icons";
 import { projectListOptions } from "@multica/core/projects/queries";
 import { formatModuleTitle, formatProjectTitle, sortByCode } from "@multica/core/projects/coded-title";
 import { moduleListOptions } from "@multica/core/modules/queries";
@@ -52,11 +52,71 @@ function useSelectedWorkItem(workItemId: string | null, wsId: string) {
     ...cockpitNodeDetailOptions(wsId, workItemId ?? "", EMPTY_COCKPIT_SCOPE),
     enabled: Boolean(workItemId),
   });
-  return useMemo(() => {
+  const item = useMemo(() => {
     const node = query.data?.node;
     if (!node) return null;
-    return { code: node.code, name: node.name };
+    return {
+      code: node.code,
+      name: node.name,
+      projectId: query.data?.binding?.project_id ?? node.project_id ?? null,
+      moduleId: query.data?.binding?.module_id ?? node.module_id ?? null,
+    };
   }, [query.data]);
+  return { item, isPending: Boolean(workItemId) && query.isPending };
+}
+
+function offsetTopWithin(target: HTMLElement, container: HTMLElement): number | null {
+  let top = 0;
+  let current: HTMLElement | null = target;
+  while (current && current !== container) {
+    top += current.offsetTop;
+    current = current.offsetParent instanceof HTMLElement ? current.offsetParent : null;
+  }
+  return current === container ? top : null;
+}
+
+/**
+ * Scroll `target` into view inside `container` by driving `container.scrollTop`
+ * directly instead of native `scrollIntoView`, which propagates to outer page
+ * and desktop shell scroll containers.
+ * Returns `true` when layout metrics were available to position (or confirm no
+ * scroll was needed), and `false` when the container has not been laid out yet.
+ */
+function scrollTargetIntoContainer(
+  container: HTMLElement,
+  target: HTMLElement,
+  align: "center" | "top" = "center",
+): boolean {
+  const containerRect = container.getBoundingClientRect();
+  const targetRect = target.getBoundingClientRect();
+  const offsetTop = offsetTopWithin(target, container);
+
+  let top: number;
+  let height: number;
+  if (offsetTop !== null) {
+    top = offsetTop;
+    height = target.offsetHeight;
+  } else if (containerRect.height > 0 && targetRect.height > 0) {
+    const scale = container.clientHeight > 0 ? containerRect.height / container.clientHeight : 1;
+    top = (targetRect.top - containerRect.top) / scale + container.scrollTop;
+    height = targetRect.height / scale;
+  } else {
+    return false;
+  }
+
+  const viewHeight = container.clientHeight || containerRect.height;
+  if (viewHeight <= 0) return false;
+
+  const maxScroll = Math.max(0, container.scrollHeight - viewHeight);
+  if (maxScroll <= 0) return true;
+
+  const desiredTop =
+    align === "top"
+      ? top - Math.min(48, viewHeight * 0.2)
+      : top - (viewHeight - height) / 2;
+
+  container.scrollTop = Math.max(0, Math.min(maxScroll, desiredTop));
+  return true;
 }
 
 /**
@@ -127,28 +187,76 @@ export function IssueScopePicker({
   const constrainedProjectId = scopeConstraint?.projectId ?? null;
   const constrainedModuleId = scopeConstraint?.moduleId ?? null;
 
-  const { data: allProjects = [] } = useQuery(projectListOptions(wsId));
+  const { data: allProjects = [], isPending: projectsPending } = useQuery(projectListOptions(wsId));
   const projects = useMemo(
     () => sortByCode(constrainedProjectId ? allProjects.filter((project) => project.id === constrainedProjectId) : allProjects),
     [allProjects, constrainedProjectId],
   );
-  const [expandedProject, setExpandedProject] = useState<string | null>(
-    mixed ? constrainedProjectId : (value.project_id ?? constrainedProjectId),
-  );
-  const [expandedModule, setExpandedModule] = useState<string | null>(
-    mixed ? constrainedModuleId : (value.module_id ?? constrainedModuleId),
-  );
+  // The trigger names the module even when its project is not the expanded
+  // one — read the whole workspace list for the label and initial tree path.
+  const { data: allModules = [], isPending: allModulesPending } = useQuery(moduleListOptions(wsId));
+  const needsWorkItemDetail =
+    workItemLabel == null || (open && Boolean(value.work_item_id) && (!value.project_id || !value.module_id));
+  const resolvedWorkItem = useSelectedWorkItem(needsWorkItemDetail ? value.work_item_id : null, wsId);
+  const selectedWorkItem = workItemLabel != null
+    ? { code: "", name: workItemLabel }
+    : resolvedWorkItem.item;
+  const selectedModule = value.module_id
+    ? allModules.find((module) => module.id === value.module_id)
+    : undefined;
+  const selectedWorkItemId = mixed ? null : value.work_item_id;
+  const selectedModuleId = mixed ? null : (value.module_id ?? resolvedWorkItem.item?.moduleId ?? null);
+  const selectedProjectId = mixed
+    ? null
+    : (value.project_id ?? selectedModule?.project_id ?? resolvedWorkItem.item?.projectId ?? null);
+  const initialExpandedProject = mixed ? constrainedProjectId : (constrainedProjectId ?? selectedProjectId);
+  const initialExpandedModule = mixed
+    ? constrainedModuleId
+    : constrainedModuleId
+      ?? (constrainedProjectId && selectedProjectId && constrainedProjectId !== selectedProjectId
+        ? null
+        : selectedModuleId);
+
+  const [expandedProject, setExpandedProject] = useState<string | null>(initialExpandedProject);
+  const [expandedModule, setExpandedModule] = useState<string | null>(initialExpandedModule);
   const [text, setText] = useState("");
   const query = text.trim();
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const locateSessionRef = useRef<{
+    done: boolean;
+    provisionalKey: string | null;
+    userNavigated: boolean;
+  }>({ done: true, provisionalKey: null, userNavigated: false });
 
-  // Reopen on the selection: the tree should show where the issue is now.
-  useEffect(() => {
-    if (!open) return;
-    setExpandedProject(mixed ? constrainedProjectId : (constrainedProjectId ?? value.project_id));
-    setExpandedModule(mixed ? constrainedModuleId : (constrainedModuleId ?? value.module_id));
-  }, [open, mixed, value.project_id, value.module_id, constrainedProjectId, constrainedModuleId]);
+  const cancelLocate = useCallback(() => {
+    locateSessionRef.current.userNavigated = true;
+    locateSessionRef.current.done = true;
+  }, []);
 
-  const { data: modules = [] } = useQuery({
+  // Reopen on the selection: the tree should show where the issue is now,
+  // including when a seeded module or work item resolves its parent asynchronously.
+  useLayoutEffect(() => {
+    if (!open) {
+      wasOpenRef.current = false;
+      locateSessionRef.current = { done: true, provisionalKey: null, userNavigated: false };
+      return;
+    }
+    const justOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    if (justOpened) {
+      locateSessionRef.current = { done: false, provisionalKey: null, userNavigated: false };
+      setExpandedProject(initialExpandedProject);
+      setExpandedModule(initialExpandedModule);
+      return;
+    }
+    if (!locateSessionRef.current.userNavigated && !locateSessionRef.current.done) {
+      setExpandedProject(initialExpandedProject);
+      setExpandedModule(initialExpandedModule);
+    }
+  }, [open, initialExpandedProject, initialExpandedModule]);
+
+  const { data: modules = [], isPending: modulesPending } = useQuery({
     ...moduleListOptions(wsId, expandedProject ?? undefined),
     enabled: open && expandedProject !== null && query === "",
   });
@@ -202,6 +310,120 @@ export function IssueScopePicker({
       }));
   }, [plan.data, expandedProject, expandedModule]);
 
+  const projectInScope = !constrainedProjectId || !selectedProjectId || constrainedProjectId === selectedProjectId;
+  const moduleInScope = projectInScope && (!constrainedModuleId || !selectedModuleId || constrainedModuleId === selectedModuleId);
+  const locateKind: "work-item" | "module" | "project" | null = mixed || !projectInScope
+    ? null
+    : selectedWorkItemId && moduleInScope
+      ? "work-item"
+      : selectedModuleId && moduleInScope
+        ? "module"
+        : selectedProjectId
+          ? "project"
+          : null;
+
+  // Scroll the tree list to the current selection on open. Runs once per open
+  // session (with a provisional scroll to the parent module/project while work
+  // items load) and stops as soon as the user scrolls, toggles, or searches.
+  useLayoutEffect(() => {
+    if (!open || !listEl || searchMode) return;
+    if (locateSessionRef.current.done || locateSessionRef.current.userNavigated) return;
+    if (!locateKind) {
+      locateSessionRef.current.done = true;
+      return;
+    }
+
+    // Wait until the open effect's expansion update has committed to the DOM.
+    if (initialExpandedProject !== null && expandedProject !== initialExpandedProject) return;
+    if (
+      (locateKind === "work-item" || locateKind === "module") &&
+      initialExpandedModule !== null &&
+      expandedModule !== initialExpandedModule
+    ) {
+      return;
+    }
+
+    let rafId: number | null = null;
+    const positionTarget = (target: HTMLElement, align: "center" | "top", onPositioned: () => void) => {
+      if (scrollTargetIntoContainer(listEl, target, align)) {
+        onPositioned();
+        return;
+      }
+      // If the portal popup has not finished its initial layout pass yet,
+      // retry on the next animation frame before finalizing.
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (locateSessionRef.current.done || locateSessionRef.current.userNavigated) return;
+        scrollTargetIntoContainer(listEl, target, align);
+        onPositioned();
+      });
+    };
+
+    const exactTarget = listEl.querySelector<HTMLElement>(`[data-scope-locate="${locateKind}"]`);
+    if (exactTarget) {
+      positionTarget(exactTarget, "center", () => {
+        locateSessionRef.current.done = true;
+      });
+      return () => {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+      };
+    }
+
+    const waitingForWorkItemMeta =
+      Boolean(selectedWorkItemId) && (!selectedProjectId || !selectedModuleId) && resolvedWorkItem.isPending;
+    const waitingForProjects = projectsPending;
+    const waitingForModules =
+      (locateKind === "module" || locateKind === "work-item") &&
+      (allModulesPending || (expandedProject !== null && modulesPending));
+    const waitingForPlan =
+      locateKind === "work-item" &&
+      expandedModule !== null &&
+      plan.isPending;
+    const stillLoading = waitingForWorkItemMeta || waitingForProjects || waitingForModules || waitingForPlan;
+
+    const fallbackEl =
+      (locateKind === "work-item"
+        ? listEl.querySelector<HTMLElement>('[data-scope-locate="module"]')
+        : null) ??
+      listEl.querySelector<HTMLElement>('[data-scope-locate="project"]');
+
+    if (fallbackEl) {
+      const key = fallbackEl.dataset.scopeLocate ?? null;
+      if (locateSessionRef.current.provisionalKey !== key || !stillLoading) {
+        positionTarget(fallbackEl, stillLoading ? "top" : "center", () => {
+          locateSessionRef.current.provisionalKey = key;
+          if (!stillLoading) locateSessionRef.current.done = true;
+        });
+      }
+    } else if (!stillLoading) {
+      locateSessionRef.current.done = true;
+    }
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [
+    open,
+    listEl,
+    searchMode,
+    locateKind,
+    initialExpandedProject,
+    initialExpandedModule,
+    expandedProject,
+    expandedModule,
+    selectedProjectId,
+    selectedModuleId,
+    selectedWorkItemId,
+    resolvedWorkItem.isPending,
+    projectsPending,
+    allModulesPending,
+    modulesPending,
+    plan.isPending,
+    projects,
+    visibleModules,
+    planItems,
+  ]);
+
   // Search is the one list without a plan to order it: the server selector
   // matches across the whole workspace. It grows a page at a time — "more"
   // appends rather than replacing what is on screen.
@@ -233,19 +455,10 @@ export function IssueScopePicker({
     () => new Map(allProjects.map((project) => [project.id, project])),
     [allProjects],
   );
-  const resolvedWorkItem = useSelectedWorkItem(workItemLabel != null ? null : value.work_item_id, wsId);
-  const selectedWorkItem = workItemLabel != null
-    ? { code: "", name: workItemLabel }
-    : resolvedWorkItem;
-  // The trigger names the module even when its project is not the expanded
-  // one — read the whole workspace list for the label only.
-  const { data: allModules = [] } = useQuery(moduleListOptions(wsId));
-  const selectedModule = value.module_id
-    ? allModules.find((module) => module.id === value.module_id)
-    : undefined;
   // A module names its project, and a seeded value may carry only the module
   // (the project page's "+" does). The path still reads in full.
-  const effectiveProjectId = value.project_id ?? selectedModule?.project_id ?? constrainedProjectId ?? null;
+  const effectiveProjectId =
+    value.project_id ?? selectedModule?.project_id ?? resolvedWorkItem.item?.projectId ?? constrainedProjectId ?? null;
   const selectedProject = effectiveProjectId ? projectById.get(effectiveProjectId) : undefined;
 
   const commit = (next: IssueScopeValue) => {
@@ -368,7 +581,10 @@ export function IssueScopePicker({
           spellCheck={false}
           aria-label={t(($) => $.pickers.scope.search)}
           placeholder={t(($) => $.pickers.scope.search)}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            cancelLocate();
+            setText(event.target.value);
+          }}
         />
         {restriction ? (
           <div className="text-caption">{restriction}</div>
@@ -378,17 +594,27 @@ export function IssueScopePicker({
             type="button"
             variant="ghost"
             size="sm"
-            className="w-full justify-start text-muted-foreground"
+            aria-pressed={!mixed && !hasValue}
+            className={`w-full justify-start ${!mixed && !hasValue ? "bg-accent font-medium text-foreground" : "text-muted-foreground"}`}
             onClick={() => commit(EMPTY_ISSUE_SCOPE)}
           >
-            {t(($) => $.pickers.scope.none)}
+            <span>{t(($) => $.pickers.scope.none)}</span>
+            {!mixed && !hasValue ? <Check className="ml-auto size-3.5 shrink-0 text-foreground" aria-hidden="true" /> : null}
           </Button>
         ) : null}
-        <div className="max-h-80 space-y-0.5 overflow-y-auto overscroll-contain">
+        <div
+          ref={setListEl}
+          data-scope-tree-list
+          onWheel={cancelLocate}
+          onTouchStart={cancelLocate}
+          onPointerDown={cancelLocate}
+          className="relative max-h-80 space-y-0.5 overflow-y-auto overscroll-contain"
+        >
           {searchMode ? (
             <WorkItemRows
               items={searchItems}
               query={queryState(search, null)}
+              selectedId={selectedWorkItemId}
               onSelect={chooseWorkItem}
               showBreadcrumb
               projectLabel={(id) => {
@@ -401,6 +627,12 @@ export function IssueScopePicker({
               {projects.map((project) => {
                 const expanded = expandedProject === project.id;
                 const projectText = formatProjectTitle(project);
+                const projectSelected =
+                  !mixed &&
+                  selectedProjectId === project.id &&
+                  selectedModuleId === constrainedModuleId &&
+                  selectedWorkItemId === null;
+                const projectAncestor = !mixed && !projectSelected && selectedProjectId === project.id;
                 return (
                   <div key={project.id}>
                     <div className="flex min-w-0 items-center gap-1">
@@ -410,6 +642,7 @@ export function IssueScopePicker({
                         aria-label={`${t(($) => $.pickers.scope.toggle_project)} ${projectText}`}
                         className="grid size-5 shrink-0 place-items-center rounded-xs text-muted-foreground hover:text-foreground"
                         onClick={() => {
+                          cancelLocate();
                           setExpandedProject(expanded ? null : project.id);
                           setExpandedModule(null);
                         }}
@@ -418,13 +651,15 @@ export function IssueScopePicker({
                       </button>
                       <button
                         type="button"
-                        className="flex min-w-0 flex-1 items-center gap-1.5 rounded-xs px-1 py-1 text-left text-caption hover:bg-accent"
-                        aria-pressed={!mixed && value.project_id === project.id && value.module_id === constrainedModuleId && value.work_item_id === null}
+                        data-scope-locate={!mixed && selectedProjectId === project.id ? "project" : undefined}
+                        className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-xs px-1 py-1 text-left text-caption hover:bg-accent aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-foreground ${projectAncestor ? "font-medium text-foreground" : ""}`}
+                        aria-pressed={projectSelected}
                         title={projectText}
                         onClick={() => commit({ project_id: project.id, module_id: constrainedModuleId, work_item_id: null })}
                       >
                         <ProjectIcon project={project} size="sm" />
                         <span className="truncate">{projectText}</span>
+                        {projectSelected ? <Check className="ml-auto size-3.5 shrink-0 text-foreground" aria-hidden="true" /> : null}
                       </button>
                     </div>
                     {expanded ? (
@@ -432,6 +667,11 @@ export function IssueScopePicker({
                         {visibleModules.map((module) => {
                           const moduleOpen = expandedModule === module.id;
                           const moduleText = formatModuleTitle(module);
+                          const moduleSelected =
+                            !mixed &&
+                            selectedModuleId === module.id &&
+                            selectedWorkItemId === null;
+                          const moduleAncestor = !mixed && !moduleSelected && selectedModuleId === module.id;
                           return (
                             <div key={module.id}>
                               <div className="flex min-w-0 items-center gap-1">
@@ -440,19 +680,24 @@ export function IssueScopePicker({
                                   aria-expanded={moduleOpen}
                                   aria-label={`${t(($) => $.pickers.scope.toggle_module)} ${moduleText}`}
                                   className="grid size-5 shrink-0 place-items-center rounded-xs text-muted-foreground hover:text-foreground"
-                                  onClick={() => setExpandedModule(moduleOpen ? null : module.id)}
+                                  onClick={() => {
+                                    cancelLocate();
+                                    setExpandedModule(moduleOpen ? null : module.id);
+                                  }}
                                 >
                                   <ChevronRight className={`size-3 transition-transform ${moduleOpen ? "rotate-90" : ""}`} />
                                 </button>
                                 <button
                                   type="button"
-                                  className="flex min-w-0 flex-1 items-center gap-1.5 rounded-xs px-1 py-1 text-left text-caption hover:bg-accent"
-                                  aria-pressed={!mixed && value.module_id === module.id && value.work_item_id === null}
+                                  data-scope-locate={!mixed && selectedModuleId === module.id ? "module" : undefined}
+                                  className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-xs px-1 py-1 text-left text-caption hover:bg-accent aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-foreground ${moduleAncestor ? "font-medium text-foreground" : ""}`}
+                                  aria-pressed={moduleSelected}
                                   title={moduleText}
                                   onClick={() => commit({ project_id: module.project_id, module_id: module.id, work_item_id: null })}
                                 >
                                   <Blocks className="size-3.5 shrink-0 text-muted-foreground" />
                                   <span className="truncate">{moduleText}</span>
+                                  {moduleSelected ? <Check className="ml-auto size-3.5 shrink-0 text-foreground" aria-hidden="true" /> : null}
                                 </button>
                               </div>
                               {moduleOpen ? (
@@ -461,6 +706,7 @@ export function IssueScopePicker({
                                     items={planItems}
                                     query={queryState(plan, planUnavailableReason)}
                                     unavailableReason={planUnavailableReason}
+                                    selectedId={selectedWorkItemId}
                                     onSelect={chooseWorkItem}
                                   />
                                 </div>
@@ -518,6 +764,7 @@ function WorkItemRows({
   items,
   query,
   unavailableReason,
+  selectedId = null,
   onSelect,
   showBreadcrumb = false,
   projectLabel,
@@ -528,6 +775,7 @@ function WorkItemRows({
    *  has not been reconciled" are different problems with different fixes,
    *  so the list repeats the reason it was given instead of one generic line. */
   unavailableReason?: string | null;
+  selectedId?: string | null;
   onSelect: (node: CockpitNodeChoice) => void;
   showBreadcrumb?: boolean;
   projectLabel?: (projectId: string) => string | undefined;
@@ -547,23 +795,31 @@ function WorkItemRows({
   }
   return (
     <>
-      {items.map((node) => (
-        <button
-          key={node.id}
-          type="button"
-          disabled={!node.eligible}
-          onClick={() => onSelect(node)}
-          className="flex w-full min-w-0 flex-col rounded-xs px-1 py-1 text-left text-caption hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
-          title={`${node.code} ${node.title}`.trim()}
-        >
-          <span className="truncate">{`${node.code} ${node.title}`.trim()}</span>
-          {showBreadcrumb && node.project_id ? (
-            <span className="truncate text-micro text-muted-foreground">
-              {projectLabel ? projectLabel(node.project_id) ?? "" : ""}
+      {items.map((node) => {
+        const selected = selectedId !== null && node.id === selectedId;
+        return (
+          <button
+            key={node.id}
+            type="button"
+            disabled={!node.eligible}
+            aria-pressed={selected}
+            data-scope-locate={selected ? "work-item" : undefined}
+            onClick={() => onSelect(node)}
+            className="flex w-full min-w-0 items-center gap-1.5 rounded-xs px-1 py-1 text-left text-caption hover:bg-accent aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+            title={`${node.code} ${node.title}`.trim()}
+          >
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{`${node.code} ${node.title}`.trim()}</span>
+              {showBreadcrumb && node.project_id ? (
+                <span className="truncate text-micro text-muted-foreground">
+                  {projectLabel ? projectLabel(node.project_id) ?? "" : ""}
+                </span>
+              ) : null}
             </span>
-          ) : null}
-        </button>
-      ))}
+            {selected ? <Check className="ml-auto size-3.5 shrink-0 text-foreground" aria-hidden="true" /> : null}
+          </button>
+        );
+      })}
     </>
   );
 }
