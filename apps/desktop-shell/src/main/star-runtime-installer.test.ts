@@ -227,7 +227,7 @@ describe("resolveStarRuntimeTargetKey", () => {
 describe("checkStarRuntimeUpdate", () => {
   async function run(
     raw: unknown,
-    options: { shellVersion?: string; runtimeRoot?: string } = {},
+    options: { shellVersion?: string; runtimeRoot?: string; repairMissingRuntime?: boolean } = {},
   ) {
     const runtimeRoot = options.runtimeRoot ?? (await makeTempDir());
     return checkStarRuntimeUpdate({
@@ -235,6 +235,7 @@ describe("checkStarRuntimeUpdate", () => {
       allowSelfSignedCert: false,
       runtimeRoot,
       shellVersion: options.shellVersion ?? "0.3.5",
+      repairMissingRuntime: options.repairMissingRuntime ?? false,
       platform: "darwin",
       arch: "arm64",
       fetchImpl: fetchJson(raw),
@@ -272,6 +273,14 @@ describe("checkStarRuntimeUpdate", () => {
       status: "up-to-date",
       currentVersion: "1.0.0",
       latestVersion: "1.0.0",
+    });
+    expect(await run(manifestRaw({ version: "1.0.0" }), {
+      runtimeRoot,
+      repairMissingRuntime: true,
+    })).toMatchObject({
+      status: "update-available",
+      currentVersion: "1.0.0",
+      version: "1.0.0",
     });
   });
 

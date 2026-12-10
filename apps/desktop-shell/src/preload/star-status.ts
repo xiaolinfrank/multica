@@ -36,6 +36,8 @@ const starStatusAPI = {
     ipcRenderer.invoke("star-status:install"),
   attachExisting: (): Promise<StarStatusActionResult> =>
     ipcRenderer.invoke("star-status:attach"),
+  useLocalRuntime: (): Promise<StarStatusActionResult> =>
+    ipcRenderer.invoke("star-status:use-local"),
   retryStart: (): Promise<StarStatusActionResult> =>
     ipcRenderer.invoke("star-status:retry"),
   rollbackRuntime: (): Promise<StarStatusActionResult> =>

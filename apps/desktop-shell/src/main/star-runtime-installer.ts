@@ -465,6 +465,8 @@ export interface CheckStarRuntimeUpdateOptions {
   allowSelfSignedCert: boolean;
   runtimeRoot: string;
   shellVersion: string;
+  /** The caller found a current pointer without usable runtime entry points. */
+  repairMissingRuntime?: boolean;
   platform?: NodeJS.Platform;
   arch?: string;
   manifestPath?: string;
@@ -616,7 +618,7 @@ export async function checkStarRuntimeUpdate(
       if (comparison === null) {
         return { status: "error", error: "Invalid version comparison" };
       }
-      if (comparison <= 0) {
+      if (comparison <= 0 && !options.repairMissingRuntime) {
         return {
           status: "up-to-date",
           currentVersion: current.version,
@@ -1352,7 +1354,13 @@ export async function installStarRuntime(
         sha256: options.target.sha256,
         installedAt: now().toISOString(),
       };
-      if (previous) {
+      if (previous?.runtimeDir === releaseDir) {
+        if (previous.previousVersion && previous.previousRuntimeDir) {
+          pointer.previousVersion = previous.previousVersion;
+          pointer.previousRuntimeDir = previous.previousRuntimeDir;
+          if (previous.previousSha256) pointer.previousSha256 = previous.previousSha256;
+        }
+      } else if (previous) {
         pointer.previousVersion = previous.version;
         pointer.previousRuntimeDir = previous.runtimeDir;
         pointer.previousSha256 = previous.sha256;

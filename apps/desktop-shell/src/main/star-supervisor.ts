@@ -1,6 +1,9 @@
 import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
 import { randomBytes as nodeRandomBytes } from "node:crypto";
-import { lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { lstat, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
+import { stripVTControlCharacters } from "node:util";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type {
@@ -15,12 +18,13 @@ import { isSafeExternalUrl } from "./window-security";
 import { validateStarRuntimeManifestFile } from "./star-runtime-installer";
 
 export const STAR_HOST_TOKEN_FILE = "desktop-host-token";
+export const STAR_MANAGED_PIDS_FILE = "managed-pids.json";
 export const DEFAULT_WORKBENCH_PORT = 4317;
 export const DEFAULT_GATEWAY_PORT = 19889;
 export const DEFAULT_PROBE_TIMEOUT_MS = 2500;
-export const DEFAULT_HEALTH_TIMEOUT_MS = 20_000;
+export const DEFAULT_HEALTH_TIMEOUT_MS = 90_000;
 export const DEFAULT_WIN32_HEALTH_TIMEOUT_MS = 180_000;
-export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
+export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
 export const DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS = 65_000;
 export const DEFAULT_HEALTH_POLL_INTERVAL_MS = 250;
 export const DEFAULT_STOP_TIMEOUT_MS = 8_000;
@@ -138,6 +142,22 @@ export type StarFetch = (
 const defaultFetch: StarFetch = (url, init) =>
   fetch(url, init as RequestInit) as unknown as Promise<StarFetchResponse>;
 
+async function abortable<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  let onAbort: () => void = () => undefined;
+  try {
+    return await Promise.race([
+      pending,
+      new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(signal.reason);
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /* Paths                                                                      */
 /* -------------------------------------------------------------------------- */
@@ -199,6 +219,8 @@ export interface DetectExistingHelixHelmOptions extends StarPathOptions {
   fs?: Partial<StarSupervisorFs>;
   fetchImpl?: StarFetch;
   timeoutMs?: number;
+  probe?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface ExistingHelixHelmInfo {
@@ -253,15 +275,17 @@ async function probeStarUrl(
   url: string,
   fetchImpl: StarFetch,
   timeoutMs: number,
+  lifecycleSignal?: AbortSignal,
 ): Promise<boolean> {
   const controller = new AbortController();
+  const signal = lifecycleSignal
+    ? AbortSignal.any([controller.signal, lifecycleSignal])
+    : controller.signal;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(url, {
-      method: "GET",
-      signal: controller.signal,
-    });
-    return typeof response?.status === "number";
+    signal.throwIfAborted();
+    const response = await abortable(fetchImpl(url, { method: "GET", signal }), signal);
+    return !signal.aborted && typeof response?.status === "number";
   } catch {
     return false;
   } finally {
@@ -308,7 +332,7 @@ export async function detectExistingHelixHelm(
     instance !== null;
 
   let running = false;
-  if (workbenchPort !== null) {
+  if (workbenchPort !== null && options.probe !== false) {
     const origin = `http://127.0.0.1:${workbenchPort}`;
     const timeoutMs =
       typeof options.timeoutMs === "number" && options.timeoutMs > 0
@@ -316,8 +340,8 @@ export async function detectExistingHelixHelm(
         : DEFAULT_PROBE_TIMEOUT_MS;
     const fetchImpl = options.fetchImpl ?? defaultFetch;
     running =
-      (await probeStarUrl(`${origin}/api/native/navigation`, fetchImpl, timeoutMs)) ||
-      (await probeStarUrl(`${origin}/login`, fetchImpl, timeoutMs));
+      (await probeStarUrl(`${origin}/api/native/navigation`, fetchImpl, timeoutMs, options.signal)) ||
+      (await probeStarUrl(`${origin}/login`, fetchImpl, timeoutMs, options.signal));
   }
 
   const info: ExistingHelixHelmInfo = {
@@ -774,6 +798,7 @@ export async function requestHostHandshake(
   fetchImpl: StarFetch = defaultFetch,
   timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS,
   ownerIdentity?: StarOwnerIdentity,
+  lifecycleSignal?: AbortSignal,
 ): Promise<HostHandshakeResult> {
   const origin = normalizeHandshakeOrigin(workbenchOrigin);
   if (!origin || !token) return { ok: false, fallbackToLogin: true };
@@ -789,9 +814,13 @@ export async function requestHostHandshake(
     : "{}";
 
   const controller = new AbortController();
+  const signal = lifecycleSignal
+    ? AbortSignal.any([controller.signal, lifecycleSignal])
+    : controller.signal;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(`${origin}/api/local-auth/host-handshake`, {
+    signal.throwIfAborted();
+    const response = await abortable(fetchImpl(`${origin}/api/local-auth/host-handshake`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -799,8 +828,8 @@ export async function requestHostHandshake(
         "X-HelixHelm-Host-Token": token,
       },
       body: requestBody,
-      signal: controller.signal,
-    });
+      signal,
+    }), signal);
     if (
       response.status === 404 ||
       response.status === 401 ||
@@ -816,7 +845,7 @@ export async function requestHostHandshake(
     let body: Record<string, unknown> = {};
     if (response.json) {
       try {
-        const parsed: unknown = await response.json();
+        const parsed: unknown = await abortable(response.json(), signal);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           body = parsed as Record<string, unknown>;
         }
@@ -863,6 +892,7 @@ export async function requestHostHandshake(
       : [];
     const headerCookies = response.headers?.getSetCookie?.() ?? [];
     const setCookies = headerCookies.length > 0 ? headerCookies : bodyCookies;
+    signal.throwIfAborted();
 
     return starUiUrl
       ? { ok: true, browserUrl, starUiUrl, setCookies }
@@ -1150,6 +1180,7 @@ export interface StarHealthOptions {
   sleep: (ms: number) => Promise<void>;
   now?: () => number;
   shouldAbort?: () => boolean;
+  signal?: AbortSignal;
 }
 
 /** Polls each candidate URL until one answers, the child exits, or the deadline passes. */
@@ -1158,26 +1189,25 @@ export async function waitForStarHealth(
 ): Promise<boolean> {
   const now = options.now ?? (() => Date.now());
   const deadline = now() + Math.max(0, options.timeoutMs);
+  const shouldAbort = () => options.signal?.aborted || options.shouldAbort?.();
   for (let attempt = 0; attempt < 10_000; attempt += 1) {
-    if (options.shouldAbort?.()) return false;
     for (const url of options.urls) {
-      if (options.shouldAbort?.()) return false;
+      if (shouldAbort()) return false;
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), DEFAULT_PROBE_TIMEOUT_MS);
+      const signal = options.signal
+        ? AbortSignal.any([controller.signal, options.signal])
+        : controller.signal;
+      const remaining = deadline - now();
+      const timer = setTimeout(() => controller.abort(), Math.max(1, Math.min(remaining, DEFAULT_PROBE_TIMEOUT_MS)));
       try {
-        const response = await options.fetchImpl(url, {
-          method: "GET",
-          signal: controller.signal,
-        });
-        if (typeof response?.status === "number") {
-          if (url.endsWith("/readyz")) {
-            if (response.status >= 200 && response.status < 300) return true;
-            // OpenClaw answers 503 on /readyz while startup-sidecars / plugins
-            // are still initializing; do not fall through to /healthz early.
-            if (response.status === 503) break;
-            // Older gateways without /readyz answer 404; fall through.
-            continue;
-          }
+        const response = await abortable(options.fetchImpl(url, { method: "GET", signal }), signal);
+        if (shouldAbort()) return false;
+        const status = response?.status;
+        if (url.endsWith("/readyz")) {
+          if (status >= 200 && status < 300) return true;
+          // A readiness failure takes precedence over legacy health endpoints.
+          if (status >= 500) break;
+        } else if (status >= 200 && status < 500) {
           return true;
         }
       } catch {
@@ -1186,8 +1216,19 @@ export async function waitForStarHealth(
         clearTimeout(timer);
       }
     }
-    if (options.shouldAbort?.() || now() >= deadline) return false;
-    await options.sleep(Math.min(options.pollIntervalMs, deadline - now()));
+    const remaining = deadline - now();
+    if (shouldAbort() || remaining <= 0) return false;
+    const pause = options.sleep(Math.min(options.pollIntervalMs, remaining));
+    if (options.signal) {
+      try {
+        await abortable(pause, options.signal);
+      } catch (error) {
+        if (options.signal.aborted) return false;
+        throw error;
+      }
+    } else {
+      await pause;
+    }
   }
   return false;
 }
@@ -1199,8 +1240,10 @@ export async function waitForStarHealth(
 export interface StarChildProcess {
   pid?: number;
   exitCode: number | null;
+  signalCode?: NodeJS.Signals | null;
+  stderr?: { on(event: "data", listener: (chunk: Buffer | string) => void): unknown } | null;
   kill(signal?: NodeJS.Signals | number): boolean;
-  once(event: "exit", listener: () => void): unknown;
+  once(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
   once(event: "error", listener: (error: Error) => void): unknown;
 }
 
@@ -1210,7 +1253,7 @@ export type StarSpawn = (
   options: {
     cwd?: string;
     env?: NodeJS.ProcessEnv;
-    stdio?: "ignore" | "pipe";
+    stdio?: "ignore" | "pipe" | ["ignore", "ignore", "pipe"];
     windowsHide?: boolean;
     detached?: boolean;
   },
@@ -1246,13 +1289,16 @@ export async function forceKillProcessTree(
     signal?: NodeJS.Signals;
     execFileImpl?: StarExecFile;
     killImpl?: (pid: number, signal: NodeJS.Signals) => void;
+    force?: boolean;
   },
 ): Promise<void> {
-  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (!isProcessPid(pid)) return;
   if (options.platform === "win32") {
     const execFileImpl = options.execFileImpl ?? defaultExecFile;
     await new Promise<void>((resolve, reject) => {
-      execFileImpl("taskkill", ["/PID", String(pid), "/T", "/F"], (error) => {
+      const args = ["/PID", String(pid), "/T"];
+      if (options.force !== false) args.push("/F");
+      execFileImpl("taskkill", args, (error) => {
         if (error) reject(error);
         else resolve();
       });
@@ -1295,6 +1341,8 @@ export interface StarSupervisorOptions {
   env?: Record<string, string | undefined>;
   killTree?: StarKillTree;
   execFileImpl?: StarExecFile;
+  inspectProcessCommand?: (pid: number) => Promise<string | null>;
+  skipPortReleaseWait?: boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   randomBytes?: (size: number) => Buffer;
@@ -1315,6 +1363,89 @@ export interface StarSupervisorOptions {
 interface OwnedChild {
   role: "gateway" | "workbench";
   child: StarChildProcess;
+  exit: AbortController;
+  spawnError?: Error;
+  captureStderr: boolean;
+  stderr: string;
+}
+
+function isProcessPid(pid: unknown): pid is number {
+  return typeof pid === "number" && Number.isInteger(pid) && pid > 1 && pid <= 0x7fffffff && pid !== process.pid;
+}
+
+function inspectPosixProcessCommand(pid: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    nodeExecFile("ps", ["-p", String(pid), "-o", "command="], { timeout: 500 }, (error, stdout) => {
+      resolve(error ? null : stdout.trim() || null);
+    });
+  });
+}
+
+function probeLoopbackPort(port: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ port, host: "127.0.0.1", signal });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", (error) => resolve(errorCode(error) !== "ECONNREFUSED"));
+    socket.setTimeout(200, () => {
+      socket.destroy();
+      resolve(true);
+    });
+  });
+}
+
+function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return errorCode(error) !== "ESRCH";
+  }
+}
+
+function ownedChildExited({ child, exit }: OwnedChild): boolean {
+  return exit.signal.aborted || child.exitCode !== null || child.signalCode != null;
+}
+
+function cleanStartupStderr(text: string): string {
+  return stripVTControlCharacters(text).replace(/[^\S\r\n]*\r\n/g, "\n").replace(/[^\S\r\n]*\r/g, "\n")
+    .replace(/\p{Cc}/gu, (char) => char === "\n" ? "\n" : " ");
+}
+
+function startupFailure(owned: OwnedChild, timeoutMs: number): Error {
+  const { role, child, exit, spawnError, stderr } = owned;
+  const status = child.signalCode ?? child.exitCode ?? exit.signal.reason;
+  const lastLine = cleanStartupStderr(stderr).split("\n").map((line) => line.trim()).filter(Boolean).at(-1);
+  const summary = spawnError
+    ? `could not start (${cleanStartupStderr(spawnError.message).replace(/\n/g, " ").slice(0, 240)})`
+    : ownedChildExited(owned)
+      ? `exited early (${typeof status === "number" ? `code ${status}` : `signal ${status}`})`
+      : `did not become healthy within ${timeoutMs / 1000}s`;
+  return new Error(`Star ${role} ${summary}${lastLine ? `: ${lastLine.slice(0, 240)}` : "."}`);
+}
+
+async function appendStartupLog(dataDir: string, children: readonly OwnedChild[]): Promise<void> {
+  const text = children
+    .flatMap(({ role, stderr }) => cleanStartupStderr(stderr).split("\n").filter((line) => line.trim())
+      .map((line) => `[${role}] ${line}\n`))
+    .join("");
+  if (!text) return;
+  const logDir = join(dataDir, "logs");
+  await mkdir(logDir, { recursive: true, mode: 0o700 });
+  const logPath = join(logDir, "star-runtime.log");
+  const stats = await safeLstat(defaultFs, logPath);
+  if (stats && !stats.isFile()) return;
+  const flags = fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW;
+  const file = await open(logPath, flags, 0o600);
+  try {
+    const size = (await file.stat()).size;
+    if (size + Buffer.byteLength(text) > 256 * 1024) await file.truncate(0);
+    await file.writeFile(text);
+  } finally {
+    await file.close();
+  }
 }
 
 const sleepDefault = (ms: number): Promise<void> =>
@@ -1352,6 +1483,10 @@ export class StarSupervisor {
   private readonly bayclawProxyFile?: string | null;
   private readonly env: Record<string, string | undefined>;
   private readonly killTree: StarKillTree;
+  private readonly inspectProcessCommand: (pid: number) => Promise<string | null>;
+  private readonly canInspectStaleProcessGroup: boolean;
+  private readonly skipPortReleaseWait: boolean;
+  private readonly writeStartupLog: boolean;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
   private readonly randomBytes: (size: number) => Buffer;
@@ -1372,6 +1507,9 @@ export class StarSupervisor {
     version: null,
   };
   private owned: OwnedChild[] = [];
+  private lifecycleGen = 0;
+  private lifecycleTail: Promise<void> = Promise.resolve();
+  private lifecycleAbort = new AbortController();
   private activeInstanceDir: string | null = null;
   private hostAuthToken: string | null = null;
   private bayclawServerUrl = "";
@@ -1390,9 +1528,15 @@ export class StarSupervisor {
     this.killTree = options.killTree ?? ((pid, killOptions) =>
       forceKillProcessTree(pid, {
         platform: killOptions.platform,
+        force: killOptions.force,
         ...(killOptions.signal ? { signal: killOptions.signal } : {}),
         ...(options.execFileImpl ? { execFileImpl: options.execFileImpl } : {}),
       }));
+    this.inspectProcessCommand = options.inspectProcessCommand ??
+      (this.platform === "win32" ? async () => null : inspectPosixProcessCommand);
+    this.canInspectStaleProcessGroup = this.inspectProcessCommand === inspectPosixProcessCommand && !options.killTree;
+    this.skipPortReleaseWait = options.skipPortReleaseWait ?? (options.fetchImpl !== undefined);
+    this.writeStartupLog = options.fs === undefined;
     this.sleep = options.sleep ?? sleepDefault;
     this.now = options.now ?? (() => Date.now());
     this.randomBytes = options.randomBytes ?? nodeRandomBytes;
@@ -1454,6 +1598,7 @@ export class StarSupervisor {
       this.fetchImpl,
       this.handshakeTimeoutMs,
       ownerIdentity,
+      this.lifecycleAbort.signal,
     );
   }
 
@@ -1482,15 +1627,43 @@ export class StarSupervisor {
     });
   }
 
+  private enqueueLifecycle<T>(fn: (gen: number, signal: AbortSignal) => Promise<T>): Promise<T> {
+    const gen = ++this.lifecycleGen;
+    const previous = this.lifecycleAbort;
+    const controller = new AbortController();
+    this.lifecycleAbort = controller;
+    const pending = this.lifecycleTail.then(() => fn(gen, controller.signal));
+    this.lifecycleTail = pending.then(() => undefined, () => undefined);
+    previous.abort();
+    return pending;
+  }
+
   /** Starts or attaches Star according to the configured mode. */
-  async start(
+  start(
     starConfig: StarConfig | undefined,
     bayclawConfig: Pick<ShellConfig, "serverUrl">,
   ): Promise<StarRuntimeStatus> {
+    return this.enqueueLifecycle((gen, signal) => this.startSession(starConfig, bayclawConfig, gen, signal));
+  }
+
+  private async startSession(
+    starConfig: StarConfig | undefined,
+    bayclawConfig: Pick<ShellConfig, "serverUrl">,
+    gen: number,
+    signal: AbortSignal,
+  ): Promise<StarRuntimeStatus> {
+    if (gen !== this.lifecycleGen) return this.getStatus();
+    if (this.owned.length > 0) await this.stopOwnedChildren(this.owned, this.stopTimeoutMs);
+    if (gen !== this.lifecycleGen) return this.getStatus();
+    if (this.owned.length > 0) {
+      this.hostAuthToken = null;
+      return this.setStatus({ state: "error", error: "Star managed processes could not be stopped." });
+    }
     const config = normalizeStarConfig(starConfig);
     this.bayclawServerUrl = bayclawConfig.serverUrl;
     this.hostAuthToken = null;
     this.setStatus({ mode: config.mode, error: undefined });
+    if (gen !== this.lifecycleGen) return this.getStatus();
 
     if (config.mode === "remote") {
       const remoteUrl = normalizeServerUrl(config.remoteUrl ?? "");
@@ -1521,6 +1694,7 @@ export class StarSupervisor {
     }
 
     this.setStatus({ state: "starting" });
+    if (gen !== this.lifecycleGen) return this.getStatus();
     const instanceDir =
       config.instanceDir ??
       (config.mode === "attached"
@@ -1541,18 +1715,29 @@ export class StarSupervisor {
           }));
     this.activeInstanceDir = instanceDir;
 
-    let existing: Awaited<ReturnType<typeof detectExistingHelixHelm>>;
+    const pidFile = join(instanceDir, "private", STAR_MANAGED_PIDS_FILE);
+    const runtime = config.mode === "local"
+      ? await resolveManagedStarRuntime(instanceDir, this.io, this.platform)
+      : null;
+    const managed = config.mode === "local" && (runtime !== null || await safeLstat(this.io, pidFile) !== null);
+    if (gen !== this.lifecycleGen) return this.getStatus();
+
+    let existing: ExistingHelixHelmInfo;
     try {
-      existing = await this.detectInstance({
+      existing = await abortable(this.detectInstance({
         platform: this.platform,
         homeDir: this.homeDir,
         instanceDir,
         ...(this.localAppDataDir
           ? { localAppDataDir: this.localAppDataDir }
           : {}),
+        fs: this.io,
         fetchImpl: this.fetchImpl,
-      });
+        probe: !managed,
+        signal,
+      }), signal);
     } catch (error) {
+      if (gen !== this.lifecycleGen) return this.getStatus();
       if (config.mode === "attached") {
         return this.setStatus({
           state: "degraded",
@@ -1572,7 +1757,8 @@ export class StarSupervisor {
       };
     }
 
-    if (existing.found && existing.running) {
+    if (gen !== this.lifecycleGen) return this.getStatus();
+    if (!managed && existing.found && existing.running) {
       return this.attach(config.mode, existing);
     }
 
@@ -1589,48 +1775,76 @@ export class StarSupervisor {
       });
     }
 
-    try {
-      return await this.startManaged(instanceDir, existing);
-    } catch (error) {
-      await this.killOwnedChildren();
-      this.hostAuthToken = null;
-      return this.setStatus({
-        state: "error",
-        mode: "local",
-        error: errorMessage(error),
-      });
-    }
+    return this.startManaged(instanceDir, runtime, existing, gen, signal);
   }
 
   private async startManaged(
     instanceDir: string,
-    existing: Awaited<ReturnType<typeof detectExistingHelixHelm>>,
+    runtime: ManagedStarRuntime | null,
+    existing: ExistingHelixHelmInfo,
+    gen: number,
+    signal: AbortSignal,
   ): Promise<StarRuntimeStatus> {
-    const runtime = await resolveManagedStarRuntime(
-      instanceDir,
-      this.io,
-      this.platform,
-    );
-    if (!runtime) {
+    const localOwned: OwnedChild[] = [];
+    const dataDir = resolveManagedStarDataDir({
+      platform: this.platform,
+      homeDir: this.homeDir,
+      ...(this.localAppDataDir ? { localAppDataDir: this.localAppDataDir } : {}),
+    });
+    try {
+      await this.cleanStaleManagedPids(instanceDir, signal);
+      signal.throwIfAborted();
+      if (!runtime) {
+        return this.setStatus({
+          state: "not_installed",
+          mode: "local",
+          entryUrl: null,
+          workbenchPort: null,
+          gatewayPort: null,
+          instanceId: existing.instanceId,
+          version: existing.version,
+        });
+      }
+
+      const result = await this.launchManaged(runtime, dataDir, localOwned, signal);
+      signal.throwIfAborted();
+      this.hostAuthToken = result.token;
       return this.setStatus({
-        state: "not_installed",
+        state: "running",
         mode: "local",
-        entryUrl: null,
-        workbenchPort: null,
-        gatewayPort: null,
+        entryUrl: result.entryUrl,
+        ...result.ports,
         instanceId: existing.instanceId,
         version: existing.version,
+        error: undefined,
       });
+    } catch (error) {
+      await this.stopOwnedChildren(localOwned, 0);
+      if (gen !== this.lifecycleGen) return this.getStatus();
+      this.hostAuthToken = null;
+      return this.setStatus({ state: "error", mode: "local", error: errorMessage(error) });
+    } finally {
+      for (const entry of localOwned) entry.captureStderr = false;
+      if (this.writeStartupLog) await appendStartupLog(dataDir, localOwned).catch(() => undefined);
     }
+  }
 
+  private async launchManaged(
+    runtime: ManagedStarRuntime,
+    dataDir: string,
+    localOwned: OwnedChild[],
+    signal: AbortSignal,
+  ): Promise<{ token: string; entryUrl: string; ports: StarPorts }> {
+    const { instanceDir } = runtime;
     const ports = await readStarPorts(instanceDir, this.io);
+    signal.throwIfAborted();
     const token = generateHostAuthToken(this.randomBytes);
     const tokenFile = await writeHostAuthToken(
       join(instanceDir, "private"),
       token,
       this.io,
     );
-    this.hostAuthToken = token;
+    signal.throwIfAborted();
     const caCertPath = join(
       this.homeDir,
       ".multica",
@@ -1639,14 +1853,6 @@ export class StarSupervisor {
     );
     const caCertExists = await isFile(this.io, caCertPath);
 
-    const dataDir = resolveManagedStarDataDir({
-      platform: this.platform,
-      homeDir: this.homeDir,
-      ...(this.localAppDataDir
-        ? { localAppDataDir: this.localAppDataDir }
-        : {}),
-      instanceDir,
-    });
     const multicaIntegrationPath = join(
       dataDir,
       "private",
@@ -1669,27 +1875,9 @@ export class StarSupervisor {
     });
     const plans = buildStarSpawnPlans(runtime, env);
 
-    const spawnChild = (
-      plan: StarSpawnPlan,
-      role: OwnedChild["role"],
-    ): StarChildProcess => {
-      const child = this.spawn(plan.command, plan.args, {
-        cwd: plan.cwd,
-        env: plan.env,
-        stdio: "ignore",
-        windowsHide: true,
-        // A process group per child lets a forced stop reach the gateway the
-        // launcher starts; otherwise it outlives the launcher, keeps the port
-        // and state directory, and the next start reports a dead runtime.
-        detached: this.platform !== "win32",
-      });
-      this.owned.push({ role, child });
-      return child;
-    };
-
-    if (this.beforeStartManagedRuntime) {
-      await this.beforeStartManagedRuntime();
-    }
+    signal.throwIfAborted();
+    if (this.beforeStartManagedRuntime) await this.beforeStartManagedRuntime();
+    signal.throwIfAborted();
 
     await ensureManagedOpenClawBootstrapConfig({
       dataDir,
@@ -1698,11 +1886,11 @@ export class StarSupervisor {
       randomBytes: this.randomBytes,
     });
 
-    const gatewayChild = spawnChild(plans.gateway, "gateway");
-    let gatewayExited = gatewayChild.exitCode !== null;
-    gatewayChild.once("exit", () => {
-      gatewayExited = true;
-    });
+    await this.waitForManagedPorts([ports.gatewayPort, ports.workbenchPort], signal);
+    signal.throwIfAborted();
+    const gateway = this.spawnManagedChild(plans.gateway, "gateway", localOwned);
+    await this.writeManagedPids(instanceDir, ports, localOwned);
+    const gatewaySignal = AbortSignal.any([signal, gateway.exit.signal]);
     const gatewayHealthy = await waitForStarHealth({
       fetchImpl: this.fetchImpl,
       urls: [
@@ -1715,17 +1903,18 @@ export class StarSupervisor {
       pollIntervalMs: this.healthPollIntervalMs,
       sleep: this.sleep,
       now: this.now,
-      shouldAbort: () => gatewayExited || gatewayChild.exitCode !== null,
+      shouldAbort: () => ownedChildExited(gateway),
+      signal: gatewaySignal,
     });
-    if (!gatewayHealthy) {
-      throw new Error("Star gateway did not become healthy.");
-    }
+    signal.throwIfAborted();
+    if (!gatewayHealthy || ownedChildExited(gateway)) throw startupFailure(gateway, this.healthTimeoutMs);
 
-    const workbenchChild = spawnChild(plans.workbench, "workbench");
-    let workbenchExited = workbenchChild.exitCode !== null;
-    workbenchChild.once("exit", () => {
-      workbenchExited = true;
-    });
+    await this.waitForManagedPorts([ports.workbenchPort], signal);
+    signal.throwIfAborted();
+    if (ownedChildExited(gateway)) throw startupFailure(gateway, this.healthTimeoutMs);
+    const workbench = this.spawnManagedChild(plans.workbench, "workbench", localOwned);
+    await this.writeManagedPids(instanceDir, ports, localOwned);
+    const workbenchSignal = AbortSignal.any([gatewaySignal, workbench.exit.signal]);
     const workbenchOrigin = `http://127.0.0.1:${ports.workbenchPort}`;
     const workbenchHealthy = await waitForStarHealth({
       fetchImpl: this.fetchImpl,
@@ -1737,149 +1926,254 @@ export class StarSupervisor {
       pollIntervalMs: this.healthPollIntervalMs,
       sleep: this.sleep,
       now: this.now,
-      shouldAbort: () => workbenchExited || workbenchChild.exitCode !== null,
+      shouldAbort: () => ownedChildExited(gateway) || ownedChildExited(workbench),
+      signal: workbenchSignal,
     });
-    if (!workbenchHealthy) {
-      throw new Error("Star workbench did not become healthy.");
-    }
+    signal.throwIfAborted();
+    if (ownedChildExited(gateway)) throw startupFailure(gateway, this.healthTimeoutMs);
+    if (!workbenchHealthy || ownedChildExited(workbench)) throw startupFailure(workbench, this.healthTimeoutMs);
 
     const handshake = await requestHostHandshake(
       workbenchOrigin,
       token,
       this.fetchImpl,
       this.handshakeTimeoutMs,
+      undefined,
+      workbenchSignal,
     );
+    signal.throwIfAborted();
+    if (ownedChildExited(gateway)) throw startupFailure(gateway, this.healthTimeoutMs);
+    if (ownedChildExited(workbench)) throw startupFailure(workbench, this.healthTimeoutMs);
     const entryUrl = handshake.ok
       ? (handshake.starUiUrl ?? handshake.browserUrl)
       : workbenchOrigin;
+    return { entryUrl, token, ports };
+  }
 
-    this.setStatus({
-      state: "running",
-      mode: "local",
-      entryUrl,
-      workbenchPort: ports.workbenchPort,
-      gatewayPort: ports.gatewayPort,
-      instanceId: existing.instanceId,
-      version: existing.version,
-      error: undefined,
+  private spawnManagedChild(
+    plan: StarSpawnPlan,
+    role: OwnedChild["role"],
+    localOwned: OwnedChild[],
+  ): OwnedChild {
+    const child = this.spawn(plan.command, plan.args, {
+      cwd: plan.cwd,
+      env: plan.env,
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+      // A process group per child lets teardown reach launcher descendants.
+      detached: this.platform !== "win32",
     });
-    return this.getStatus();
+    const owned: OwnedChild = { role, child, exit: new AbortController(), captureStderr: true, stderr: "" };
+    child.once("exit", (code, signal) => owned.exit.abort(code ?? signal ?? "unknown"));
+    child.once("error", (error) => {
+      owned.spawnError = error;
+      owned.exit.abort(error);
+    });
+    child.stderr?.on("data", (chunk) => {
+      if (!owned.captureStderr) return;
+      const tail = typeof chunk === "string" ? chunk.slice(-2048) : chunk.subarray(-2048).toString();
+      const text = cleanStartupStderr((owned.stderr + tail).slice(-2048));
+      const lines = text.split("\n");
+      const partial = lines.pop();
+      owned.stderr = [...lines.filter((line) => line.trim()).slice(partial?.trim() ? -11 : -12), partial]
+        .join("\n");
+    });
+    this.owned.push(owned);
+    localOwned.push(owned);
+    return owned;
+  }
+
+  private async writeManagedPids(instanceDir: string, ports: StarPorts, children: OwnedChild[]): Promise<void> {
+    const record = {
+      schemaVersion: 1,
+      ownerPid: process.pid,
+      ...ports,
+      updatedAt: new Date().toISOString(),
+    };
+    const pids = Object.fromEntries(children.flatMap(({ role, child }) =>
+      isProcessPid(child.pid) ? [[`${role}Pid`, child.pid]] : [],
+    ));
+    await writeTextAtomically(
+      this.io,
+      join(instanceDir, "private", STAR_MANAGED_PIDS_FILE),
+      `${JSON.stringify({ ...record, ...pids })}\n`,
+      0o600,
+      "Star managed PID file",
+    );
+  }
+
+  private async cleanStaleManagedPids(instanceDir: string, signal: AbortSignal): Promise<void> {
+    const path = join(instanceDir, "private", STAR_MANAGED_PIDS_FILE);
+    let stats: StarStatLike;
+    try {
+      stats = await this.io.lstat(path);
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return;
+      throw error;
+    }
+    if (stats.isSymbolicLink() || !stats.isFile()) {
+      throw new Error("The Star managed PID path must be a regular file.");
+    }
+    const record = await readJson(this.io, path);
+    if (record?.schemaVersion === 1 && isProcessPid(record.ownerPid)) {
+      const pids = new Set([record.workbenchPid, record.gatewayPid]);
+      for (const pid of pids) {
+        signal.throwIfAborted();
+        if (!isProcessPid(pid) || pid === record.ownerPid) continue;
+        await this.terminateStaleProcess(pid, signal);
+      }
+    }
+    signal.throwIfAborted();
+    await this.io.unlink(path).catch((error: unknown) => {
+      if (errorCode(error) !== "ENOENT") throw error;
+    });
+  }
+
+  private async terminateStaleProcess(pid: number, signal: AbortSignal): Promise<void> {
+    const inspect = () => abortable(this.inspectProcessCommand(pid).catch(() => null), signal);
+    const command = await inspect();
+    const isStarCommand = /(?:^|[/\\\s])(?:star-runtime|openclaw|workbench)(?=$|[/\\.\s-])/i;
+    if (command ? !isStarCommand.test(command) : this.platform !== "win32") return;
+    const verifiedGroup = this.canInspectStaleProcessGroup && processIsAlive(-pid);
+    const groupOutlivedLeader = () => verifiedGroup && !processIsAlive(pid) && processIsAlive(-pid);
+    const stillMatches = async () => command ? (await inspect()) === command : processIsAlive(pid);
+    if (!command && !(await stillMatches())) return;
+    signal.throwIfAborted();
+    try {
+      await this.killTree(pid, { platform: this.platform, force: false, signal: "SIGTERM" });
+    } catch {
+      // Windows may reject a non-forced taskkill for a console process.
+    }
+    const deadline = this.now() + 2_000;
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      signal.throwIfAborted();
+      if (!(await stillMatches()) && !groupOutlivedLeader()) return;
+      const remaining = deadline - this.now();
+      if (remaining <= 0) break;
+      await abortable(this.sleep(Math.min(200, remaining)), signal);
+    }
+    // Recheck after the grace period in case the OS has reused the PID.
+    const stillRunning = await stillMatches();
+    signal.throwIfAborted();
+    if (stillRunning) {
+      await this.killTree(pid, { platform: this.platform, force: true, signal: "SIGKILL" });
+    } else if (groupOutlivedLeader()) {
+      // The leader is gone, so only signal the verified process group.
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch (error) {
+        if (errorCode(error) !== "ESRCH") throw error;
+      }
+    }
+  }
+
+  private async waitForManagedPorts(ports: number[], signal: AbortSignal): Promise<void> {
+    if (this.skipPortReleaseWait) return;
+    const deadline = this.now() + 4_000;
+    for (let attempt = 0; ; attempt += 1) {
+      signal.throwIfAborted();
+      const occupied = await Promise.all(ports.map(async (port) => {
+        const responds = this.fetchImpl === defaultFetch
+          ? await probeLoopbackPort(port, signal)
+          : await probeStarUrl(`http://127.0.0.1:${port}/`, this.fetchImpl, 200, signal);
+        return responds ? port : null;
+      }));
+      signal.throwIfAborted();
+      const busyPorts = occupied.filter((port) => port !== null);
+      if (busyPorts.length === 0) return;
+      const remaining = deadline - this.now();
+      if (remaining <= 0 || attempt >= 20) {
+        throw new Error(`Star managed ports are still in use: ${busyPorts.join(", ")}.`);
+      }
+      await abortable(this.sleep(Math.min(200, remaining)), signal);
+    }
   }
 
   /**
    * Stops only processes this supervisor spawned. An attached or remote Star
    * is detached without touching the external processes.
    */
-  async stop(options: { timeoutMs?: number } = {}): Promise<StarRuntimeStatus> {
-    const timeoutMs = options.timeoutMs ?? this.stopTimeoutMs;
-    const children = [...this.owned].reverse();
-    this.owned = [];
-    this.hostAuthToken = null;
-
-    if (this.status.mode === "attached" || this.status.mode === "remote" || children.length === 0) {
+  stop(options: { timeoutMs?: number } = {}): Promise<StarRuntimeStatus> {
+    return this.enqueueLifecycle(async (gen) => {
+      this.hostAuthToken = null;
+      this.stopping = this.owned.length > 0;
+      if (this.stopping && gen === this.lifecycleGen) this.setStatus({ state: "stopping", error: undefined });
+      try {
+        await this.stopOwnedChildren(this.owned, options.timeoutMs ?? this.stopTimeoutMs);
+      } finally {
+        this.stopping = false;
+      }
+      if (gen !== this.lifecycleGen) return this.getStatus();
       return this.setStatus({
-        state: "stopped",
+        state: this.owned.length ? "error" : "stopped",
         entryUrl: null,
         workbenchPort: null,
         gatewayPort: null,
-        error: undefined,
+        error: this.owned.length ? "Star managed processes could not be stopped." : undefined,
       });
-    }
-
-    this.stopping = true;
-    this.setStatus({ state: "stopping", error: undefined });
-
-    if (this.platform === "win32") {
-      // On Windows, child.kill("SIGTERM") terminates only the direct launcher
-      // via TerminateProcess, skipping its SIGTERM handler and leaving
-      // grandchildren (such as the OpenClaw gateway) orphaned on the port.
-      // Tear down the full process tree directly while the parent link exists.
-      for (const { child } of children) {
-        if (child.exitCode !== null) continue;
-        try {
-          if (typeof child.pid === "number") {
-            await this.killTree(child.pid, {
-              platform: this.platform,
-              force: true,
-              signal: "SIGKILL",
-            });
-          } else {
-            child.kill("SIGKILL");
-          }
-        } catch {
-          // The process may have exited between the check and the kill.
-        }
-      }
-    } else {
-      for (const { child } of children) {
-        if (child.exitCode !== null) continue;
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          // Already gone.
-        }
-      }
-
-      const deadline = this.now() + Math.max(0, timeoutMs);
-      for (;;) {
-        if (children.every(({ child }) => child.exitCode !== null)) break;
-        if (this.now() >= deadline) break;
-        await this.sleep(Math.min(50, Math.max(1, deadline - this.now())));
-      }
-
-      for (const { child } of children) {
-        if (child.exitCode !== null) continue;
-        if (typeof child.pid === "number") {
-          try {
-            await this.killTree(child.pid, {
-              platform: this.platform,
-              force: true,
-              signal: "SIGKILL",
-            });
-          } catch {
-            // The process may have exited between the check and the kill.
-          }
-        }
-      }
-    }
-
-    await this.removeRefreshLock();
-    this.stopping = false;
-    return this.setStatus({
-      state: "stopped",
-      entryUrl: null,
-      workbenchPort: null,
-      gatewayPort: null,
-      error: undefined,
     });
   }
 
-  private async killOwnedChildren(): Promise<void> {
-    const children = [...this.owned].reverse();
-    this.owned = [];
-    for (const { child } of children) {
-      if (child.exitCode !== null) continue;
-      try {
-        if (typeof child.pid === "number") {
-          await this.killTree(child.pid, {
-            platform: this.platform,
-            force: true,
-            signal: "SIGKILL",
-          });
-        } else {
-          child.kill("SIGKILL");
-        }
-      } catch {
-        // Best effort during startup rollback.
-      }
+  private async waitForChildren(children: readonly OwnedChild[], timeoutMs: number): Promise<void> {
+    const deadline = this.now() + Math.max(0, timeoutMs);
+    for (let elapsed = 0; elapsed < timeoutMs; elapsed += 50) {
+      if (children.every(ownedChildExited)) return;
+      const remaining = deadline - this.now();
+      if (remaining <= 0) return;
+      await this.sleep(Math.min(50, remaining));
     }
   }
 
-  private async removeRefreshLock(): Promise<void> {
-    if (!this.activeInstanceDir) return;
-    await this.io
-      .unlink(join(this.activeInstanceDir, "refresh.lock"))
-      .catch(() => undefined);
+  private async stopOwnedChildren(owned: readonly OwnedChild[], timeoutMs: number): Promise<void> {
+    if (owned.length === 0) return;
+    const children = [...owned].reverse();
+    if (this.platform !== "win32" && timeoutMs > 0) {
+      for (const entry of children) {
+        if (ownedChildExited(entry)) continue;
+        try {
+          entry.child.kill("SIGTERM");
+        } catch {
+          // The process may already have exited.
+        }
+      }
+      await this.waitForChildren(children, timeoutMs);
+    }
+
+    const stopped = new Set<OwnedChild>();
+    for (const entry of children) {
+      const { child } = entry;
+      try {
+        if (!ownedChildExited(entry)) {
+          // Windows needs tree teardown before the launcher loses its child links.
+          if (isProcessPid(child.pid)) {
+            await this.killTree(child.pid, { platform: this.platform, force: true, signal: "SIGKILL" });
+          } else {
+            child.kill("SIGKILL");
+          }
+        } else if (this.spawn === defaultSpawn && this.platform !== "win32" &&
+          isProcessPid(child.pid) && !processIsAlive(child.pid)) {
+          // A detached group can outlive its leader. Never fall back to the PID here.
+          process.kill(-child.pid, "SIGKILL");
+        }
+        stopped.add(entry);
+      } catch (error) {
+        if (ownedChildExited(entry) || errorCode(error) === "ESRCH") stopped.add(entry);
+      }
+    }
+
+    if (this.spawn === defaultSpawn) {
+      await this.waitForChildren(children, 250);
+      for (const entry of stopped) {
+        if (!ownedChildExited(entry)) stopped.delete(entry);
+      }
+    }
+    this.owned = this.owned.filter((entry) => !stopped.has(entry));
+    if (this.activeInstanceDir && children.every((entry) => stopped.has(entry))) {
+      await Promise.all([
+        this.io.unlink(join(this.activeInstanceDir, "private", STAR_MANAGED_PIDS_FILE)).catch(() => undefined),
+        this.io.unlink(join(this.activeInstanceDir, "refresh.lock")).catch(() => undefined),
+      ]);
+    }
   }
 
   /** True while process teardown is in progress; used by the view manager. */
