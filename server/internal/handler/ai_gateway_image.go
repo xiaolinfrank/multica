@@ -186,13 +186,20 @@ func (h *Handler) proxyAIGatewayImage(w http.ResponseWriter, r *http.Request, su
 	}
 	primaryTarget := cfg.ResolveImageTarget(actualModel, fallbackOnly)
 	fallbackTarget := cfg.ResolveImageTarget(cfg.Image.FallbackModel, true)
-	result := sendGatewayImage(r, svc, request, primaryTarget, suffix)
 	sameFallbackTarget := primaryTarget.Protocol == fallbackTarget.Protocol &&
 		primaryTarget.BaseURL == fallbackTarget.BaseURL && primaryTarget.UpstreamModel == fallbackTarget.UpstreamModel
-	if !fallbackOnly && result.retryable && r.Context().Err() == nil && cfg.HasImageFallback() &&
-		!sameFallbackTarget && aigateway.NormalizeModelID(request.model) != cfg.Image.FallbackModel {
+	canFallback := !fallbackOnly && cfg.HasImageFallback() && !sameFallbackTarget &&
+		aigateway.NormalizeModelID(request.model) != cfg.Image.FallbackModel
+	primaryCtx := r.Context()
+	if timeout := primaryImageAttemptTimeout(cfg.Image.TimeoutSeconds); canFallback && timeout > 0 {
+		var primaryCancel context.CancelFunc
+		primaryCtx, primaryCancel = context.WithTimeout(primaryCtx, timeout)
+		defer primaryCancel()
+	}
+	result := sendGatewayImage(primaryCtx, r, svc, request, primaryTarget, suffix)
+	if canFallback && result.retryable && r.Context().Err() == nil {
 		actualModel, route = cfg.Image.FallbackModel, "fallback"
-		result = sendGatewayImage(r, svc, request, fallbackTarget, suffix)
+		result = sendGatewayImage(r.Context(), r, svc, request, fallbackTarget, suffix)
 	}
 	h.recordAIGatewayUsage(userID, "image", actualModel, aigateway.Usage{}, 0, result.status, clampLatencyMs(time.Since(start)))
 	w.Header().Set("X-BayClaw-Image-Route", route)
@@ -210,6 +217,16 @@ func (h *Handler) proxyAIGatewayImage(w http.ResponseWriter, r *http.Request, su
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(result.status)
 	_, _ = w.Write(result.body)
+}
+
+func primaryImageAttemptTimeout(timeoutSeconds int) time.Duration {
+	if timeoutSeconds == 0 {
+		timeoutSeconds = int(aigateway.DefaultImageTimeout / time.Second)
+	}
+	if timeoutSeconds < 30 {
+		return 0
+	}
+	return time.Duration(timeoutSeconds/2) * time.Second
 }
 
 type gatewayImageRequest struct {
@@ -335,23 +352,27 @@ type gatewayImageResult struct {
 	failure     aiGatewayErrorBody
 }
 
-func sendGatewayImage(r *http.Request, svc *aigateway.Service, request gatewayImageRequest, target aigateway.ImageTarget, suffix string) gatewayImageResult {
+func sendGatewayImage(ctx context.Context, r *http.Request, svc *aigateway.Service, request gatewayImageRequest, target aigateway.ImageTarget, suffix string) gatewayImageResult {
 	switch target.Protocol {
-	case aigateway.ImageUpstreamProtocolTokenHubSI, aigateway.ImageUpstreamProtocolTokenHubHunyuan:
+	case aigateway.ImageUpstreamProtocolGemini, aigateway.ImageUpstreamProtocolTokenHubSI, aigateway.ImageUpstreamProtocolTokenHubHunyuan:
 		base, _ := url.Parse(target.BaseURL)
-		if target.APIKey == "" && !isTokenHubLoopbackURL(base) {
+		if target.APIKey == "" && !isImageLoopbackURL(base) {
 			return imageFailure(http.StatusBadGateway, "image_upstream_auth", "upstream image authentication is not configured", true)
 		}
-		if target.Protocol == aigateway.ImageUpstreamProtocolTokenHubSI {
-			return sendTokenHubSIImage(r, svc, request, target)
+		switch target.Protocol {
+		case aigateway.ImageUpstreamProtocolGemini:
+			return sendGeminiImage(ctx, svc, request, target)
+		case aigateway.ImageUpstreamProtocolTokenHubSI:
+			return sendTokenHubSIImage(ctx, svc, request, target)
+		default:
+			return sendTokenHubHunyuanV35Image(ctx, svc, request, target)
 		}
-		return sendTokenHubHunyuanV35Image(r, svc, request, target)
 	}
 	body, err := request.withModel(target.UpstreamModel)
 	if err != nil {
 		return imageFailure(http.StatusBadRequest, "invalid_request", "failed to encode image request", false)
 	}
-	upstream, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.BaseURL+suffix, bytes.NewReader(body))
+	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, target.BaseURL+suffix, bytes.NewReader(body))
 	if err != nil {
 		return imageTransportFailure(err, false)
 	}
