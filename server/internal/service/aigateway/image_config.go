@@ -22,7 +22,9 @@ const (
 	ImageUpstreamProtocolOpenAI          = "openai"
 	ImageUpstreamProtocolTokenHubSI      = "tokenhub-si-image"
 	ImageUpstreamProtocolTokenHubHunyuan = "tokenhub-hunyuan-v35"
+	ImageUpstreamProtocolGemini          = "gemini-generate-content"
 	DefaultTokenHubBaseURL               = "https://tokenhub.tencentmaas.com/v1"
+	DefaultGeminiBaseURL                 = "https://generativelanguage.googleapis.com/v1beta"
 )
 
 type ImageUpstreamRoute struct {
@@ -62,6 +64,16 @@ func (r ImageUpstreamRoute) normalized() ImageUpstreamRoute {
 		if r.Protocol == ImageUpstreamProtocolTokenHubSI || r.Protocol == ImageUpstreamProtocolTokenHubHunyuan {
 			r.UpstreamModel = strings.TrimPrefix(r.Model, "tencent-cloud/")
 		}
+		if r.Protocol == ImageUpstreamProtocolGemini {
+			if model, ok := strings.CutPrefix(r.Model, "google/"); ok {
+				r.UpstreamModel = model
+			} else {
+				r.UpstreamModel = strings.TrimPrefix(r.Model, "gemini/")
+			}
+		}
+	}
+	if r.Protocol == ImageUpstreamProtocolGemini {
+		r.UpstreamModel = strings.TrimPrefix(r.UpstreamModel, "models/")
 	}
 	return r
 }
@@ -126,6 +138,7 @@ func (c ImageConfig) withDefaults() ImageConfig {
 }
 
 var imageSizePattern = regexp.MustCompile(`^[0-9]+x[0-9]+$`)
+var geminiImageModelPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 func loadImageConfig(getenv func(string) string) (ImageConfig, error) {
 	get := func(suffix string) string { return strings.TrimSpace(getenv("AI_GATEWAY_IMAGE_" + suffix)) }
@@ -152,6 +165,10 @@ func loadImageConfig(getenv func(string) string) (ImageConfig, error) {
 			}
 			switch route.Protocol {
 			case ImageUpstreamProtocolOpenAI, ImageUpstreamProtocolTokenHubSI, ImageUpstreamProtocolTokenHubHunyuan:
+			case ImageUpstreamProtocolGemini:
+				if !geminiImageModelPattern.MatchString(route.UpstreamModel) || route.UpstreamModel == "." || route.UpstreamModel == ".." {
+					return ImageConfig{}, fmt.Errorf("parse AI_GATEWAY_IMAGE_UPSTREAMS_JSON: entry %d requires upstreamModel to be a safe single Gemini model path segment", i+1)
+				}
 			default:
 				return ImageConfig{}, fmt.Errorf("parse AI_GATEWAY_IMAGE_UPSTREAMS_JSON: entry %d has an unsupported protocol", i+1)
 			}
@@ -250,9 +267,13 @@ func (c Config) ResolveImageTarget(modelID string, isFallback bool) ImageTarget 
 		}
 		routeBase := route.BaseURL
 		if routeBase == "" {
-			routeBase = baseURL
-			if route.Protocol != ImageUpstreamProtocolOpenAI {
+			switch route.Protocol {
+			case ImageUpstreamProtocolGemini:
+				routeBase = DefaultGeminiBaseURL
+			case ImageUpstreamProtocolTokenHubSI, ImageUpstreamProtocolTokenHubHunyuan:
 				routeBase = DefaultTokenHubBaseURL
+			default:
+				routeBase = baseURL
 			}
 		}
 		key := route.APIKey

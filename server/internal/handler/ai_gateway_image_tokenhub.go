@@ -23,12 +23,12 @@ import (
 
 const tokenHubMaxImageBytes = 48 << 20
 
-func sendTokenHubSIImage(r *http.Request, svc *aigateway.Service, request gatewayImageRequest, target aigateway.ImageTarget) gatewayImageResult {
+func sendTokenHubSIImage(ctx context.Context, svc *aigateway.Service, request gatewayImageRequest, target aigateway.ImageTarget) gatewayImageResult {
 	const path = "/wand/si-image/generation"
 	if request.boundary == "" {
 		model, err := json.Marshal(target.UpstreamModel)
 		if err != nil {
-			return invalidTokenHubImageRequest()
+			return invalidGatewayImageFields()
 		}
 		payload := maps.Clone(request.object)
 		payload["model"] = model
@@ -37,11 +37,11 @@ func sendTokenHubSIImage(r *http.Request, svc *aigateway.Service, request gatewa
 		if len(value) == 0 || (json.Unmarshal(value, &responseFormat) == nil && strings.TrimSpace(responseFormat) == "") {
 			payload["response_format"] = json.RawMessage(`"b64_json"`)
 		}
-		return postTokenHubImage(r.Context(), svc, target, path, payload)
+		return postTokenHubImage(ctx, svc, target, path, payload)
 	}
 	fields, images, err := tokenHubMultipartFields(request)
 	if err != nil || len(images) == 0 {
-		return invalidTokenHubImageRequest()
+		return invalidGatewayImageFields()
 	}
 	payload := map[string]any{"model": target.UpstreamModel, "prompt": fields["prompt"], "image": images}
 	for _, field := range []string{"size", "quality", "output_format", "background"} {
@@ -52,7 +52,7 @@ func sendTokenHubSIImage(r *http.Request, svc *aigateway.Service, request gatewa
 	if value, present := fields["n"]; present {
 		count, err := strconv.Atoi(strings.TrimSpace(value))
 		if err != nil {
-			return invalidTokenHubImageRequest()
+			return invalidGatewayImageFields()
 		}
 		payload["n"] = count
 	}
@@ -61,28 +61,28 @@ func sendTokenHubSIImage(r *http.Request, svc *aigateway.Service, request gatewa
 		responseFormat = "b64_json"
 	}
 	payload["response_format"] = responseFormat
-	return postTokenHubImage(r.Context(), svc, target, path, payload)
+	return postTokenHubImage(ctx, svc, target, path, payload)
 }
 
-func sendTokenHubHunyuanV35Image(r *http.Request, svc *aigateway.Service, request gatewayImageRequest, target aigateway.ImageTarget) gatewayImageResult {
+func sendTokenHubHunyuanV35Image(ctx context.Context, svc *aigateway.Service, request gatewayImageRequest, target aigateway.ImageTarget) gatewayImageResult {
 	var prompt, size string
 	var images []string
 	if request.boundary != "" {
 		fields, references, err := tokenHubMultipartFields(request)
 		if err != nil {
-			return invalidTokenHubImageRequest()
+			return invalidGatewayImageFields()
 		}
 		prompt, size, images = fields["prompt"], fields["size"], references
 	} else {
 		for field, dst := range map[string]*string{"prompt": &prompt, "size": &size} {
 			if value := request.object[field]; len(value) > 0 && json.Unmarshal(value, dst) != nil {
-				return invalidTokenHubImageRequest()
+				return invalidGatewayImageFields()
 			}
 		}
 		if value := request.object["image"]; len(value) > 0 && json.Unmarshal(value, &images) != nil {
 			var image string
 			if json.Unmarshal(value, &image) != nil {
-				return invalidTokenHubImageRequest()
+				return invalidGatewayImageFields()
 			}
 			images = []string{image}
 		}
@@ -105,7 +105,7 @@ func sendTokenHubHunyuanV35Image(r *http.Request, svc *aigateway.Service, reques
 	if svc.Config.Image.TimeoutSeconds > 0 {
 		timeout = time.Duration(svc.Config.Image.TimeoutSeconds) * time.Second
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	result := postTokenHubImage(ctx, svc, target, "/wand/hunyuan-image/v35-generation", payload)
 	if result.failure.Code != "" {
@@ -114,13 +114,27 @@ func sendTokenHubHunyuanV35Image(r *http.Request, svc *aigateway.Service, reques
 	return normalizeTokenHubHunyuanImages(ctx, svc, target.BaseURL, result.body)
 }
 
-func invalidTokenHubImageRequest() gatewayImageResult {
+func invalidGatewayImageFields() gatewayImageResult {
 	return imageFailure(http.StatusBadRequest, "invalid_request", "invalid image request fields or reference images", false)
 }
 
 func tokenHubMultipartFields(request gatewayImageRequest) (map[string]string, []string, error) {
-	fields := make(map[string]string)
+	fields, references, err := parseGatewayImageMultipart(request, 0)
 	var images []string
+	for _, image := range references {
+		images = append(images, "data:"+image.mediaType+";base64,"+base64.StdEncoding.EncodeToString(image.data))
+	}
+	return fields, images, err
+}
+
+type gatewayImageReference struct {
+	mediaType string
+	data      []byte
+}
+
+func parseGatewayImageMultipart(request gatewayImageRequest, maxImages int) (map[string]string, []gatewayImageReference, error) {
+	fields := make(map[string]string)
+	var images []gatewayImageReference
 	reader := multipart.NewReader(bytes.NewReader(request.raw), request.boundary)
 	for {
 		part, err := reader.NextPart()
@@ -132,7 +146,7 @@ func tokenHubMultipartFields(request gatewayImageRequest) (map[string]string, []
 		}
 		name := part.FormName()
 		switch name {
-		case "prompt", "size", "quality", "output_format", "n", "response_format", "background":
+		case "prompt", "size", "quality", "output_format", "n", "response_format", "background", "aspect_ratio", "image_size":
 			if part.FileName() == "" {
 				value, err := io.ReadAll(part)
 				if err != nil {
@@ -141,6 +155,9 @@ func tokenHubMultipartFields(request gatewayImageRequest) (map[string]string, []
 				fields[name] = string(value)
 			}
 		case "image", "image[]":
+			if maxImages > 0 && len(images) == maxImages {
+				return nil, nil, errors.New("too many reference images")
+			}
 			if part.FileName() == "" {
 				return nil, nil, errors.New("expected reference image file")
 			}
@@ -152,7 +169,7 @@ func tokenHubMultipartFields(request gatewayImageRequest) (map[string]string, []
 			if !ok || len(data) == 0 {
 				return nil, nil, errors.New("unsupported reference image type")
 			}
-			images = append(images, "data:"+mediaType+";base64,"+base64.StdEncoding.EncodeToString(data))
+			images = append(images, gatewayImageReference{mediaType, data})
 		}
 	}
 }
@@ -160,7 +177,7 @@ func tokenHubMultipartFields(request gatewayImageRequest) (map[string]string, []
 func postTokenHubImage(ctx context.Context, svc *aigateway.Service, target aigateway.ImageTarget, path string, payload any) gatewayImageResult {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return invalidTokenHubImageRequest()
+		return invalidGatewayImageFields()
 	}
 	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(target.BaseURL, "/")+path, bytes.NewReader(body))
 	if err != nil {
@@ -241,7 +258,7 @@ func normalizeTokenHubHunyuanImages(ctx context.Context, svc *aigateway.Service,
 	return gatewayImageResult{status: http.StatusOK, contentType: "application/json", body: encoded}
 }
 
-func isTokenHubLoopbackURL(u *url.URL) bool {
+func isImageLoopbackURL(u *url.URL) bool {
 	if u == nil || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
@@ -260,7 +277,7 @@ func fetchTokenHubImage(ctx context.Context, base *url.URL, rawURL string, remai
 	if err != nil || imageURL.Hostname() == "" || imageURL.User != nil {
 		return nil, "", errors.New("invalid image URL")
 	}
-	allowLoopback := isTokenHubLoopbackURL(base) && base.Scheme == imageURL.Scheme && strings.EqualFold(base.Host, imageURL.Host)
+	allowLoopback := isImageLoopbackURL(base) && base.Scheme == imageURL.Scheme && strings.EqualFold(base.Host, imageURL.Host)
 	if !allowLoopback && imageURL.Scheme != "https" {
 		return nil, "", errors.New("image URL must use HTTPS")
 	}

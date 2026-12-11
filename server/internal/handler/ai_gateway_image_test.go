@@ -3,12 +3,14 @@ package handler
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"net/url"
 	"slices"
 	"strings"
@@ -599,5 +601,387 @@ func TestAIGatewayImageTokenHubDownloadSafety(t *testing.T) {
 		fmt.Appendf(nil, `{"data":[%s{"url":"https://localhost/image"}]}`, strings.Repeat(fmt.Sprintf(`{"url":%q},`, upstream.URL+"/image"), 4)))
 	if result.status != http.StatusOK || downloads.Load() != 5 {
 		t.Fatalf("expected at most four normalized images, got status %d and %d total downloads", result.status, downloads.Load())
+	}
+}
+
+func TestAIGatewayImageGeminiGenerateAndEdit(t *testing.T) {
+	_, _, _, pat := newAIGatewayTestUserAndPAT(t, "image-gemini")
+	const model = "google/gemini-nano-banana-3"
+	const jpeg = "/9j/AA=="
+	const jpegURL = "data:image/jpeg;base64," + jpeg
+	type expectation struct {
+		config     *geminiImageConfig
+		references []geminiInlineData
+	}
+	pngRef := geminiInlineData{"image/png", tokenHubTestBase64}
+	jpegRef := geminiInlineData{"image/jpeg", jpeg}
+	expected := map[string]expectation{
+		"square":    {config: &geminiImageConfig{"1:1", "1K"}},
+		"wide":      {config: &geminiImageConfig{"16:9", "2K"}},
+		"landscape": {config: &geminiImageConfig{"3:2", "1K"}},
+		"edit":      {&geminiImageConfig{"21:9", "512px"}, []geminiInlineData{pngRef, jpegRef}},
+		"inline":    {references: []geminiInlineData{jpegRef}},
+		"array":     {references: []geminiInlineData{jpegRef, pngRef}},
+		"parallel":  {},
+	}
+	var calls, parallelCalls atomic.Int32
+	bothStarted := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1beta/models/gemini-nano-banana-3:generateContent" || r.URL.RawQuery != "" ||
+			r.Header.Get("x-goog-api-key") != "gemini-fixture-key" || r.Header.Get("Authorization") != "" || r.Header.Get("X-Test-Upstream") != "" ||
+			r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Accept") != "application/json" {
+			t.Error("unexpected Gemini upstream method, URL, or headers")
+		}
+		var payload struct {
+			Contents []struct {
+				Role  string
+				Parts []geminiImagePart
+			}
+			GenerationConfig struct {
+				ResponseModalities []string
+				ImageConfig        *geminiImageConfig
+				CandidateCount     json.RawMessage
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || len(payload.Contents) != 1 ||
+			payload.Contents[0].Role != "user" || len(payload.Contents[0].Parts) == 0 {
+			t.Errorf("unexpected Gemini content: %+v (%v)", payload.Contents, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		parts := payload.Contents[0].Parts
+		prompt := parts[len(parts)-1].Text
+		want, found := expected[prompt]
+		config := payload.GenerationConfig
+		if !found || !slices.Equal(config.ResponseModalities, []string{"IMAGE"}) || config.CandidateCount != nil ||
+			(config.ImageConfig == nil) != (want.config == nil) || (config.ImageConfig != nil && want.config != nil && *config.ImageConfig != *want.config) {
+			t.Errorf("unexpected generation config for %q: %+v", prompt, config)
+		}
+		var refs []geminiInlineData
+		for _, part := range parts[:len(parts)-1] {
+			if part.Text != "" || part.InlineData == nil {
+				t.Errorf("unexpected reference part: %+v", part)
+				continue
+			}
+			refs = append(refs, *part.InlineData)
+		}
+		if parts[len(parts)-1].InlineData != nil || !slices.Equal(refs, want.references) {
+			t.Errorf("unexpected reference order or content for %q: %+v", prompt, refs)
+		}
+		if prompt == "parallel" {
+			if parallelCalls.Add(1) == 2 {
+				close(bothStarted)
+			}
+			select {
+			case <-bothStarted:
+			case <-time.After(time.Second):
+				t.Error("Gemini calls did not run concurrently")
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
+		}
+		if prompt == "edit" {
+			fmt.Fprint(w, `{"candidates":[{"content":{"parts":[{"inline_data":{"mime_type":"image/jpeg","data":"/9j/ \t\r\nAA=="}}]}}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"candidates":[{"content":{"parts":[{"text":"result"},{"inlineData":{"mimeType":"image/jpeg","data":"`+jpeg+`"}}]}}]}`)
+	}))
+	defer upstream.Close()
+	h, router := withAIGatewayService(t, aigateway.Config{Enabled: true, UpstreamHeaders: map[string]string{"X-Test-Upstream": "fixture"}, Image: aigateway.ImageConfig{
+		Models:    []aigateway.ImageModelDescriptor{{ID: model}},
+		Upstreams: []aigateway.ImageUpstreamRoute{{Model: model, Protocol: aigateway.ImageUpstreamProtocolGemini, BaseURL: upstream.URL + "/v1beta/", APIKey: "gemini-fixture-key"}},
+	}})
+	h.AIGateway.Now = func() time.Time { return time.Unix(123, 0) }
+	const path = "/api/ai/v1/images/generations"
+	assertResponse := func(rec *httptest.ResponseRecorder, count int) {
+		t.Helper()
+		assertImageGatewayCode(t, rec, http.StatusOK, "")
+		var response struct {
+			Created int64
+			Data    []map[string]string
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || response.Created != 123 || len(response.Data) != count || rec.Header().Get("Content-Type") != "application/json" {
+			t.Fatalf("unexpected Gemini response: %s (%v)", rec.Body.String(), err)
+		}
+		for _, image := range response.Data {
+			if image["b64_json"] != jpeg || image["url"] != jpegURL || image["output_format"] != "jpeg" {
+				t.Errorf("unexpected normalized JPEG: %+v", image)
+			}
+		}
+	}
+	for _, payload := range []map[string]any{
+		{"prompt": " square ", "size": "1024x1024", "quality": "medium"},
+		{"prompt": "wide", "size": "1792x1024", "quality": "high", "output_format": "png"},
+		{"prompt": "landscape", "size": "1536x1024"},
+		{"prompt": "inline", "image": jpegURL},
+		{"prompt": "array", "image": []string{jpegURL, tokenHubTestImage}},
+	} {
+		assertResponse(doBearerRequest(router, http.MethodPost, path, pat, payload), 1)
+	}
+	jpegBytes, err := base64.StdEncoding.DecodeString(jpeg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := func(prompt string, images ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		for field, value := range map[string]string{"prompt": prompt, "size": "1024x1024", "aspect_ratio": "21:9", "image_size": "512PX", "n": "1"} {
+			if err := writer.WriteField(field, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, image := range images {
+			field := "image"
+			mediaType := "image/png"
+			if i > 0 {
+				field = "image[]"
+				mediaType = "application/octet-stream"
+			}
+			part, err := writer.CreatePart(textproto.MIMEHeader{
+				"Content-Disposition": {fmt.Sprintf(`form-data; name=%q; filename="ref.img"`, field)},
+				"Content-Type":        {mediaType},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(part, image); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/ai/v1/images/edits", &body)
+		req.Header.Set("Content-Type", writer.FormDataContentType())
+		req.Header.Set("Authorization", "Bearer "+pat)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	assertResponse(edit(" edit ", tokenHubTestPNG, string(jpegBytes)), 1)
+	assertResponse(doBearerRequest(router, http.MethodPost, path, pat, map[string]any{"prompt": "parallel", "n": 2}), 2)
+	for _, payload := range []map[string]any{
+		{"prompt": " "}, {"prompt": "invalid", "n": 5}, {"prompt": "invalid", "n": 1.5}, {"prompt": "invalid", "n": nil},
+		{"prompt": "invalid", "image": "https://example.test/ref.png"},
+		{"prompt": "invalid", "image": "data:image/png;base64,###"},
+		{"prompt": "invalid", "image": "data:image/png;base64," + jpeg},
+		{"prompt": "invalid", "image": slices.Repeat([]string{jpegURL}, 6)},
+	} {
+		assertImageGatewayCode(t, doBearerRequest(router, http.MethodPost, path, pat, payload), http.StatusBadRequest, "invalid_request")
+	}
+	for _, rec := range []*httptest.ResponseRecorder{
+		edit("edit"), edit("edit", ""), edit("edit", "text"), edit(" ", tokenHubTestPNG),
+		edit("edit", slices.Repeat([]string{tokenHubTestPNG}, 6)...),
+	} {
+		assertImageGatewayCode(t, rec, http.StatusBadRequest, "invalid_request")
+	}
+	if calls.Load() != 8 || parallelCalls.Load() != 2 {
+		t.Fatalf("unexpected Gemini call counts: total=%d parallel=%d", calls.Load(), parallelCalls.Load())
+	}
+}
+
+func TestAIGatewayImageGeminiConfigMapping(t *testing.T) {
+	for _, tc := range []struct {
+		size, quality, ratio, imageSize string
+		want                            *geminiImageConfig
+	}{
+		{"1024x1536", "", "", "", &geminiImageConfig{"2:3", "1K"}},
+		{"1024x1792", "", "", "", &geminiImageConfig{"9:16", "2K"}},
+		{"2048x2048", "", "", "", &geminiImageConfig{"1:1", "2K"}},
+		{"2048x1152", "", "invalid", "invalid", &geminiImageConfig{"16:9", "2K"}},
+		{"3000x2250", "high", "", "", &geminiImageConfig{"4:3", "4K"}},
+		{"4096x4096", "", "5:4", "1k", &geminiImageConfig{"5:4", "1K"}},
+		{"auto", "xhigh", "", "", &geminiImageConfig{"", "2K"}},
+		{"", "max", "", "", &geminiImageConfig{"", "2K"}},
+		{"", "", "4:5", "", &geminiImageConfig{"4:5", ""}},
+		{"0x3000", "auto", "", "", &geminiImageConfig{"", "1K"}},
+		{"auto", "auto", "", "", nil},
+	} {
+		t.Run(fmt.Sprintf("%s/%s/%s/%s", tc.size, tc.quality, tc.ratio, tc.imageSize), func(t *testing.T) {
+			got := mapGeminiImageConfig(map[string]string{"size": tc.size, "quality": tc.quality, "aspect_ratio": tc.ratio, "image_size": tc.imageSize})
+			if (got == nil) != (tc.want == nil) || (got != nil && tc.want != nil && *got != *tc.want) {
+				t.Errorf("imageConfig = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAIGatewayImageGeminiFailover(t *testing.T) {
+	_, _, _, pat := newAIGatewayTestUserAndPAT(t, "image-gemini-failover")
+	const model = "google/gemini-nano-banana-3"
+	for _, tc := range []struct{ name, base, reply, code string }{
+		{"missing key", aigateway.DefaultGeminiBaseURL, "", "image_upstream_auth"},
+		{"empty", "", `{"candidates":[]}`, "image_upstream_error"},
+		{"text only", "", `{"candidates":[{"content":{"parts":[{"text":"refused"}]}}]}`, "image_upstream_error"},
+		{"invalid image", "", `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"dGV4dA=="}}]}}]}`, "image_upstream_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := aigateway.Config{Enabled: true, Image: aigateway.ImageConfig{
+				BaseURL: "https://images.example.test/v1", APIKey: "default-fixture-key",
+				Models:    []aigateway.ImageModelDescriptor{{ID: model}},
+				Upstreams: []aigateway.ImageUpstreamRoute{{Model: model, Protocol: aigateway.ImageUpstreamProtocolGemini, BaseURL: tc.base}},
+			}}
+			if tc.base == "" {
+				cfg.Image.Upstreams[0].BaseURL = "http://localhost/v1beta"
+			}
+			var primaryCalls, fallbackCalls atomic.Int32
+			transport := imageTestTransport(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Host {
+				case "localhost":
+					primaryCalls.Add(1)
+					if r.Header.Get("x-goog-api-key") != "" {
+						t.Error("Gemini inherited an unrelated API key")
+					}
+					return imageTestResponse(tc.reply), nil
+				case "images.example.test":
+					fallbackCalls.Add(1)
+					return imageTestResponse(`{"data":[{"b64_json":"` + tokenHubTestBase64 + `"}]}`), nil
+				default:
+					t.Errorf("unexpected upstream call to %s", r.URL.Host)
+					return nil, fmt.Errorf("unexpected upstream")
+				}
+			})
+			const path = "/api/ai/v1/images/generations"
+			payload := map[string]any{"prompt": "test failover"}
+			h, router := withAIGatewayService(t, cfg)
+			h.AIGateway.ImageHTTPClient.Transport = transport
+			assertImageGatewayCode(t, doBearerRequest(router, http.MethodPost, path, pat, payload), http.StatusBadGateway, tc.code)
+
+			cfg.Image.FallbackModel = "fallback"
+			h, router = withAIGatewayService(t, cfg)
+			h.AIGateway.ImageHTTPClient.Transport = transport
+			rec := doBearerRequest(router, http.MethodPost, path, pat, payload)
+			assertImageGatewayCode(t, rec, http.StatusOK, "")
+			wantPrimaryCalls := int32(0)
+			if tc.base == "" {
+				wantPrimaryCalls = 2
+			}
+			if rec.Header().Get("X-BayClaw-Image-Route") != "fallback" || primaryCalls.Load() != wantPrimaryCalls || fallbackCalls.Load() != 1 {
+				t.Fatalf("unexpected failover: route=%q primary=%d fallback=%d", rec.Header().Get("X-BayClaw-Image-Route"), primaryCalls.Load(), fallbackCalls.Load())
+			}
+		})
+	}
+}
+
+func TestAIGatewayImageGeminiCancelsParallelRequests(t *testing.T) {
+	svc := aigateway.NewService(aigateway.Config{})
+	var calls atomic.Int32
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	svc.ImageHTTPClient.Transport = imageTestTransport(func(r *http.Request) (*http.Response, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-r.Context().Done()
+			close(cancelled)
+			return nil, r.Context().Err()
+		}
+		<-started
+		return imageTestResponse(`{"candidates":[{"content":{"parts":[{"text":"refused"}]}}]}`), nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	request, err := parseGatewayImageRequest("application/json", []byte(`{"prompt":"parallel","n":2}`), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := sendGeminiImage(ctx, svc, request, aigateway.ImageTarget{BaseURL: "http://localhost/v1beta", UpstreamModel: "fixture"})
+	if result.status != http.StatusBadGateway || result.failure.Code != "image_upstream_error" || !result.retryable {
+		t.Fatalf("expected first request failure, got %+v", result)
+	}
+	select {
+	case <-cancelled:
+		if ctx.Err() != nil {
+			t.Fatal("the request deadline expired before Gemini cancelled the remaining request")
+		}
+	case <-ctx.Done():
+		t.Fatal("Gemini did not cancel the remaining request")
+	}
+}
+
+type imageTestTransport func(*http.Request) (*http.Response, error)
+
+func (f imageTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func imageTestResponse(body string) *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestAIGatewayImagePrimaryTimeoutBudgetFailover(t *testing.T) {
+	for seconds, want := range map[int]time.Duration{
+		0: aigateway.DefaultImageTimeout / 2, 29: 0, 30: 15 * time.Second, 31: 15 * time.Second, 600: 300 * time.Second,
+	} {
+		if got := primaryImageAttemptTimeout(seconds); got != want {
+			t.Errorf("primary budget for %ds = %s, want %s", seconds, got, want)
+		}
+	}
+	_, _, _, pat := newAIGatewayTestUserAndPAT(t, "image-timeout-budget")
+	for _, tc := range []struct {
+		name                               string
+		seconds                            int
+		sameTarget, cancel, chooseFallback bool
+		wantCap, wantFallback              bool
+	}{
+		{name: "distinct fallback", seconds: 30, wantCap: true, wantFallback: true},
+		{name: "short timeout", seconds: 29, wantFallback: true},
+		{name: "same target", seconds: 30, sameTarget: true},
+		{name: "client cancelled", seconds: 30, cancel: true, wantCap: true},
+		{name: "explicit fallback", seconds: 30, chooseFallback: true, wantFallback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := aigateway.Config{Enabled: true, Image: aigateway.ImageConfig{
+				BaseURL: "https://images.example.test/v1", Models: []aigateway.ImageModelDescriptor{{ID: "primary"}},
+				FallbackBaseURL: "https://fallback.example.test/v1", FallbackModel: "fallback", TimeoutSeconds: tc.seconds,
+			}}
+			if tc.sameTarget {
+				cfg.Image.Upstreams = []aigateway.ImageUpstreamRoute{{Model: "fallback", UpstreamModel: "primary"}}
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			h, router := withAIGatewayService(t, cfg)
+			h.AIGateway.ImageHTTPClient.Timeout = 0 // Inspect only deadlines set by the proxy.
+			var primaryCalls, fallbackCalls int
+			h.AIGateway.ImageHTTPClient.Transport = imageTestTransport(func(r *http.Request) (*http.Response, error) {
+				deadline, hasDeadline := r.Context().Deadline()
+				if r.URL.Host == "fallback.example.test" {
+					fallbackCalls++
+					if hasDeadline || r.Context().Err() != nil {
+						t.Error("fallback inherited the primary attempt context")
+					}
+					return imageTestResponse(`{"data":[]}`), nil
+				}
+				primaryCalls++
+				if remaining := time.Until(deadline); hasDeadline != tc.wantCap || (hasDeadline && (remaining <= 0 || remaining > 15*time.Second)) {
+					t.Errorf("unexpected primary deadline: %v (remaining %s)", hasDeadline, remaining)
+				}
+				if tc.cancel {
+					cancel()
+				}
+				return nil, context.DeadlineExceeded
+			})
+			payload := `{"prompt":"test timeout"}`
+			if tc.chooseFallback {
+				payload = `{"prompt":"test timeout","model":"fallback"}`
+			}
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/ai/v1/images/generations", strings.NewReader(payload))
+			req.Header.Set("Authorization", "Bearer "+pat)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if tc.wantFallback {
+				assertImageGatewayCode(t, rec, http.StatusOK, "")
+				if fallbackCalls != 1 || rec.Header().Get("X-BayClaw-Image-Route") != "fallback" {
+					t.Fatalf("expected fallback response, got %d fallback calls", fallbackCalls)
+				}
+			} else {
+				assertImageGatewayCode(t, rec, http.StatusGatewayTimeout, "image_upstream_timeout")
+				if fallbackCalls != 0 {
+					t.Fatalf("unexpected fallback calls: %d", fallbackCalls)
+				}
+			}
+			if tc.chooseFallback && primaryCalls != 0 || !tc.chooseFallback && primaryCalls != 1 {
+				t.Fatalf("unexpected primary calls: %d", primaryCalls)
+			}
+		})
 	}
 }

@@ -133,3 +133,49 @@ func TestResolveImageTarget(t *testing.T) {
 		t.Fatal("expected model routes alone to enable managed images and fallback")
 	}
 }
+
+func TestResolveImageGeminiTarget(t *testing.T) {
+	env := map[string]string{
+		"AI_GATEWAY_IMAGE_BASE_URL": "https://images.example.test/v1/",
+		"AI_GATEWAY_IMAGE_API_KEY":  "default-fixture-key",
+		"AI_GATEWAY_GEMINI_KEY":     " gemini-fixture-key ",
+		"AI_GATEWAY_IMAGE_UPSTREAMS_JSON": `[
+			{"model":"google/gemini-nano-banana-3","protocol":" Gemini-Generate-Content ","apiKeyEnv":"AI_GATEWAY_GEMINI_KEY"},
+			{"model":"gemini/foo","protocol":"gemini-generate-content"},
+			{"model":"alias","protocol":"gemini-generate-content","upstreamModel":" models/bar ","baseUrl":"https://images.example.test/v1/"},
+			{"model":"models/custom.v1_2","protocol":"gemini-generate-content"}
+		]`,
+	}
+	cfg, err := LoadConfig(func(key string) string { return env[key] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ model, upstream, base, key string }{
+		{"google/gemini-nano-banana-3", "gemini-nano-banana-3", DefaultGeminiBaseURL, "gemini-fixture-key"},
+		{"gemini/foo", "foo", DefaultGeminiBaseURL, ""},
+		{"alias", "bar", "https://images.example.test/v1", "default-fixture-key"},
+		{"models/custom.v1_2", "custom.v1_2", DefaultGeminiBaseURL, ""},
+	} {
+		got := cfg.ResolveImageTarget("bayclaw-managed/"+tc.model, false)
+		if got != (ImageTarget{tc.model, tc.upstream, ImageUpstreamProtocolGemini, tc.base, tc.key}) {
+			t.Errorf("unexpected Gemini target for %q", tc.model)
+		}
+	}
+}
+
+func TestImageConfigRejectsInvalidGeminiModel(t *testing.T) {
+	for _, model := range []string{"../bad", "models/../bad", "models/", "foo/bar", "foo%2Fbar", "foo?key=value", "foo:method", ".."} {
+		t.Run(model, func(t *testing.T) {
+			value := fmt.Sprintf(`[{"model":"alias","protocol":"gemini-generate-content","upstreamModel":%q}]`, model)
+			_, err := LoadConfig(func(key string) string {
+				if key == "AI_GATEWAY_IMAGE_UPSTREAMS_JSON" {
+					return value
+				}
+				return ""
+			})
+			if err == nil || !strings.Contains(err.Error(), "AI_GATEWAY_IMAGE_UPSTREAMS_JSON") || !strings.Contains(err.Error(), "upstreamModel") {
+				t.Fatalf("expected a Gemini model validation error, got %v", err)
+			}
+		})
+	}
+}
