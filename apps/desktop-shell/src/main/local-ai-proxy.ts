@@ -32,13 +32,17 @@ export interface LocalAiProxyEndpoints {
   llmBasePath: string;
   embeddingBasePath: string;
   searchPath: string;
+  imageBasePath: string;
 }
 
 export const DEFAULT_LOCAL_AI_ENDPOINTS: LocalAiProxyEndpoints = {
   llmBasePath: "/api/ai/v1",
   embeddingBasePath: "/api/ai/v1",
   searchPath: "/api/ai/search",
+  imageBasePath: "/api/ai/v1",
 };
+
+export const DEFAULT_IMAGE_TIMEOUT_MS = 180_000;
 
 export interface LocalAiProxyUpstreamConfig {
   serverUrl: string;
@@ -63,6 +67,8 @@ export interface LocalAiProxyOptions {
   createConnection?: http.ClientRequestArgs["createConnection"];
   /** Timeout for establishing the initial upstream connection/headers. */
   upstreamConnectTimeoutMs?: number;
+  /** Timeout for upstream response headers on image generation and edits. */
+  upstreamImageTimeoutMs?: number;
 }
 
 interface NormalizedUpstreamConfig {
@@ -107,6 +113,10 @@ function normalizeEndpoints(
     searchPath: sanitizeEndpointPath(
       raw?.searchPath,
       DEFAULT_LOCAL_AI_ENDPOINTS.searchPath,
+    ),
+    imageBasePath: sanitizeEndpointPath(
+      raw?.imageBasePath,
+      DEFAULT_LOCAL_AI_ENDPOINTS.imageBasePath,
     ),
   };
 }
@@ -212,7 +222,7 @@ function resolveUpstreamTarget(
   rawUrl: string | undefined,
   serverUrl: string,
   endpoints: LocalAiProxyEndpoints,
-): string | null {
+): { url: string; imageWrite: boolean } | null {
   let pathname: string;
   try {
     const parsed = new URL(rawUrl || "/", "http://127.0.0.1");
@@ -223,30 +233,43 @@ function resolveUpstreamTarget(
 
   const upperMethod = method.toUpperCase();
   const base = serverUrl.replace(/\/+$/, "");
+  const target = (path: string, imageWrite = false) => ({ url: `${base}${path}`, imageWrite });
 
   if (upperMethod === "GET" && pathname === "/v1/models") {
-    return `${base}${endpoints.llmBasePath}/models`;
+    return target(`${endpoints.llmBasePath}/models`);
   }
   if (upperMethod === "POST" && pathname === "/v1/chat/completions") {
-    return `${base}${endpoints.llmBasePath}/chat/completions`;
+    return target(`${endpoints.llmBasePath}/chat/completions`);
   }
   if (upperMethod === "POST" && pathname === "/v1/responses") {
-    return `${base}${endpoints.llmBasePath}/responses`;
+    return target(`${endpoints.llmBasePath}/responses`);
   }
   if (upperMethod === "POST" && pathname === "/v1/audio/speech") {
-    return `${base}${endpoints.llmBasePath}/audio/speech`;
+    return target(`${endpoints.llmBasePath}/audio/speech`);
   }
   if (
     upperMethod === "POST" &&
     (pathname === "/v1/messages" || pathname === "/v1/v1/messages")
   ) {
-    return `${base}${endpoints.llmBasePath}/messages`;
+    return target(`${endpoints.llmBasePath}/messages`);
   }
   if (upperMethod === "POST" && pathname === "/v1/embeddings") {
-    return `${base}${endpoints.embeddingBasePath}/embeddings`;
+    return target(`${endpoints.embeddingBasePath}/embeddings`);
   }
   if (upperMethod === "POST" && pathname === "/search") {
-    return `${base}${endpoints.searchPath}`;
+    return target(endpoints.searchPath);
+  }
+  if (upperMethod === "GET" && pathname === "/search/health") {
+    return target(`${endpoints.searchPath}/health`);
+  }
+  if (upperMethod === "GET" && pathname === "/v1/images/health") {
+    return target(`${endpoints.imageBasePath}/images/health`);
+  }
+  if (
+    upperMethod === "POST" &&
+    (pathname === "/v1/images/generations" || pathname === "/v1/images/edits")
+  ) {
+    return target(`${endpoints.imageBasePath}${pathname.slice("/v1".length)}`, true);
   }
   return null;
 }
@@ -272,6 +295,7 @@ export class LocalAiProxy {
   private readonly defaultAgent?: http.Agent | https.Agent;
   private readonly defaultCreateConnection?: http.ClientRequestArgs["createConnection"];
   private readonly upstreamConnectTimeoutMs: number;
+  private readonly upstreamImageTimeoutMs: number;
 
   private server: http.Server | null = null;
   private port: number | null = null;
@@ -296,6 +320,11 @@ export class LocalAiProxy {
       options.upstreamConnectTimeoutMs > 0
         ? options.upstreamConnectTimeoutMs
         : 15_000;
+    this.upstreamImageTimeoutMs =
+      typeof options.upstreamImageTimeoutMs === "number" &&
+      options.upstreamImageTimeoutMs > 0
+        ? options.upstreamImageTimeoutMs
+        : DEFAULT_IMAGE_TIMEOUT_MS;
   }
 
   /** Starts listening on `127.0.0.1:0` and returns the bound loopback port. */
@@ -482,14 +511,14 @@ export class LocalAiProxy {
     const upstream = this.upstream;
     const method = clientReq.method ?? "GET";
     const endpoints = upstream?.endpoints ?? DEFAULT_LOCAL_AI_ENDPOINTS;
-    const targetUrl = resolveUpstreamTarget(
+    const target = resolveUpstreamTarget(
       method,
       clientReq.url,
       upstream?.serverUrl ?? "http://127.0.0.1",
       endpoints,
     );
 
-    if (!targetUrl) {
+    if (!target) {
       writeJsonError(clientRes, 404, "not_found", "Route not found");
       clientReq.resume();
       return;
@@ -520,7 +549,7 @@ export class LocalAiProxy {
 
     let parsedTarget: URL;
     try {
-      parsedTarget = new URL(targetUrl);
+      parsedTarget = new URL(target.url);
     } catch {
       writeJsonError(
         clientRes,
@@ -569,7 +598,7 @@ export class LocalAiProxy {
       if (!headersReceived && !finished) {
         upstreamReq.destroy(new Error("Upstream connection timed out"));
       }
-    }, this.upstreamConnectTimeoutMs);
+    }, target.imageWrite ? this.upstreamImageTimeoutMs : this.upstreamConnectTimeoutMs);
     connectTimer.unref?.();
 
     const clearConnectTimer = (): void => {

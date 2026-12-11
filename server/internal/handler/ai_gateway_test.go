@@ -33,7 +33,11 @@ func buildAIGatewayTestRouter(h *Handler) chi.Router {
 			r.Use(RequireHumanActor)
 			r.Get("/usage/me", h.GetMyAIGatewayUsage)
 			r.Post("/search", h.AIGatewaySearch)
+			r.Get("/search/health", h.AIGatewaySearchHealth)
 			r.Route("/v1", func(r chi.Router) {
+				r.Post("/images/generations", h.AIGatewayImageGenerations)
+				r.Post("/images/edits", h.AIGatewayImageEdits)
+				r.Get("/images/health", h.AIGatewayImageHealth)
 				r.Get("/models", h.AIGatewayListModels)
 				r.Get("/asr/stream", h.AIGatewayASRStream)
 				r.Post("/audio/speech", h.AIGatewaySpeech)
@@ -524,6 +528,10 @@ func TestAIGateway_RejectsMachineTaskToken(t *testing.T) {
 		{http.MethodPost, "/api/ai/v1/messages", map[string]any{"model": "group/star-chat"}},
 		{http.MethodPost, "/api/ai/v1/embeddings", map[string]any{"input": "hi"}},
 		{http.MethodPost, "/api/ai/search", map[string]any{"query": "hi"}},
+		{http.MethodGet, "/api/ai/search/health", nil},
+		{http.MethodPost, "/api/ai/v1/images/generations", map[string]any{"prompt": "sample"}},
+		{http.MethodPost, "/api/ai/v1/images/edits", map[string]any{"prompt": "sample"}},
+		{http.MethodGet, "/api/ai/v1/images/health", nil},
 		{http.MethodGet, "/api/ai/usage/me", nil},
 		{http.MethodGet, "/api/admin/ai-gateway/policies", nil},
 	}

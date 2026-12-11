@@ -595,11 +595,13 @@ describe("ShellConfig v2 — star and herdr", () => {
       llm: "managed",
       embedding: "managed",
       webSearch: "managed",
+      imageGen: "managed",
     });
-    expect(coerceStarCapabilities({ llm: "byok", embedding: "invalid" })).toEqual({
+    expect(coerceStarCapabilities({ llm: "byok", embedding: "invalid", imageGen: "invalid" })).toEqual({
       llm: "byok",
       embedding: "managed",
       webSearch: "managed",
+      imageGen: "managed",
     });
 
     const coerced = coerceStarConfig({
@@ -610,6 +612,7 @@ describe("ShellConfig v2 — star and herdr", () => {
       llm: "managed",
       embedding: "managed",
       webSearch: "byok",
+      imageGen: "managed",
     });
 
     expect(
@@ -621,7 +624,7 @@ describe("ShellConfig v2 — star and herdr", () => {
     expect(
       validateShellConfigPayload({
         serverUrl: "https://bayclaw.example.com",
-        star: { enabled: true, capabilities: { llm: "unknown" } },
+        star: { enabled: true, capabilities: { imageGen: "unknown" } },
       }).ok,
     ).toBe(false);
     expect(
@@ -638,13 +641,14 @@ describe("ShellConfig v2 — star and herdr", () => {
         enabled: true,
         mode: "local",
         defaultLanding: "star",
-        capabilities: { llm: "managed", embedding: "byok", webSearch: "managed" },
+        capabilities: { llm: "managed", embedding: "byok", webSearch: "managed", imageGen: "byok" },
       },
     });
     expect(saved.star?.capabilities).toEqual({
       llm: "managed",
       embedding: "byok",
       webSearch: "managed",
+      imageGen: "byok",
     });
     const loaded = await loadShellConfig({
       userConfigPath: userConfigPath(),
@@ -655,6 +659,7 @@ describe("ShellConfig v2 — star and herdr", () => {
       llm: "managed",
       embedding: "byok",
       webSearch: "managed",
+      imageGen: "byok",
     });
   });
 

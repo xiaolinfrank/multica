@@ -157,6 +157,7 @@ export interface StarCapabilitiesConfig {
   llm: StarCapabilityMode;
   embedding: StarCapabilityMode;
   webSearch: StarCapabilityMode;
+  imageGen: StarCapabilityMode;
 }
 
 export interface ManagedAiModelDescriptor {
@@ -169,11 +170,30 @@ export interface ManagedAiModelDescriptor {
   input?: string[];
 }
 
+export interface ManagedImageModelDescriptor {
+  id: string;
+  name: string;
+  default?: boolean;
+  supportsEdit?: boolean;
+  sizes?: string[];
+  qualities?: string[];
+  outputFormats?: string[];
+  maxCount?: number;
+}
+
+export interface ManagedImageDefaults {
+  size: string;
+  quality: string;
+  outputFormat: string;
+}
+
 export interface ManagedAiQuotaSummary {
   dailyTokenLimit: number;
   usedTokensToday: number;
   dailySearchLimit: number;
   usedSearchesToday: number;
+  dailyImageLimit?: number;
+  usedImagesToday?: number;
 }
 
 export type StarMicPermission =
@@ -237,6 +257,7 @@ export interface ManagedCapabilitiesServerConfig {
     llmBasePath: string;
     embeddingBasePath: string;
     searchPath: string;
+    imageBasePath: string;
     usagePath: string;
   };
   llm: {
@@ -252,6 +273,18 @@ export interface ManagedCapabilitiesServerConfig {
   webSearch: {
     enabled: boolean;
     provider: string;
+    upstream?: string;
+    fallbackConfigured?: boolean;
+  };
+  imageGen: {
+    enabled: boolean;
+    defaultModel: string;
+    models: ManagedImageModelDescriptor[];
+    defaults: ManagedImageDefaults;
+    fallbackConfigured: boolean;
+    fallbackModel?: string;
+    dailyLimit: number;
+    usedToday: number;
   };
   asr: {
     enabled: boolean;

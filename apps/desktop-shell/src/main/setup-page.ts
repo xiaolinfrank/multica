@@ -346,7 +346,7 @@ export function renderSetupPageHtml(): string {
         transition: width 160ms ease-out;
       }
       .managed-grid { display: grid; gap: 8px; margin-bottom: 12px; }
-      .managed-grid label {
+      .managed-option {
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
         align-items: center;
@@ -354,6 +354,8 @@ export function renderSetupPageHtml(): string {
         margin: 0;
       }
       .managed-grid select, .managed-grid .label-text { margin: 0; font-size: 12px; }
+      .managed-hint { grid-column: 2; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+      .managed-hint[data-tone="warn"] { color: var(--warn); }
       .managed-warn {
         margin: 0 0 12px;
         padding: 9px 11px;
@@ -545,32 +547,50 @@ export function renderSetupPageHtml(): string {
                   </div>
                   <div class="quota-bar"><span id="managed-search-bar"></span></div>
                 </div>
+                <div class="quota-item">
+                  <div class="quota-meta">
+                    <span>今日生图用量</span>
+                    <span id="managed-image-usage">-- / --</span>
+                  </div>
+                  <div class="quota-bar"><span id="managed-image-bar"></span></div>
+                </div>
               </div>
 
               <p id="managed-embedding-notice" class="managed-warn" hidden></p>
 
               <div class="managed-grid">
-                <label for="cap-llm">
-                  <span class="label-text">大模型推理（LLM）</span>
-                  <select id="cap-llm" name="capLlm">
+                <div class="managed-option">
+                  <label for="cap-llm" class="label-text">大模型推理（LLM）</label>
+                  <select id="cap-llm" name="capLlm" aria-describedby="cap-llm-hint">
                     <option value="managed">团队托管（默认，免配密钥）</option>
                     <option value="byok">个人密钥（BYOK）</option>
                   </select>
-                </label>
-                <label for="cap-embedding">
-                  <span class="label-text">记忆向量（Embedding）</span>
-                  <select id="cap-embedding" name="capEmbedding">
+                  <span id="cap-llm-hint" class="managed-hint" hidden></span>
+                </div>
+                <div class="managed-option">
+                  <label for="cap-embedding" class="label-text">记忆向量（Embedding）</label>
+                  <select id="cap-embedding" name="capEmbedding" aria-describedby="cap-embedding-hint">
                     <option value="managed">团队托管（默认，免配密钥）</option>
                     <option value="byok">个人密钥（BYOK）</option>
                   </select>
-                </label>
-                <label for="cap-web-search">
-                  <span class="label-text">联网搜索（Web Search）</span>
-                  <select id="cap-web-search" name="capWebSearch">
+                  <span id="cap-embedding-hint" class="managed-hint" hidden></span>
+                </div>
+                <div class="managed-option">
+                  <label for="cap-web-search" class="label-text">联网搜索（Web Search）</label>
+                  <select id="cap-web-search" name="capWebSearch" aria-describedby="cap-web-search-hint">
                     <option value="managed">团队托管（默认，免配密钥）</option>
                     <option value="byok">个人密钥（BYOK）</option>
                   </select>
-                </label>
+                  <span id="cap-web-search-hint" class="managed-hint" hidden></span>
+                </div>
+                <div class="managed-option">
+                  <label for="cap-image-gen" class="label-text">生图服务（Image Generation）</label>
+                  <select id="cap-image-gen" name="capImageGen" aria-describedby="cap-image-gen-hint">
+                    <option value="managed">团队托管（默认，免配密钥）</option>
+                    <option value="byok">个人密钥（BYOK）</option>
+                  </select>
+                  <span id="cap-image-gen-hint" class="managed-hint" hidden></span>
+                </div>
               </div>
 
               <div class="managed-actions">
@@ -940,10 +960,17 @@ export function renderSetupPageHtml(): string {
         var managedTokenBar = document.getElementById("managed-token-bar");
         var managedSearchUsage = document.getElementById("managed-search-usage");
         var managedSearchBar = document.getElementById("managed-search-bar");
+        var managedImageUsage = document.getElementById("managed-image-usage");
+        var managedImageBar = document.getElementById("managed-image-bar");
         var managedEmbeddingNotice = document.getElementById("managed-embedding-notice");
         var capLlm = document.getElementById("cap-llm");
         var capEmbedding = document.getElementById("cap-embedding");
         var capWebSearch = document.getElementById("cap-web-search");
+        var capImageGen = document.getElementById("cap-image-gen");
+        var capLlmHint = document.getElementById("cap-llm-hint");
+        var capEmbeddingHint = document.getElementById("cap-embedding-hint");
+        var capWebSearchHint = document.getElementById("cap-web-search-hint");
+        var capImageGenHint = document.getElementById("cap-image-gen-hint");
         var managedRefresh = document.getElementById("managed-refresh");
         var managedBusy = false;
 
@@ -1341,6 +1368,33 @@ export function renderSetupPageHtml(): string {
           barEl.style.width = pct + "%";
         }
 
+        function renderCapability(select, hint, mode, status, capability, route) {
+          var byok = mode === "byok";
+          if (select) select.value = byok ? "byok" : "managed";
+          if (!hint) return;
+          var available = status === "ready" && capability && capability.enabled === true;
+          var warn = !byok && (status === "disabled" || (status === "ready" && !available));
+          var text = "";
+          if (byok) {
+            text = "使用星舵内配置的个人密钥";
+          } else if (warn) {
+            text = "服务端未启用（可切换为个人密钥）";
+          } else if (available) {
+            text = "已就绪" + (route ? " · " + route : "") +
+              (capability.fallbackConfigured ? " · 含降级兜底" : "");
+          }
+          hint.textContent = text;
+          hint.hidden = !text;
+          hint.setAttribute("data-tone", warn ? "warn" : "idle");
+        }
+
+        function setManagedBusy(busy) {
+          managedBusy = busy;
+          [managedRefresh, capLlm, capEmbedding, capWebSearch, capImageGen].forEach(function (control) {
+            if (control) control.disabled = busy;
+          });
+        }
+
         function renderManagedCapabilities(snapshot) {
           var info = snapshot && typeof snapshot === "object" ? snapshot : {};
           var status = info.status || "signed_out";
@@ -1363,33 +1417,36 @@ export function renderSetupPageHtml(): string {
             }
           }
 
-          var quota =
-            info.server && info.server.quota && typeof info.server.quota === "object"
-              ? info.server.quota
-              : null;
+          var server = info.server || {};
+          var quota = server.quota || {};
+          var imageGen = server.imageGen || {};
           setQuotaProgress(
             managedTokenUsage,
             managedTokenBar,
-            quota ? quota.usedTokensToday : null,
-            quota ? quota.dailyTokenLimit : null
+            quota.usedTokensToday,
+            quota.dailyTokenLimit
           );
           setQuotaProgress(
             managedSearchUsage,
             managedSearchBar,
-            quota ? quota.usedSearchesToday : null,
-            quota ? quota.dailySearchLimit : null
+            quota.usedSearchesToday,
+            quota.dailySearchLimit
+          );
+          setQuotaProgress(
+            managedImageUsage,
+            managedImageBar,
+            quota.usedImagesToday ?? (imageGen.enabled ? imageGen.usedToday : null),
+            quota.dailyImageLimit ?? (imageGen.enabled ? imageGen.dailyLimit : null)
           );
 
           var modes = info.modes && typeof info.modes === "object" ? info.modes : {};
-          if (capLlm && (modes.llm === "managed" || modes.llm === "byok")) {
-            capLlm.value = modes.llm;
-          }
-          if (capEmbedding && (modes.embedding === "managed" || modes.embedding === "byok")) {
-            capEmbedding.value = modes.embedding;
-          }
-          if (capWebSearch && (modes.webSearch === "managed" || modes.webSearch === "byok")) {
-            capWebSearch.value = modes.webSearch;
-          }
+          var llm = server.llm || {};
+          var embedding = server.embedding || {};
+          var webSearch = server.webSearch || {};
+          renderCapability(capLlm, capLlmHint, modes.llm, status, llm, llm.defaultModel);
+          renderCapability(capEmbedding, capEmbeddingHint, modes.embedding, status, embedding, embedding.model);
+          renderCapability(capWebSearch, capWebSearchHint, modes.webSearch, status, webSearch, webSearch.upstream);
+          renderCapability(capImageGen, capImageGenHint, modes.imageGen, status, imageGen, imageGen.defaultModel);
 
           if (managedEmbeddingNotice) {
             var notice =
@@ -1399,11 +1456,6 @@ export function renderSetupPageHtml(): string {
             managedEmbeddingNotice.textContent = notice;
             managedEmbeddingNotice.hidden = !notice;
           }
-
-          if (managedRefresh) managedRefresh.disabled = managedBusy;
-          if (capLlm) capLlm.disabled = managedBusy;
-          if (capEmbedding) capEmbedding.disabled = managedBusy;
-          if (capWebSearch) capWebSearch.disabled = managedBusy;
         }
 
         async function loadManagedCapabilities() {
@@ -1429,8 +1481,7 @@ export function renderSetupPageHtml(): string {
             return;
           }
           showError("");
-          managedBusy = true;
-          if (managedRefresh) managedRefresh.disabled = true;
+          setManagedBusy(true);
           try {
             var snapshot = await window.shellSetupAPI.setManagedCapabilities(patch);
             renderManagedCapabilities(snapshot);
@@ -1438,11 +1489,7 @@ export function renderSetupPageHtml(): string {
             showError(String(error));
             await loadManagedCapabilities();
           } finally {
-            managedBusy = false;
-            if (managedRefresh) managedRefresh.disabled = false;
-            if (capLlm) capLlm.disabled = false;
-            if (capEmbedding) capEmbedding.disabled = false;
-            if (capWebSearch) capWebSearch.disabled = false;
+            setManagedBusy(false);
           }
         }
 
@@ -1455,8 +1502,7 @@ export function renderSetupPageHtml(): string {
             return;
           }
           showError("");
-          managedBusy = true;
-          if (managedRefresh) managedRefresh.disabled = true;
+          setManagedBusy(true);
           try {
             var snapshot = await window.shellSetupAPI.refreshManagedCapabilities();
             renderManagedCapabilities(snapshot);
@@ -1464,11 +1510,7 @@ export function renderSetupPageHtml(): string {
             showError(String(error));
             await loadManagedCapabilities();
           } finally {
-            managedBusy = false;
-            if (managedRefresh) managedRefresh.disabled = false;
-            if (capLlm) capLlm.disabled = false;
-            if (capEmbedding) capEmbedding.disabled = false;
-            if (capWebSearch) capWebSearch.disabled = false;
+            setManagedBusy(false);
           }
         }
 
@@ -1485,6 +1527,11 @@ export function renderSetupPageHtml(): string {
         if (capWebSearch) {
           capWebSearch.addEventListener("change", function () {
             void updateManagedCapability({ webSearch: capWebSearch.value });
+          });
+        }
+        if (capImageGen) {
+          capImageGen.addEventListener("change", function () {
+            void updateManagedCapability({ imageGen: capImageGen.value });
           });
         }
         if (managedRefresh) {

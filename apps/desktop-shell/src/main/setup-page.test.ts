@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { Script } from "node:vm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderSetupPageHtml } from "./setup-page";
 
 const html = renderSetupPageHtml();
@@ -35,6 +35,8 @@ describe("renderSetupPageHtml", () => {
       "unified-account", "unified-sync", "unified-sign-in", "unified-unlink",
       "managed-capabilities", "managed-token-bar", "managed-search-bar", "managed-refresh",
       "managed-embedding-notice", "cap-llm", "cap-embedding", "cap-web-search",
+      "managed-image-usage", "managed-image-bar", "cap-image-gen",
+      "cap-llm-hint", "cap-embedding-hint", "cap-web-search-hint", "cap-image-gen-hint",
     ]);
     expectControls(panel("star"), [
       "star-enabled", "star-detected", "star-runtime", "star-install", "star-rollback", "star-progress",
@@ -42,6 +44,76 @@ describe("renderSetupPageHtml", () => {
       "star-memory-summary", "star-memory-detail", "star-memory-probe", "star-memory-rebuild",
       "star-memory-action-error", "star-memory-agents", "herdr-enabled",
     ]);
+  });
+
+  it("renders image quota and per-capability readiness and sends image mode changes", async () => {
+    const account = panel("account");
+    expect(account.indexOf("今日生图用量")).toBeGreaterThan(account.indexOf("今日联网搜索用量"));
+    expect(account).toContain("生图服务（Image Generation）");
+    expect(account).toMatch(/id="cap-image-gen"[^>]*aria-describedby="cap-image-gen-hint"[^>]*>\s*<option value="managed">团队托管（默认，免配密钥）<\/option>\s*<option value="byok">个人密钥（BYOK）<\/option>/);
+
+    const control = () => ({
+      value: "", textContent: "", hidden: false, disabled: false, style: { width: "" },
+      setAttribute: vi.fn(), addEventListener: vi.fn(),
+    });
+    const controls = {
+      managedStatus: control(), managedRefresh: control(), managedEmbeddingNotice: control(),
+      managedTokenUsage: control(), managedTokenBar: control(),
+      managedSearchUsage: control(), managedSearchBar: control(),
+      managedImageUsage: control(), managedImageBar: control(),
+      capLlm: control(), capEmbedding: control(), capWebSearch: control(), capImageGen: control(),
+      capLlmHint: control(), capEmbeddingHint: control(), capWebSearchHint: control(), capImageGenHint: control(),
+    };
+    const onManagedCapabilitiesChanged = vi.fn();
+    const setManagedCapabilities = vi.fn();
+    const start = html.indexOf("function formatQuotaNumber(value)");
+    const end = html.indexOf("var memoryApi =", start);
+    new Script(html.slice(start, end)).runInNewContext({
+      ...controls, managedBusy: false, showError: vi.fn(),
+      window: { shellSetupAPI: { onManagedCapabilitiesChanged, setManagedCapabilities } },
+    });
+    const render = onManagedCapabilitiesChanged.mock.calls[0]?.[0];
+    const server = {
+      llm: { enabled: true, defaultModel: "team-chat" },
+      embedding: { enabled: false },
+      webSearch: { enabled: true, upstream: "team-search", fallbackConfigured: true },
+    };
+    render({ status: "ready", server });
+    expect(controls.capLlmHint.textContent).toBe("已就绪 · team-chat");
+    expect(controls.capEmbeddingHint.textContent).toBe("服务端未启用（可切换为个人密钥）");
+    expect(controls.capEmbeddingHint.setAttribute).toHaveBeenLastCalledWith("data-tone", "warn");
+    expect(controls.capWebSearchHint.textContent).toBe("已就绪 · team-search · 含降级兜底");
+    expect(controls.capImageGenHint.textContent).toBe("服务端未启用（可切换为个人密钥）");
+    expect(controls.managedImageUsage.textContent).toBe("-- / --");
+
+    const ready = {
+      status: "ready",
+      server: {
+        ...server,
+        imageGen: { enabled: true, defaultModel: "team-image", usedToday: 3, dailyLimit: 10, fallbackConfigured: true },
+        quota: { usedImagesToday: 5, dailyImageLimit: 20 },
+      },
+    };
+    render(ready);
+    expect(controls.capImageGenHint.textContent).toBe("已就绪 · team-image · 含降级兜底");
+    expect(controls.managedImageUsage.textContent).toBe("5 / 20");
+    expect(controls.managedImageBar.style.width).toBe("25%");
+    render({ ...ready, server: { ...ready.server, quota: undefined } });
+    expect(controls.managedImageUsage.textContent).toBe("3 / 10");
+    render({ ...ready, status: "offline" });
+    expect(controls.capImageGenHint.hidden).toBe(true);
+    render({ ...ready, status: "disabled" });
+    expect(controls.capImageGenHint.textContent).toBe("服务端未启用（可切换为个人密钥）");
+
+    setManagedCapabilities.mockResolvedValue({ ...ready, modes: { imageGen: "byok" } });
+    controls.capImageGen.value = "byok";
+    const [event, change] = controls.capImageGen.addEventListener.mock.calls[0] ?? [];
+    expect(event).toBe("change");
+    change();
+    expect(controls.capImageGen.disabled).toBe(true);
+    expect(setManagedCapabilities).toHaveBeenCalledWith({ imageGen: "byok" });
+    await vi.waitFor(() => expect(controls.capImageGen.disabled).toBe(false));
+    expect(controls.capImageGenHint.textContent).toBe("使用星舵内配置的个人密钥");
   });
 
   it("defaults the Star floating orb checkbox to on and includes it in config saves", () => {

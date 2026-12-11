@@ -80,7 +80,7 @@ function isStarCapabilityMode(value: unknown): value is StarCapabilityMode {
 
 /** Returns the default all-managed Star capability routing config. */
 export function defaultStarCapabilities(): StarCapabilitiesConfig {
-  return { llm: "managed", embedding: "managed", webSearch: "managed" };
+  return { llm: "managed", embedding: "managed", webSearch: "managed", imageGen: "managed" };
 }
 
 /**
@@ -95,6 +95,7 @@ export function coerceStarCapabilities(
     llm: isStarCapabilityMode(value.llm) ? value.llm : "managed",
     embedding: isStarCapabilityMode(value.embedding) ? value.embedding : "managed",
     webSearch: isStarCapabilityMode(value.webSearch) ? value.webSearch : "managed",
+    imageGen: isStarCapabilityMode(value.imageGen) ? value.imageGen : "managed",
   };
 }
 
@@ -457,7 +458,7 @@ function validateStarPayload(
         error: "Invalid Star configuration: capabilities must be an object.",
       };
     }
-    for (const key of ["llm", "embedding", "webSearch"] as const) {
+    for (const key of ["llm", "embedding", "webSearch", "imageGen"] as const) {
       const mode = rawStar.capabilities[key];
       if (mode !== undefined && !isStarCapabilityMode(mode)) {
         return {
