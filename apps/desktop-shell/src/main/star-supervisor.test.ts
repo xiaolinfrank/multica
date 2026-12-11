@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { spawn as nodeSpawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { join } from "node:path";
 import type { StarConfig } from "../shared/types";
 import {
   DEFAULT_GATEWAY_PORT,
@@ -1372,8 +1373,8 @@ describe("StarSupervisor", () => {
       homeDir: "/Users/example",
       localAppDataDir: "/tmp/local",
       sleep: async () => undefined,
-      beforeStartManagedRuntime: async () => {
-        events.push("beforeStartManagedRuntime");
+      beforeStartManagedRuntime: async (dataDir) => {
+        events.push(dataDir);
       },
     });
 
@@ -1381,7 +1382,7 @@ describe("StarSupervisor", () => {
       serverUrl: "https://bayclaw.example.com",
     });
     expect(status.state).toBe("running");
-    expect(events[0]).toBe("beforeStartManagedRuntime");
+    expect(events[0]).toBe(join("/Users/example", "Library", "Application Support", "BayClaw", "star-data"));
     expect(events[1]).toBe("spawn:gateway");
     expect(events[2]).toBe("spawn:workbench");
   });

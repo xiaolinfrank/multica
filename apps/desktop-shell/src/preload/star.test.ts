@@ -101,6 +101,22 @@ describe("Star voice IPC", () => {
 });
 
 describe("Star system permissions IPC", () => {
+  it("invokes the computer control permission channels", async () => {
+    const hint = {
+      platform: "darwin", supported: true, ready: false,
+      accessibility: "granted", screenRecording: "denied", adHocSigned: false,
+    };
+    invoke.mockResolvedValueOnce(hint).mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: true });
+    await expect(permissions.getComputerControlPermissions()).resolves.toEqual(hint);
+    await expect(permissions.openSystemPermission("accessibility")).resolves.toEqual({ ok: true });
+    await expect(permissions.openSystemPermission("screen_recording")).resolves.toEqual({ ok: true });
+    expect(invoke.mock.calls).toEqual([
+      ["star:get-computer-control-permissions"],
+      ["star:open-system-permission", "accessibility"],
+      ["star:open-system-permission", "screen_recording"],
+    ]);
+  });
+
   it("opens the permissions tab and reads a safe WeChat hint through invoke", async () => {
     const opened = { ok: true };
     const hint = {

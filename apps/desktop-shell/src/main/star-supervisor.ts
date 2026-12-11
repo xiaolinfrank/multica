@@ -1358,7 +1358,7 @@ export interface StarSupervisorOptions {
    * child process so `openclaw.json` reflects the latest loopback AI proxy
    * port/token and managed capabilities overlay on first boot.
    */
-  beforeStartManagedRuntime?: () => Promise<void>;
+  beforeStartManagedRuntime?: (dataDir: string) => Promise<void>;
 }
 
 interface OwnedChild {
@@ -1496,7 +1496,7 @@ export class StarSupervisor {
   private readonly handshakeTimeoutMs: number;
   private readonly healthPollIntervalMs: number;
   private readonly stopTimeoutMs: number;
-  private readonly beforeStartManagedRuntime?: () => Promise<void>;
+  private readonly beforeStartManagedRuntime?: (dataDir: string) => Promise<void>;
 
   private status: StarRuntimeStatus = {
     state: "stopped",
@@ -1877,7 +1877,7 @@ export class StarSupervisor {
     const plans = buildStarSpawnPlans(runtime, env);
 
     signal.throwIfAborted();
-    if (this.beforeStartManagedRuntime) await this.beforeStartManagedRuntime();
+    if (this.beforeStartManagedRuntime) await this.beforeStartManagedRuntime(dataDir);
     signal.throwIfAborted();
 
     await ensureManagedOpenClawBootstrapConfig({

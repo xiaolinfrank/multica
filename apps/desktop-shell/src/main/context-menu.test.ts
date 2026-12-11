@@ -75,6 +75,16 @@ function expectWellFormed(entries: readonly ContextMenuEntry[]): void {
 }
 
 describe("buildContextMenuEntries", () => {
+  it("keeps Reload and allowed Inspect on floating chat canvas without Back or Forward", () => {
+    const entries = buildContextMenuEntries(makeInput(), makeContext({
+      serverUrl: null,
+      includeNavigation: false,
+      includeInspect: true,
+    }));
+    expect(labels(entries)).toEqual(["Reload", "Inspect Element"]);
+    expectWellFormed(entries);
+  });
+
   it("builds a spelling and editing menu for a misspelled editable field", () => {
     const entries = buildContextMenuEntries(
       makeInput({
@@ -120,6 +130,19 @@ describe("buildContextMenuEntries", () => {
 
     expect(labels(entries)).toEqual(["Copy", "Inspect Element"]);
     expect(labelFor(entries, "Copy").enabled).toBe(true);
+    expectWellFormed(entries);
+  });
+
+  it("omits Open Link in New Window for same-origin links when supportsNewWindow is false", () => {
+    const entries = buildContextMenuEntries(
+      makeInput({ linkURL: "https://bayclaw.example.com/issues/MUL-2" }),
+      makeContext({ supportsNewWindow: false }),
+    );
+
+    expect(labels(entries)).toEqual([
+      "Open Link in Browser",
+      "Copy Link Address",
+    ]);
     expectWellFormed(entries);
   });
 

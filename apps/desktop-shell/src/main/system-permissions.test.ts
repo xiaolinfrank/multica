@@ -10,6 +10,7 @@ import type {
 } from "../shared/types";
 import { createMicPermission } from "./mic-permission";
 import {
+  checkComputerControlPermissions,
   createSystemPermissionsController,
   detectAdHocSignature,
   pathExists,
@@ -82,6 +83,49 @@ function getItem(snapshot: SystemPermissionsSnapshot, id: SystemPermissionId) {
 }
 
 beforeEach(() => vi.resetAllMocks());
+
+describe("computer control permission hints", () => {
+  it.each([
+    [true, "granted", "granted", true],
+    [true, "denied", "denied", false],
+    [true, "restricted", "denied", false],
+    [true, "not-determined", "not-determined", false],
+    [false, "granted", "granted", false],
+  ] as const)("checks macOS accessibility %s and screen access %s without prompting", async (trusted, status, screenRecording, ready) => {
+    const ctl = setup();
+    ctl.systemPreferences.isTrustedAccessibilityClient.mockReturnValue(trusted);
+    ctl.systemPreferences.getMediaAccessStatus.mockReturnValue(status);
+    await expect(ctl.checkComputerControlPermissions()).resolves.toEqual({
+      platform: "darwin", supported: true, ready,
+      accessibility: trusted ? "granted" : "not-determined", screenRecording, adHocSigned: true,
+    });
+    expect(ctl.systemPreferences.isTrustedAccessibilityClient).toHaveBeenCalledExactlyOnceWith(false);
+    expect(ctl.systemPreferences.getMediaAccessStatus).toHaveBeenCalledExactlyOnceWith("screen");
+    expect(ctl.probePathReadable).not.toHaveBeenCalled();
+  });
+
+  it("reports manual checks when macOS APIs are unavailable and normalizes a failed signature check", async () => {
+    await expect(checkComputerControlPermissions({
+      platform: "darwin", systemPreferences: {}, detectIsAdHocSigned: vi.fn().mockRejectedValue(new Error("codesign failed")),
+    })).resolves.toEqual({
+      platform: "darwin", supported: true, ready: false,
+      accessibility: "manual", screenRecording: "manual", adHocSigned: false,
+    });
+  });
+
+  it.each([
+    ["win32", "win32", true], ["linux", "linux", true], ["freebsd", "unsupported", false],
+  ] as const)("reports support on %s without calling macOS APIs", async (platform, reportedPlatform, supported) => {
+    const ctl = setup(platform);
+    await expect(ctl.checkComputerControlPermissions()).resolves.toEqual({
+      platform: reportedPlatform, supported, ready: supported,
+      accessibility: "unsupported", screenRecording: "unsupported", adHocSigned: false,
+    });
+    expect(ctl.systemPreferences.isTrustedAccessibilityClient).not.toHaveBeenCalled();
+    expect(ctl.systemPreferences.getMediaAccessStatus).not.toHaveBeenCalled();
+    expect(ctl.detectIsAdHocSigned).not.toHaveBeenCalled();
+  });
+});
 
 describe("system permission snapshots", () => {
   it.each([
