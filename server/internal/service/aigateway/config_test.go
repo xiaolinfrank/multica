@@ -3,6 +3,7 @@ package aigateway
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -265,6 +266,35 @@ func TestLoadConfig_ValidationErrors(t *testing.T) {
 			_, err := LoadConfig(func(k string) string { return tc.env[k] })
 			if err == nil {
 				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestNewServiceConfiguresHTTP2KeepAlivePing(t *testing.T) {
+	svc := NewService(Config{})
+	for _, tc := range []struct {
+		name   string
+		client *http.Client
+	}{
+		{"LLMHTTPClient", svc.LLMHTTPClient},
+		{"ImageHTTPClient", svc.ImageHTTPClient},
+		{"SearchClient", svc.SearchClient.httpClient},
+		{"ttsHTTPClient", svc.ttsHTTPClient},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, ok := tc.client.Transport.(*http.Transport)
+			if !ok {
+				t.Fatalf("expected *http.Transport, got %T", tc.client.Transport)
+			}
+			if !tr.ForceAttemptHTTP2 {
+				t.Fatal("expected ForceAttemptHTTP2=true")
+			}
+			if tr.HTTP2 == nil {
+				t.Fatal("expected HTTP2 config to be initialized")
+			}
+			if tr.HTTP2.SendPingTimeout != DefaultHTTP2SendPingTimeout || tr.HTTP2.PingTimeout != DefaultHTTP2PingTimeout {
+				t.Fatalf("unexpected HTTP2 ping config: SendPingTimeout=%v PingTimeout=%v", tr.HTTP2.SendPingTimeout, tr.HTTP2.PingTimeout)
 			}
 		})
 	}

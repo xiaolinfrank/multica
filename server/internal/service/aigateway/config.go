@@ -12,15 +12,17 @@ import (
 )
 
 const (
-	DefaultDailyTokens      int64 = 2000000
-	DefaultDailySearches    int   = 200
-	DefaultSearchWorkspace        = "default"
-	DefaultSearchServiceID        = "ops-web-search-001"
-	DefaultSearchContent          = "summary"
-	DefaultSearchWay              = "pro"
-	DefaultUpstreamDialWait       = 15 * time.Second
-	DefaultLLMTotalTimeout        = 10 * time.Minute
-	DefaultSearchTimeout          = 20 * time.Second
+	DefaultDailyTokens          int64 = 2000000
+	DefaultDailySearches        int   = 200
+	DefaultSearchWorkspace            = "default"
+	DefaultSearchServiceID            = "ops-web-search-001"
+	DefaultSearchContent              = "summary"
+	DefaultSearchWay                  = "pro"
+	DefaultUpstreamDialWait           = 15 * time.Second
+	DefaultLLMTotalTimeout            = 10 * time.Minute
+	DefaultSearchTimeout              = 20 * time.Second
+	DefaultHTTP2SendPingTimeout       = 5 * time.Second
+	DefaultHTTP2PingTimeout           = 15 * time.Second
 )
 
 const (
@@ -356,7 +358,14 @@ func NewService(cfg Config) *Service {
 			Timeout:   DefaultUpstreamDialWait,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
-		ForceAttemptHTTP2:     true,
+		ForceAttemptHTTP2: true,
+		HTTP2: &http.HTTP2Config{
+			// Send periodic HTTP/2 PING frames while awaiting slow upstream
+			// responses (such as image generation or reasoning TTFT) so proxies
+			// and NAT gateways with short idle timeouts do not drop the tunnel.
+			SendPingTimeout: DefaultHTTP2SendPingTimeout,
+			PingTimeout:     DefaultHTTP2PingTimeout,
+		},
 		MaxIdleConns:          100,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   DefaultUpstreamDialWait,
