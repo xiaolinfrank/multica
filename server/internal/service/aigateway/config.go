@@ -28,6 +28,9 @@ const (
 	SearchProviderAliyunOpenSearch = "aliyun-opensearch"
 	SearchProviderTavily           = "tavily"
 	SearchProviderGenericHTTP      = "generic-http"
+	SearchProviderTencentTokenHub  = "tencent-tokenhub"
+	DefaultTokenHubSearchEndpoint  = "https://tokenhub.tencentmaas.com/v1/responses"
+	DefaultTokenHubSearchModel     = "deepseek-v4.1-flash-1017"
 )
 
 // ModelDescriptor defines an upstream model exposed through the managed gateway.
@@ -68,9 +71,11 @@ type Config struct {
 	SearchProvider         string
 	SearchEndpoint         string
 	SearchAPIKey           string
+	SearchModel            string
 	SearchFallbackProvider string
 	SearchFallbackEndpoint string
 	SearchFallbackAPIKey   string `json:"-"`
+	SearchFallbackModel    string
 	SearchWorkspace        string
 	SearchServiceID        string
 	SearchContentType      string
@@ -116,9 +121,11 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		SearchProvider:         strings.ToLower(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_PROVIDER"))),
 		SearchEndpoint:         strings.TrimRight(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_ENDPOINT")), "/"),
 		SearchAPIKey:           strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_API_KEY")),
+		SearchModel:            strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_MODEL")),
 		SearchFallbackProvider: strings.ToLower(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_FALLBACK_PROVIDER"))),
 		SearchFallbackEndpoint: strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_FALLBACK_ENDPOINT")),
 		SearchFallbackAPIKey:   strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_FALLBACK_API_KEY")),
+		SearchFallbackModel:    strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_FALLBACK_MODEL")),
 		SearchWorkspace:        defaultIfEmpty(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_WORKSPACE")), DefaultSearchWorkspace),
 		SearchServiceID:        defaultIfEmpty(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_SERVICE_ID")), DefaultSearchServiceID),
 		SearchContentType:      normalizeSearchContentType(getenv("AI_GATEWAY_SEARCH_CONTENT_TYPE")),
@@ -219,7 +226,7 @@ func (c Config) WebSearchEnabled() bool {
 
 func validSearchProvider(provider string) bool {
 	switch provider {
-	case SearchProviderMagpie, SearchProviderAliyunOpenSearch, SearchProviderTavily, SearchProviderGenericHTTP:
+	case SearchProviderMagpie, SearchProviderAliyunOpenSearch, SearchProviderTavily, SearchProviderGenericHTTP, SearchProviderTencentTokenHub:
 		return true
 	default:
 		return false
@@ -227,6 +234,13 @@ func validSearchProvider(provider string) bool {
 }
 
 func (c Config) EffectiveSearchEndpoint() string {
+	if c.SearchProvider == SearchProviderTencentTokenHub {
+		endpoint := strings.TrimRight(strings.TrimSpace(c.SearchEndpoint), "/")
+		if strings.HasSuffix(endpoint, "/v1") {
+			return endpoint + "/responses"
+		}
+		return defaultIfEmpty(endpoint, DefaultTokenHubSearchEndpoint)
+	}
 	if endpoint := strings.TrimSpace(c.SearchEndpoint); endpoint != "" {
 		return endpoint
 	}
@@ -241,6 +255,14 @@ func (c Config) EffectiveSearchEndpoint() string {
 	return ""
 }
 
+func (c Config) EffectiveSearchModel() string {
+	model := strings.TrimSpace(c.SearchModel)
+	if model == "" && c.SearchProvider == SearchProviderTencentTokenHub {
+		return DefaultTokenHubSearchModel
+	}
+	return model
+}
+
 func (c Config) EffectiveSearchAPIKey() string {
 	if key := strings.TrimSpace(c.SearchAPIKey); key != "" {
 		return key
@@ -253,6 +275,8 @@ func (c Config) EffectiveSearchAPIKey() string {
 
 func (c Config) searchConfigured() bool {
 	switch strings.ToLower(strings.TrimSpace(c.SearchProvider)) {
+	case SearchProviderTencentTokenHub:
+		return c.EffectiveSearchEndpoint() != "" && c.EffectiveSearchAPIKey() != ""
 	case SearchProviderAliyunOpenSearch:
 		return strings.TrimSpace(c.SearchEndpoint) != "" && strings.TrimSpace(c.SearchAPIKey) != ""
 	case SearchProviderTavily:
@@ -268,6 +292,7 @@ func (c Config) searchFallbackConfig() Config {
 	c.SearchProvider = strings.ToLower(strings.TrimSpace(c.SearchFallbackProvider))
 	c.SearchEndpoint = strings.TrimSpace(c.SearchFallbackEndpoint)
 	c.SearchAPIKey = strings.TrimSpace(c.SearchFallbackAPIKey)
+	c.SearchModel = strings.TrimSpace(c.SearchFallbackModel)
 	return c
 }
 

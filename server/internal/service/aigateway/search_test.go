@@ -12,7 +12,130 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
+
+func TestSearchClientTokenHub(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/responses" || r.Header.Get("Authorization") != "Bearer tokenhub-test-key" {
+			t.Errorf("unexpected TokenHub request: %s %s", r.Method, r.URL.Path)
+		}
+		var req struct {
+			Model        string              `json:"model"`
+			Input        string              `json:"input"`
+			Instructions string              `json:"instructions"`
+			Tools        []map[string]string `json:"tools"`
+			Include      []string            `json:"include"`
+			Reasoning    map[string]string   `json:"reasoning"`
+			MaxOutput    int                 `json:"max_output_tokens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Model != DefaultTokenHubSearchModel || req.Input != "测试 query" ||
+			!strings.Contains(req.Instructions, "up to 5") || len(req.Tools) != 1 || req.Tools[0]["type"] != "web_search" ||
+			len(req.Include) != 1 || req.Include[0] != "web_search_call.action.sources" || req.Reasoning["effort"] != "low" || req.MaxOutput != 1200 {
+			t.Errorf("unexpected Responses payload: %+v (%v)", req, err)
+		}
+		fmt.Fprint(w, `{"output":[
+			{"type":"web_search_call","action":{"sources":[{"url":"https://example.test/cn","title":"Duplicate","snippet":"duplicate"},{"url":"https://example.test/source","title":"Source","text":"Source text"},{"url":"file:///invalid"}]}},
+			{"type":"message","content":[
+				{"text":"Opening line\n中文 引文 [1]\nEnglish citation [2]","annotations":[{"type":"url_citation","url":"https://example.test/cn#ref","title":"中文","index":1},{"type":"url_citation","url":"https://example.test/en","title":"English","index":2}]},
+				{"text":"[Markdown](https://example.test/link)","annotations":[{"title":"Missing URL"}]}]}]}`)
+	}))
+	defer upstream.Close()
+	client := NewSearchClient(Config{SearchProvider: SearchProviderTencentTokenHub, SearchEndpoint: upstream.URL + "/v1/", SearchAPIKey: "tokenhub-test-key"}, upstream.Client())
+	result, err := client.Search(t.Context(), SearchRequest{Query: "测试 query"})
+	if err != nil || result.Count != 4 || result.Route != "primary" || result.UpstreamProvider != SearchProviderTencentTokenHub {
+		t.Fatalf("unexpected response: %+v, %v", result, err)
+	}
+	for i, want := range []SearchResultItem{
+		{Title: "中文", URL: "https://example.test/cn", Snippet: "中文 引文", SiteName: "example.test"},
+		{Title: "English", URL: "https://example.test/en", Snippet: "English citation", SiteName: "example.test"},
+		{Title: "Markdown", URL: "https://example.test/link", SiteName: "example.test"},
+		{Title: "Source", URL: "https://example.test/source", Snippet: "Source text", SiteName: "example.test"},
+	} {
+		if got := result.Results[i]; got != want {
+			t.Errorf("result %d: got %+v, want %+v", i, got, want)
+		}
+	}
+}
+
+func TestTokenHubCitationSnippetOffsets(t *testing.T) {
+	const text = "Opening line\n中文 引文 [4]\nThird line"
+	for _, test := range []struct {
+		start, end int
+		want       string
+	}{
+		{len("Opening line\n") + 1, 999999, "中文 引文"},
+		{-888, -20, "Opening line"},
+		{999, 99999, "Opening line"},
+		{20, 13, "Opening line"},
+	} {
+		if got := tokenHubCitationSnippet(text, tokenHubCitation{Start: test.start, End: test.end}); got != test.want || !utf8.ValidString(got) {
+			t.Errorf("offsets %d:%d: got %q, want %q", test.start, test.end, got, test.want)
+		}
+	}
+}
+
+func TestSearchClientTokenHubFailures(t *testing.T) {
+	for _, test := range []struct{ reply, code string }{
+		{`{"error":{"code":"invalid_key","message":"Invalid API key: private provider detail"}}`, "search_upstream_auth"},
+		{`{"error":{"code":429,"message":"Rate limit exceeded"}}`, "search_upstream_quota"},
+		{`{"error":{"message":"private provider detail"}}`, "search_upstream_error"},
+		{`{"output":null}`, "search_upstream_invalid"},
+	} {
+		t.Run(test.code, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, test.reply)
+			}))
+			defer upstream.Close()
+			client := NewSearchClient(Config{SearchProvider: SearchProviderTencentTokenHub, SearchEndpoint: upstream.URL, SearchAPIKey: "fixture"}, upstream.Client())
+			_, err := client.Search(t.Context(), SearchRequest{Query: "sample"})
+			var searchErr *SearchError
+			if !errors.As(err, &searchErr) || searchErr.Code != test.code || strings.Contains(searchErr.Message, "private provider detail") {
+				t.Fatalf("unexpected search error: %v", err)
+			}
+		})
+	}
+	client := NewSearchClient(Config{SearchProvider: SearchProviderTencentTokenHub, LLMAPIKey: "fixture"}, nil)
+	_, err := client.Search(t.Context(), SearchRequest{Query: "sample"})
+	var searchErr *SearchError
+	if !errors.As(err, &searchErr) || searchErr.Code != "search_not_configured" {
+		t.Fatalf("unexpected missing-key error: %v", err)
+	}
+}
+
+func TestSearchClientMagpieFallbackToTokenHub(t *testing.T) {
+	var magpieCalls, tokenHubCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/magpie":
+			magpieCalls.Add(1)
+			if r.Header.Get("Authorization") != "Bearer magpie-fixture-key" {
+				t.Error("unexpected Magpie credentials")
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		case "/v1/responses":
+			tokenHubCalls.Add(1)
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["model"] != "fallback-test-model" || r.Header.Get("Authorization") != "Bearer fallback-fixture-key" {
+				t.Error("fallback did not use its own model and credentials")
+			}
+			fmt.Fprint(w, `{"output":[{"type":"web_search_call","action":{"sources":[{"title":"Fallback hit","url":"https://example.test","snippet":"A source"}]}}]}`)
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	client := NewSearchClient(Config{
+		SearchProvider: SearchProviderMagpie, SearchEndpoint: upstream.URL + "/magpie", SearchModel: "primary-test-model", LLMAPIKey: "magpie-fixture-key",
+		SearchFallbackProvider: SearchProviderTencentTokenHub, SearchFallbackEndpoint: upstream.URL + "/v1", SearchFallbackModel: "fallback-test-model", SearchFallbackAPIKey: "fallback-fixture-key",
+	}, upstream.Client())
+	result, err := client.Search(t.Context(), SearchRequest{Query: "sample", Count: 1})
+	if err != nil || result.Count != 1 || result.Results[0].Snippet != "A source" || !result.FallbackUsed || result.Route != "fallback" ||
+		result.UpstreamProvider != SearchProviderTencentTokenHub || magpieCalls.Load() != 1 || tokenHubCalls.Load() != 1 {
+		t.Fatalf("unexpected fallback response: %+v, %v", result, err)
+	}
+}
 
 func TestSearchClient_AliyunOpenSearchNormalization(t *testing.T) {
 	var gotPath, gotAuth string

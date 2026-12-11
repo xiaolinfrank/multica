@@ -91,3 +91,45 @@ func TestImageConfigValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveImageTarget(t *testing.T) {
+	env := map[string]string{
+		"AI_GATEWAY_ENABLED":                 "true",
+		"AI_GATEWAY_IMAGE_BASE_URL":          "https://images.example.test/v1/",
+		"AI_GATEWAY_IMAGE_API_KEY":           "primary-test-key",
+		"AI_GATEWAY_IMAGE_FALLBACK_BASE_URL": "https://fallback.example.test/v1/",
+		"AI_GATEWAY_IMAGE_FALLBACK_API_KEY":  "fallback-test-key",
+		"AI_GATEWAY_IMAGE_MODELS_JSON":       `[{"id":"tencent-cloud/hy-image-v3.5-preview","default":true}]`,
+		"AI_GATEWAY_IMAGE_FALLBACK_MODEL":    "tencent-cloud/seedream-image-v5.5",
+		"AI_GATEWAY_IMAGE_UPSTREAMS_JSON": `[
+			{"model":"bayclaw-managed/tencent-cloud/hy-image-v3.5-preview","protocol":" TokenHub-Hunyuan-V35 "},
+			{"model":"tencent-cloud/seedream-image-v5.5","protocol":"tokenhub-si-image","baseUrl":" https://wand.example.test/v1/// ","apiKey":"route-test-key"},
+			{"model":"alias","upstreamModel":" upstream/alias "},
+			{"model":"external","baseUrl":"https://external.example.test/v1"}
+		]`,
+	}
+	cfg, err := LoadConfig(func(key string) string { return env[key] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		model    string
+		fallback bool
+		want     ImageTarget
+	}{
+		{"bayclaw-managed/plain", false, ImageTarget{"plain", "plain", ImageUpstreamProtocolOpenAI, "https://images.example.test/v1", "primary-test-key"}},
+		{"plain", true, ImageTarget{"plain", "plain", ImageUpstreamProtocolOpenAI, "https://fallback.example.test/v1", "fallback-test-key"}},
+		{"alias", false, ImageTarget{"alias", "upstream/alias", ImageUpstreamProtocolOpenAI, "https://images.example.test/v1", "primary-test-key"}},
+		{"external", false, ImageTarget{"external", "external", ImageUpstreamProtocolOpenAI, "https://external.example.test/v1", ""}},
+		{"tencent-cloud/hy-image-v3.5-preview", false, ImageTarget{"tencent-cloud/hy-image-v3.5-preview", "hy-image-v3.5-preview", ImageUpstreamProtocolTokenHubHunyuan, DefaultTokenHubBaseURL, ""}},
+		{"tencent-cloud/seedream-image-v5.5", true, ImageTarget{"tencent-cloud/seedream-image-v5.5", "seedream-image-v5.5", ImageUpstreamProtocolTokenHubSI, "https://wand.example.test/v1", "route-test-key"}},
+	} {
+		if got := cfg.ResolveImageTarget(test.model, test.fallback); got != test.want {
+			t.Errorf("unexpected target for %q (fallback=%t): protocol=%s base=%s upstream model=%s", test.model, test.fallback, got.Protocol, got.BaseURL, got.UpstreamModel)
+		}
+	}
+	cfg.Image.BaseURL, cfg.Image.FallbackBaseURL = "", ""
+	if !cfg.ImageEnabled() || !cfg.HasImageFallback() {
+		t.Fatal("expected model routes alone to enable managed images and fallback")
+	}
+}

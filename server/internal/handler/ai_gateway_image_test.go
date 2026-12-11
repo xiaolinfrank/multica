@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -355,5 +356,248 @@ func assertImageGatewayCode(t *testing.T, rec *httptest.ResponseRecorder, status
 		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil || payload.Error.Code != code {
 			t.Fatalf("want error %q: %s (%v)", code, rec.Body.String(), err)
 		}
+	}
+}
+
+const (
+	tokenHubTestPNG    = "\x89PNG\r\n\x1a\n"
+	tokenHubTestBase64 = "iVBORw0KGgo="
+	tokenHubTestImage  = "data:image/png;base64," + tokenHubTestBase64
+)
+
+func tokenHubTestEdit(t *testing.T, router http.Handler, pat, model, image string) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for _, field := range [][2]string{{"model", model}, {"prompt", "sample"}, {"size", "512x512"}, {"n", "2"}, {"background", "auto"}} {
+		if err := writer.WriteField(field[0], field[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if image != "" {
+		part, err := writer.CreateFormFile("image[]", "reference.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(part, image); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/ai/v1/images/edits", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+pat)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestAIGatewayImageTokenHubSI(t *testing.T) {
+	_, _, _, pat := newAIGatewayTestUserAndPAT(t, "image-tokenhub-si")
+	const model = "tencent-cloud/seedream-image-v5.5"
+	var upstreamCalls, primaryCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/images/generations" {
+			primaryCalls.Add(1)
+			if r.Header.Get("X-Test-Upstream") != "magpie" || r.Header.Get("Authorization") != "Bearer primary-fixture-key" {
+				t.Error("primary OpenAI request lost configured headers")
+			}
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		upstreamCalls.Add(1)
+		if r.URL.Path != "/v1/wand/si-image/generation" || r.Method != http.MethodPost ||
+			r.Header.Get("Authorization") != "Bearer wand-fixture-key" || r.Header.Get("Accept") != "application/json" ||
+			r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-Test-Upstream") != "" {
+			t.Error("unexpected WAND request path or headers")
+		}
+		var payload struct {
+			Model          string   `json:"model"`
+			Prompt         string   `json:"prompt"`
+			Size           string   `json:"size"`
+			Background     string   `json:"background"`
+			ResponseFormat string   `json:"response_format"`
+			Image          []string `json:"image"`
+			N              int      `json:"n"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.Model != "seedream-image-v5.5" || payload.Prompt != "sample" {
+			t.Errorf("unexpected WAND payload: %+v (%v)", payload, err)
+		}
+		if payload.Size == "512x512" && (!slices.Equal(payload.Image, []string{tokenHubTestImage}) || payload.N != 2 || payload.Background != "auto") {
+			t.Errorf("unexpected WAND edit payload: %+v", payload)
+		}
+		format := "b64_json"
+		if payload.Size == "custom-format" {
+			format = "url"
+		}
+		if payload.ResponseFormat != format {
+			t.Errorf("response format = %q, want %q", payload.ResponseFormat, format)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data":[{"b64_json":"`+tokenHubTestBase64+`"}]}`)
+	}))
+	defer upstream.Close()
+	_, router := withAIGatewayService(t, aigateway.Config{Enabled: true, UpstreamHeaders: map[string]string{"X-Test-Upstream": "magpie"}, Image: aigateway.ImageConfig{
+		BaseURL: upstream.URL + "/v1", APIKey: "primary-fixture-key",
+		Models: []aigateway.ImageModelDescriptor{{ID: "magpie-image"}, {ID: model}}, FallbackModel: model,
+		Upstreams: []aigateway.ImageUpstreamRoute{{Model: model, Protocol: aigateway.ImageUpstreamProtocolTokenHubSI, BaseURL: upstream.URL + "/v1", APIKey: "wand-fixture-key"}},
+	}})
+	managed := doBearerRequest(router, http.MethodGet, "/api/desktop/managed-config", pat, nil)
+	assertImageGatewayCode(t, managed, http.StatusOK, "")
+	for _, private := range []string{upstream.URL, "wand-fixture-key", "tokenhub-si-image"} {
+		if strings.Contains(managed.Body.String(), private) {
+			t.Fatal("managed config exposed backend image routes")
+		}
+	}
+	for _, test := range []struct{ model, route, format, size string }{
+		{"bayclaw-managed/" + model, "primary", "", ""},
+		{model, "primary", "url", "custom-format"},
+		{"magpie-image", "fallback", "", ""},
+	} {
+		payload := map[string]any{"model": test.model, "prompt": "sample", "size": test.size}
+		if test.route == "primary" {
+			payload["response_format"] = test.format
+		}
+		rec := doBearerRequest(router, http.MethodPost, "/api/ai/v1/images/generations", pat, payload)
+		assertImageGatewayCode(t, rec, http.StatusOK, "")
+		if rec.Header().Get("X-BayClaw-Image-Route") != test.route || !strings.Contains(rec.Body.String(), tokenHubTestBase64) {
+			t.Fatalf("unexpected route or response: %s %s", rec.Header().Get("X-BayClaw-Image-Route"), rec.Body.String())
+		}
+	}
+	assertImageGatewayCode(t, tokenHubTestEdit(t, router, pat, model, tokenHubTestPNG), http.StatusOK, "")
+	assertImageGatewayCode(t, tokenHubTestEdit(t, router, pat, model, "text"), http.StatusBadRequest, "invalid_request")
+	assertImageGatewayCode(t, tokenHubTestEdit(t, router, pat, model, ""), http.StatusBadRequest, "invalid_request")
+	if upstreamCalls.Load() != 4 || primaryCalls.Load() != 1 {
+		t.Fatalf("unexpected upstream call counts: WAND=%d primary=%d", upstreamCalls.Load(), primaryCalls.Load())
+	}
+}
+
+func TestAIGatewayImageTokenHubHunyuan(t *testing.T) {
+	_, _, _, pat := newAIGatewayTestUserAndPAT(t, "image-tokenhub-hunyuan")
+	const model = "tencent-cloud/hy-image-v3.5-preview"
+	var downloads atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cos/sample.png":
+			downloads.Add(1)
+			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" {
+				t.Error("image download used unexpected method or credentials")
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			fmt.Fprint(w, tokenHubTestPNG)
+		case "/v1/wand/hunyuan-image/v35-generation":
+			if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer wand-fixture-key" || r.Header.Get("X-Test-Upstream") != "" {
+				t.Error("unexpected Hunyuan request headers")
+			}
+			var payload struct {
+				Model    string `json:"model"`
+				Size     string `json:"size"`
+				Messages []struct {
+					Role    string `json:"role"`
+					Content []struct {
+						Type  string `json:"type"`
+						Text  string `json:"text"`
+						Image struct {
+							URL string `json:"url"`
+						} `json:"image_url"`
+					} `json:"content"`
+				} `json:"messages"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.Model != "hy-image-v3.5-preview" || len(payload.Messages) != 1 || payload.Messages[0].Role != "user" {
+				t.Errorf("unexpected Hunyuan payload: %+v (%v)", payload, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			content := payload.Messages[0].Content
+			wantCount := 1
+			if payload.Size != "" {
+				wantCount = 2
+			}
+			if len(content) != wantCount || content[len(content)-1].Type != "text" || content[len(content)-1].Text != "sample" ||
+				(wantCount == 2 && (content[0].Type != "image_url" || content[0].Image.URL != tokenHubTestImage)) {
+				t.Errorf("unexpected Hunyuan content: %+v", content)
+			}
+			imageURL := "http://" + r.Host + "/cos/sample.png"
+			switch payload.Size {
+			case "512x512":
+				fmt.Fprintf(w, `{"created":123,"choices":[{"message":{"image":{"url":%q}}}]}`, imageURL)
+			case "768x768":
+				fmt.Fprintf(w, `{"created":123,"data":[{"url":%q}]}`, imageURL)
+			default:
+				fmt.Fprintf(w, `{"created":123,"choices":[{"delta":{"image":{"url":%q}}}]}`, imageURL)
+			}
+		default:
+			t.Errorf("unexpected upstream path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	_, router := withAIGatewayService(t, aigateway.Config{Enabled: true, UpstreamHeaders: map[string]string{"X-Test-Upstream": "magpie"}, Image: aigateway.ImageConfig{
+		Models:    []aigateway.ImageModelDescriptor{{ID: model}},
+		Upstreams: []aigateway.ImageUpstreamRoute{{Model: model, Protocol: aigateway.ImageUpstreamProtocolTokenHubHunyuan, BaseURL: upstream.URL + "/v1", APIKey: "wand-fixture-key"}},
+	}})
+	assertResponse := func(rec *httptest.ResponseRecorder) {
+		t.Helper()
+		assertImageGatewayCode(t, rec, http.StatusOK, "")
+		if rec.Header().Get("Content-Type") != "application/json" || rec.Body.String() != `{"created":123,"data":[{"b64_json":"`+tokenHubTestBase64+`","output_format":"png"}]}` {
+			t.Fatalf("unexpected normalized image response: %s", rec.Body.String())
+		}
+	}
+	const path = "/api/ai/v1/images/generations"
+	assertResponse(doBearerRequest(router, http.MethodPost, path, pat, map[string]any{"model": model, "prompt": "sample"}))
+	assertResponse(tokenHubTestEdit(t, router, pat, model, tokenHubTestPNG))
+	for _, image := range []any{tokenHubTestImage, []string{tokenHubTestImage}} {
+		assertResponse(doBearerRequest(router, http.MethodPost, path, pat, map[string]any{"model": model, "prompt": "sample", "size": "768x768", "image": image}))
+	}
+	if downloads.Load() != 4 {
+		t.Fatalf("expected four image downloads, got %d", downloads.Load())
+	}
+}
+
+func TestAIGatewayImageTokenHubDownloadSafety(t *testing.T) {
+	var downloads atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/image", http.StatusFound)
+			return
+		}
+		downloads.Add(1)
+		fmt.Fprint(w, tokenHubTestPNG)
+	}))
+	defer upstream.Close()
+	svc := aigateway.NewService(aigateway.Config{})
+	for _, test := range []struct{ name, base, image string }{
+		{"link-local HTTP", aigateway.DefaultTokenHubBaseURL, "http://169.254.169.254/image"},
+		{"link-local HTTPS", aigateway.DefaultTokenHubBaseURL, "https://169.254.169.254/image"},
+		{"loopback HTTP", aigateway.DefaultTokenHubBaseURL, upstream.URL + "/image"},
+		{"loopback HTTPS", aigateway.DefaultTokenHubBaseURL, "https://localhost/image"},
+		{"scheme mismatch", upstream.URL, "https://" + strings.TrimPrefix(upstream.URL, "http://") + "/image"},
+		{"userinfo", upstream.URL, "http://user@" + strings.TrimPrefix(upstream.URL, "http://") + "/image"},
+		{"same-host redirect", upstream.URL, upstream.URL + "/redirect"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := fmt.Appendf(nil, `{"data":[{"url":%q}]}`, test.image)
+			result := normalizeTokenHubHunyuanImages(t.Context(), svc, test.base, body)
+			if result.status != http.StatusBadGateway || result.failure.Code != "image_upstream_error" || !result.retryable {
+				t.Fatalf("expected a retryable image response failure, got %+v", result)
+			}
+		})
+	}
+	if downloads.Load() != 0 {
+		t.Fatal("an unsafe image URL was fetched")
+	}
+	base, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := fetchTokenHubImage(t.Context(), base, upstream.URL+"/image", int64(len(tokenHubTestPNG)-1)); err == nil {
+		t.Fatal("download exceeded its remaining byte budget")
+	}
+	result := normalizeTokenHubHunyuanImages(t.Context(), svc, upstream.URL,
+		fmt.Appendf(nil, `{"data":[%s{"url":"https://localhost/image"}]}`, strings.Repeat(fmt.Sprintf(`{"url":%q},`, upstream.URL+"/image"), 4)))
+	if result.status != http.StatusOK || downloads.Load() != 5 {
+		t.Fatalf("expected at most four normalized images, got status %d and %d total downloads", result.status, downloads.Load())
 	}
 }
