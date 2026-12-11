@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { spawn as nodeSpawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
 import type { StarConfig } from "../shared/types";
@@ -1356,11 +1357,16 @@ describe("StarSupervisor", () => {
     expect(crashNow).toBe(0);
   });
 
-  it("awaits beforeStartManagedRuntime before spawning the gateway child process", async () => {
+  it.each([true, false])("builds the managed child environment after the startup hook (config written: %s)", async (writeIntegration) => {
     const instanceDir = "/tmp/star-hook";
+    const homeDir = "/Users/example";
+    const caCertPath = join(homeDir, ".multica", "certs", "bayclaw-ca.pem");
+    const dataDir = join(homeDir, "Library", "Application Support", "BayClaw", "star-data");
+    const integrationPath = join(dataDir, "private", "multica-integration.json");
+    const rawIntegration = '{"mode":"remote"}\n';
     const io = fakeFs({ paths: runtimePaths(instanceDir) });
     const events: string[] = [];
-    const spawn = vi.fn((_cmd: string, args: readonly string[]) => {
+    const spawn = vi.fn((_cmd: string, args: readonly string[], _options: { env?: NodeJS.ProcessEnv }) => {
       events.push(args.includes("gateway") ? "spawn:gateway" : "spawn:workbench");
       return fakeChild(4000 + events.length);
     });
@@ -1370,21 +1376,41 @@ describe("StarSupervisor", () => {
       detectInstance: vi.fn(async () => notRunning),
       fs: io,
       platform: "darwin",
-      homeDir: "/Users/example",
+      homeDir,
       localAppDataDir: "/tmp/local",
+      env: { HELIXHELM_MULTICA_CONFIG: "/stale/config.json" },
       sleep: async () => undefined,
-      beforeStartManagedRuntime: async (dataDir) => {
-        events.push(dataDir);
+      stopTimeoutMs: 0,
+      killTree: vi.fn(),
+      beforeStartManagedRuntime: async (managedDataDir) => {
+        events.push(managedDataDir);
+        if (writeIntegration) {
+          await io.writeFile(integrationPath, rawIntegration, { mode: 0o600 });
+          await io.writeFile(caCertPath, "test cert", { mode: 0o600 });
+        }
       },
     });
 
+    expect(supervisor.getLaunchedMulticaIntegrationSha256()).toBeUndefined();
     const status = await supervisor.start(baseStar({ instanceDir }), {
       serverUrl: "https://bayclaw.example.com",
     });
     expect(status.state).toBe("running");
-    expect(events[0]).toBe(join("/Users/example", "Library", "Application Support", "BayClaw", "star-data"));
-    expect(events[1]).toBe("spawn:gateway");
-    expect(events[2]).toBe("spawn:workbench");
+    expect(events).toEqual([dataDir, "spawn:gateway", "spawn:workbench"]);
+    const workbenchEnv = spawn.mock.calls[1]?.[2].env;
+    expect(workbenchEnv).toBeDefined();
+    if (writeIntegration) {
+      expect(workbenchEnv?.HELIXHELM_MULTICA_CONFIG).toBe(integrationPath);
+      expect(workbenchEnv?.NODE_EXTRA_CA_CERTS).toBe(caCertPath);
+      expect(supervisor.getLaunchedMulticaIntegrationSha256()).toBe(
+        createHash("sha256").update(rawIntegration).digest("hex"),
+      );
+    } else {
+      expect(workbenchEnv).not.toHaveProperty("HELIXHELM_MULTICA_CONFIG");
+      expect(supervisor.getLaunchedMulticaIntegrationSha256()).toBeNull();
+    }
+    await supervisor.stop();
+    expect(supervisor.getLaunchedMulticaIntegrationSha256()).toBeUndefined();
   });
 });
 

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   lstat as nodeLstat,
   mkdir as nodeMkdir,
@@ -10,7 +10,9 @@ import {
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type {
+  StarMode,
   StarOwnerIdentity,
+  StarRuntimeStatus,
   UnifiedAuthSnapshot,
   UnifiedAuthStarHandshake,
   UnifiedAuthStatus,
@@ -209,7 +211,7 @@ async function writeJsonAtomically(
   target: string,
   value: Record<string, unknown>,
 ): Promise<void> {
-  const tempPath = `${target}.${process.pid}.${Date.now()}.tmp`;
+  const tempPath = `${target}.${process.pid}.${randomUUID()}.tmp`;
   try {
     await io.writeFile(tempPath, `${JSON.stringify(value, null, 2)}\n`, {
       mode: 0o600,
@@ -743,6 +745,8 @@ export interface WriteUnifiedCliCredentialsResult {
   globalSeeded: boolean;
   globalManagedTokenSha256: string | null;
   integrationPath: string | null;
+  integrationChanged: boolean;
+  integrationSha256: string | null;
 }
 
 async function resolveExistingCaCert(
@@ -757,6 +761,71 @@ async function resolveExistingCaCert(
   if (!stats) return null;
   if (!stats.isFile() && !stats.isSymbolicLink()) return null;
   return candidate;
+}
+
+export interface EnsureManagedMulticaIntegrationOptions extends UnifiedCliPathOptions {
+  starDataDir: string;
+  cliBinary: string;
+  profileName: string;
+  serverUrl: string;
+  workspaceId: string;
+  caCertFile?: string | null;
+  fs?: Partial<UnifiedAuthFs>;
+}
+
+export interface EnsureManagedMulticaIntegrationResult {
+  integrationPath: string;
+  integrationChanged: boolean;
+  integrationSha256: string;
+}
+
+const NO_MANAGED_INTEGRATION = {
+  integrationPath: null,
+  integrationChanged: false,
+  integrationSha256: null,
+} as const;
+
+export async function ensureManagedMulticaIntegrationFile(
+  options: EnsureManagedMulticaIntegrationOptions,
+): Promise<EnsureManagedMulticaIntegrationResult> {
+  if (!isSafeProfileName(options.profileName)) throw new Error("Invalid profile name.");
+  const base = normalizeBaseUrl(options.serverUrl);
+  if (!base) throw new Error("Invalid server URL.");
+  if (!options.workspaceId?.trim()) throw new Error("Missing workspace ID.");
+  if (!options.starDataDir?.trim()) throw new Error("Missing Star data directory.");
+  if (!options.cliBinary?.trim()) throw new Error("Missing Multica CLI binary.");
+
+  const io = resolveFs(options.fs);
+  const privateDir = join(options.starDataDir, "private");
+  const integrationPath = join(privateDir, INTEGRATION_FILE_NAME);
+  await assertWritableDirectory(io, options.starDataDir);
+  await assertWritableDirectory(io, privateDir);
+  const stats = await safeLstat(io, integrationPath);
+  if (stats?.isSymbolicLink()) {
+    throw new Error("Refusing to write the integration file through a symlink.");
+  }
+  if (stats && !stats.isFile()) {
+    throw new Error("The integration file path is not a regular file.");
+  }
+
+  const caCertPath = await resolveExistingCaCert(io, options.caCertFile, options);
+  const payload = {
+    mode: "remote",
+    binary: options.cliBinary,
+    profile: options.profileName,
+    serverUrl: base,
+    webUrl: base,
+    workspaceId: options.workspaceId,
+    ...(caCertPath ? { caCertFile: caCertPath } : {}),
+  };
+  const serialized = `${JSON.stringify(payload, null, 2)}\n`;
+  const integrationSha256 = sha256(serialized);
+  if (stats && (await io.readFile(integrationPath, "utf8")) === serialized) {
+    return { integrationPath, integrationChanged: false, integrationSha256 };
+  }
+  await io.mkdir(privateDir, { recursive: true, mode: 0o700 });
+  await writeJsonAtomically(io, integrationPath, payload);
+  return { integrationPath, integrationChanged: true, integrationSha256 };
 }
 
 /**
@@ -853,38 +922,17 @@ export async function writeUnifiedCliCredentials(
     }
   }
 
-  // ---- Managed Star integration file -------------------------------------
-  let integrationPath: string | null = null;
-  if (options.starDataDir && options.cliBinary && options.workspaceId) {
-    const privateDir = join(options.starDataDir, "private");
-    integrationPath = join(privateDir, INTEGRATION_FILE_NAME);
-    await assertWritableDirectory(io, options.starDataDir);
-    await assertWritableDirectory(io, privateDir);
-    const stats = await safeLstat(io, integrationPath);
-    if (stats?.isSymbolicLink()) {
-      throw new Error("Refusing to write the integration file through a symlink.");
-    }
-    if (stats && !stats.isFile()) {
-      throw new Error("The integration file path is not a regular file.");
-    }
-    await io.mkdir(privateDir, { recursive: true, mode: 0o700 });
-    await writeJsonAtomically(io, integrationPath, {
-      mode: "remote",
-      binary: options.cliBinary,
-      profile: options.profileName,
-      serverUrl: base,
-      webUrl: base,
-      workspaceId: options.workspaceId,
-      ...(caCertPath ? { caCertFile: caCertPath } : {}),
-    });
-  }
+  const { starDataDir, cliBinary, workspaceId } = options;
+  const integration = starDataDir && cliBinary && workspaceId
+    ? await ensureManagedMulticaIntegrationFile({ ...options, starDataDir, cliBinary, workspaceId })
+    : NO_MANAGED_INTEGRATION;
 
   return {
     profileConfigPath,
     tokenSha256,
     globalSeeded,
     globalManagedTokenSha256,
-    integrationPath,
+    ...integration,
   };
 }
 
@@ -1064,6 +1112,41 @@ export interface UnifiedAuthOwnerIdentityResult {
   setCookies?: string[];
 }
 
+export interface UnifiedAuthIntegrationEvent {
+  integrationPath: string | null;
+  integrationSha256: string | null;
+  changed: boolean;
+  userId: string | null;
+  accountSwitched: boolean;
+}
+
+export type StarMulticaIntegrationRestartAction = "none" | "deferred" | "immediate";
+
+export function decideStarMulticaIntegrationRestart({
+  starMode,
+  starState,
+  launchedIntegrationSha256,
+  expectedIntegrationSha256,
+  accountSwitched,
+}: {
+  starMode: StarMode;
+  starState: StarRuntimeStatus["state"];
+  launchedIntegrationSha256: string | null | undefined;
+  expectedIntegrationSha256: string | null;
+  accountSwitched: boolean;
+}): StarMulticaIntegrationRestartAction {
+  if (starMode !== "local") return "none";
+  if (accountSwitched) {
+    return starState === "running" || starState === "starting" ? "immediate" : "none";
+  }
+  if (starState === "running" && expectedIntegrationSha256 !== null &&
+      launchedIntegrationSha256 !== undefined &&
+      launchedIntegrationSha256 !== expectedIntegrationSha256) {
+    return "deferred";
+  }
+  return "none";
+}
+
 export interface UnifiedAuthManagerOptions {
   serverUrl: string;
   profileName: string;
@@ -1082,6 +1165,7 @@ export interface UnifiedAuthManagerOptions {
     identity: StarOwnerIdentity,
   ) => Promise<UnifiedAuthOwnerIdentityResult>;
   onChanged?: (snapshot: UnifiedAuthSnapshot) => void;
+  onMulticaIntegrationChanged?: (event: UnifiedAuthIntegrationEvent) => void;
   /**
    * Main-process-only hook notified on login, renewal, sign-out, or unlink.
    * Never forward this value to any renderer or snapshot.
@@ -1137,6 +1221,9 @@ export class UnifiedAuthManager {
   private readonly now: () => Date;
   private snapshot: UnifiedAuthSnapshot;
   private activePat: string | null = null;
+  private expectedIntegrationSha256: string | null = null;
+  private lastLinkedUserId: string | null = null;
+  private inFlightSync: Promise<UnifiedAuthSnapshot> | null = null;
   private initialized = false;
   private chain: Promise<unknown> = Promise.resolve();
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1151,6 +1238,10 @@ export class UnifiedAuthManager {
 
   getSnapshot(): UnifiedAuthSnapshot {
     return copySnapshot(this.snapshot);
+  }
+
+  getExpectedMulticaIntegrationSha256(): string | null {
+    return this.expectedIntegrationSha256;
   }
 
   /**
@@ -1176,15 +1267,20 @@ export class UnifiedAuthManager {
   }
 
   /** Loads the persisted metadata so Settings shows the last known account. */
-  async initialize(): Promise<UnifiedAuthSnapshot> {
+  initialize(): Promise<UnifiedAuthSnapshot> {
+    return this.runExclusive(() => this.loadCachedAuth());
+  }
+
+  private async loadCachedAuth(): Promise<UnifiedAuthSnapshot> {
+    if (this.disposed) return this.getSnapshot();
     this.initialized = true;
     const state = await readUnifiedAuthState(this.options.userDataDir, this.io);
     if (state && state.serverUrl === this.options.serverUrl && state.user) {
-      const token = await readUnifiedProfileToken({
-        profileName: this.options.profileName,
-        ...(this.options.homeDir ? { homeDir: this.options.homeDir } : {}),
-        fs: this.io,
-      });
+      const token = await this.readProfileToken();
+      if (token) {
+        this.expectedIntegrationSha256 = await this.refreshCachedIntegration(state, state.user.id);
+      }
+      if (this.disposed) return this.getSnapshot();
       this.updateActivePat(token, { userId: state.user.id, forceNotify: Boolean(token) });
       this.set({
         status: token ? "signed_in" : "signed_out",
@@ -1205,6 +1301,7 @@ export class UnifiedAuthManager {
   dispose(): void {
     this.disposed = true;
     this.activePat = null;
+    this.lastLinkedUserId = null;
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -1218,7 +1315,8 @@ export class UnifiedAuthManager {
     const delay = this.options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
-      void this.syncFromSession().catch(() => undefined);
+      // Re-read cookies after any sync that may have captured the old session.
+      void this.enqueueSync(false).catch(() => undefined);
     }, delay);
     this.debounceTimer.unref?.();
   }
@@ -1226,14 +1324,89 @@ export class UnifiedAuthManager {
   syncFromSession(
     options: { force?: boolean } = {},
   ): Promise<UnifiedAuthSnapshot> {
-    return this.runExclusive(() => this.performSync(options.force === true));
+    if (!options.force && this.inFlightSync) return this.inFlightSync;
+    return this.enqueueSync(options.force === true);
+  }
+
+  private enqueueSync(force: boolean): Promise<UnifiedAuthSnapshot> {
+    const sync = this.runExclusive(() => this.performSync(force)).finally(() => {
+      if (this.inFlightSync === sync) this.inFlightSync = null;
+    });
+    this.inFlightSync = sync;
+    return sync;
+  }
+
+  async ensureIntegrationBeforeStarStart(options?: { timeoutMs?: number }): Promise<void> {
+    if (this.disposed || !this.options.starDataDir || !this.options.cliBinary) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    try {
+      await Promise.race([
+        this.prepareIntegrationForStarStart(() => timedOut),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            resolve();
+          }, options?.timeoutMs ?? 2500);
+          timer.unref?.();
+        }),
+      ]);
+    } catch {
+      // Star can start while unified auth is unavailable.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async prepareIntegrationForStarStart(hasTimedOut: () => boolean): Promise<void> {
+    const starDataDir = this.options.starDataDir;
+    if (this.expectedIntegrationSha256 !== null && starDataDir) {
+      const integrationPath = join(starDataDir, "private", INTEGRATION_FILE_NAME);
+      const stats = await safeLstat(this.io, integrationPath).catch(() => null);
+      if (stats && !stats.isSymbolicLink() && stats.isFile()) return;
+    }
+    if (this.inFlightSync) {
+      await this.inFlightSync.catch(() => undefined);
+      if (this.expectedIntegrationSha256 !== null || this.disposed || hasTimedOut()) return;
+    }
+    // Keep cached repairs ordered with account switches and credential clears.
+    const cached = await this.runExclusive(async () => {
+      if (this.disposed) return false;
+      const state = await readUnifiedAuthState(this.options.userDataDir, this.io);
+      if (!state?.user || state.serverUrl !== this.options.serverUrl ||
+          !state.activeWorkspaceId || !await this.readProfileToken()) return false;
+      const integration = await this.ensureIntegrationForState(state);
+      if (this.disposed) return false;
+      this.lastLinkedUserId ??= state.user.id;
+      this.expectedIntegrationSha256 = integration.integrationSha256;
+      if (hasTimedOut() && integration.integrationSha256 !== null) {
+        this.notifyMulticaIntegration({
+          integrationPath: integration.integrationPath,
+          integrationSha256: integration.integrationSha256,
+          changed: integration.integrationChanged,
+          userId: state.user.id,
+          accountSwitched: false,
+        });
+      }
+      return true;
+    });
+    if (cached || this.disposed || hasTimedOut()) return;
+    const cookies = await this.readCookies();
+    if (!extractBayClawSessionCookies(cookies) || this.disposed || hasTimedOut()) return;
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    await this.syncFromSession();
   }
 
   handleSessionCleared(): Promise<UnifiedAuthSnapshot> {
+    this.inFlightSync = null;
     return this.runExclusive(() => this.performClear("signed_out"));
   }
 
   unlinkDevice(): Promise<UnifiedAuthSnapshot> {
+    this.inFlightSync = null;
     return this.runExclusive(() => this.performClear("unlinked"));
   }
 
@@ -1248,6 +1421,7 @@ export class UnifiedAuthManager {
         return this.performSync(false);
       }
       if (!this.tokenNeedsRenewal(state.tokenExpiresAt)) {
+        await this.refreshCachedIntegration(state, state.user.id);
         this.updateActivePat(token, { userId: state.user.id });
         this.set({ status: "signed_in", profileLinked: true });
         return this.getSnapshot();
@@ -1255,7 +1429,10 @@ export class UnifiedAuthManager {
       const cookies = await this.readCookies();
       const session = extractBayClawSessionCookies(cookies);
       const renewed = await this.renewStoredToken(token, state);
-      if (renewed === "ok") return this.getSnapshot();
+      if (renewed === "ok") {
+        await this.refreshCachedIntegration(state, state.user.id);
+        return this.getSnapshot();
+      }
       if (renewed === "unauthorized" && session) {
         return this.performSync(true);
       }
@@ -1326,6 +1503,52 @@ export class UnifiedAuthManager {
       ...(this.options.homeDir ? { homeDir: this.options.homeDir } : {}),
       fs: this.io,
     });
+  }
+
+  private async ensureIntegrationForState(state: UnifiedAuthState) {
+    const { starDataDir, cliBinary, homeDir, profileName, serverUrl } = this.options;
+    if (!starDataDir || !cliBinary || !state.activeWorkspaceId) return NO_MANAGED_INTEGRATION;
+    try {
+      return await ensureManagedMulticaIntegrationFile({
+        starDataDir,
+        cliBinary,
+        profileName,
+        serverUrl: state.serverUrl || serverUrl,
+        workspaceId: state.activeWorkspaceId,
+        ...(homeDir ? { homeDir } : {}),
+        fs: this.io,
+      });
+    } catch {
+      return NO_MANAGED_INTEGRATION;
+    }
+  }
+
+  private notifyMulticaIntegration(event: UnifiedAuthIntegrationEvent): void {
+    this.expectedIntegrationSha256 = event.integrationSha256;
+    try {
+      this.options.onMulticaIntegrationChanged?.(event);
+    } catch {
+      // Integration observers must not interrupt authentication.
+    }
+  }
+
+  private async refreshCachedIntegration(
+    state: UnifiedAuthState,
+    userId: string,
+  ): Promise<string | null> {
+    const integration = await this.ensureIntegrationForState(state);
+    if (this.disposed) return null;
+    this.lastLinkedUserId = userId;
+    if (integration.integrationSha256 !== null) {
+      this.notifyMulticaIntegration({
+        integrationPath: integration.integrationPath,
+        integrationSha256: integration.integrationSha256,
+        changed: integration.integrationChanged,
+        userId,
+        accountSwitched: false,
+      });
+    }
+    return integration.integrationSha256;
   }
 
   private expectedHost(): string {
@@ -1401,7 +1624,7 @@ export class UnifiedAuthManager {
     user: UnifiedAuthUser,
   ): Promise<UnifiedAuthStarHandshake> {
     if (!this.options.applyOwnerIdentity) return "skipped";
-    this.set({ starHandshake: "pending" });
+    if (this.snapshot.starHandshake !== "pending") this.set({ starHandshake: "pending" });
     try {
       const result = await this.options.applyOwnerIdentity({
         userId: user.id,
@@ -1431,6 +1654,7 @@ export class UnifiedAuthManager {
         this.options.isOffline?.() === true
       ) {
         const token = await this.readProfileToken();
+        if (token) await this.refreshCachedIntegration(state, state.user.id);
         this.updateActivePat(token, { userId: state.user.id });
         this.set({
           status: "signed_in",
@@ -1468,6 +1692,7 @@ export class UnifiedAuthManager {
       if (sessionUser.kind === "error") {
         // A transient failure must not rotate a working credential.
         const token = await this.readProfileToken();
+        if (token) await this.refreshCachedIntegration(state, state.user.id);
         this.updateActivePat(token, { userId: state.user.id });
         this.set({
           status: "signed_in",
@@ -1485,6 +1710,7 @@ export class UnifiedAuthManager {
       if (sessionUser.user.id === state.user.id) {
         const token = await this.readProfileToken();
         if (token && !this.tokenNeedsRenewal(state.tokenExpiresAt)) {
+          await this.refreshCachedIntegration(state, state.user.id);
           this.updateActivePat(token, { userId: state.user.id });
           const starHandshake = await this.pushOwnerIdentity(state.user);
           this.set({
@@ -1502,7 +1728,10 @@ export class UnifiedAuthManager {
         }
         if (token) {
           const renewed = await this.renewStoredToken(token, state);
-          if (renewed === "ok") return this.getSnapshot();
+          if (renewed === "ok") {
+            await this.refreshCachedIntegration(state, state.user.id);
+            return this.getSnapshot();
+          }
           if (renewed === "error") {
             this.set({ status: "error", error: "PAT renewal failed." });
             return this.getSnapshot();
@@ -1569,7 +1798,9 @@ export class UnifiedAuthManager {
       return this.getSnapshot();
     }
 
-    const starHandshake = await this.pushOwnerIdentity(link.user);
+    const previousUserId = state?.user?.id ?? this.lastLinkedUserId;
+    const accountSwitched = Boolean(previousUserId && previousUserId !== link.user.id);
+    if (this.disposed) return this.getSnapshot();
 
     this.updateActivePat(link.token, { userId: link.user.id, forceNotify: true });
     this.set({
@@ -1580,11 +1811,21 @@ export class UnifiedAuthManager {
       profileName: this.options.profileName,
       profileLinked: true,
       globalSeeded: credentials.globalSeeded,
-      starHandshake,
+      starHandshake: this.options.applyOwnerIdentity ? "pending" : "skipped",
       tokenExpiresAt: link.tokenExpiresAt,
       lastSyncedAt: syncedAt,
       serverUrl: this.options.serverUrl,
     });
+    this.lastLinkedUserId = link.user.id;
+    this.notifyMulticaIntegration({
+      integrationPath: credentials.integrationPath,
+      integrationSha256: credentials.integrationSha256,
+      changed: credentials.integrationChanged,
+      userId: link.user.id,
+      accountSwitched,
+    });
+    const starHandshake = await this.pushOwnerIdentity(link.user);
+    if (!this.disposed && starHandshake !== this.snapshot.starHandshake) this.set({ starHandshake });
     return this.getSnapshot();
   }
 
@@ -1592,6 +1833,7 @@ export class UnifiedAuthManager {
     status: Extract<UnifiedAuthStatus, "signed_out" | "unlinked">,
   ): Promise<UnifiedAuthSnapshot> {
     if (this.disposed) return this.getSnapshot();
+    this.expectedIntegrationSha256 = null;
     this.initialized = true;
     this.updateActivePat(null, { forceNotify: true });
     const state = await readUnifiedAuthState(
