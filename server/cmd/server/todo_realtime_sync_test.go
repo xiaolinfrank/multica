@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	dbfx "github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -151,6 +153,11 @@ func todoPATRequest(t *testing.T, server *httptest.Server, method, path, workspa
 func TestTodoBidirectionalPATWebSocketSyncAndAssigneeVisibility(t *testing.T) {
 	fx := dbfx.New(testPool, testWorkspaceID, testUserID)
 	wsID := fx.Workspace(t, "Todo Sync WS", "todo-sync-"+uuid.NewString()[:8])
+	t.Cleanup(func() {
+		for _, table := range []string{"inbox_item", "todo_item_assignee", "todo_item", "todo_workspace_counter"} {
+			_, _ = testPool.Exec(context.Background(), "DELETE FROM "+table+" WHERE workspace_id = $1", wsID)
+		}
+	})
 	userA := fx.User(t, "Creator Alice", "todo-sync-alice-"+uuid.NewString()[:8]+"@example.test")
 	userB := fx.User(t, "Assignee Bob", "todo-sync-bob-"+uuid.NewString()[:8]+"@example.test")
 	fx.Member(t, wsID, userA, "owner")
@@ -174,7 +181,7 @@ func TestTodoBidirectionalPATWebSocketSyncAndAssigneeVisibility(t *testing.T) {
 	hub := realtime.NewHub()
 	go hub.Run()
 	bus := events.New()
-	registerListeners(bus, hub)
+	registerListeners(bus, hub, newPrivateProjectAudience(db.New(testPool)))
 	router, _ := NewRouterWithOptions(testPool, hub, bus, analytics.NoopClient{}, nil, RouterOptions{})
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
@@ -308,7 +315,41 @@ func TestTodoBidirectionalPATWebSocketSyncAndAssigneeVisibility(t *testing.T) {
 		t.Fatalf("creator did not receive reverse-assigned todo:created: %+v", reverseFrameA.Payload.Todo)
 	}
 
-	// 5. Deleting a shared todo broadcasts todo:deleted to the assignee immediately.
+	// 5. Reassigning a shared todo updates the new assignee via todo:updated.
+	reassignResp := todoPATRequest(t, server, http.MethodPatch, "/api/todos/"+reverseTodo.ID, wsID, patA, map[string]any{
+		"assignee_user_ids": []string{userB},
+	})
+	if reassignResp.StatusCode != http.StatusOK {
+		t.Fatalf("reassign shared todo status = %d, want 200", reassignResp.StatusCode)
+	}
+	reassignResp.Body.Close()
+	reassignFrameB := readTodoWSFrame(t, wsB, protocol.EventTodoUpdated, reverseTodo.ID)
+	if reassignFrameB.Payload.Todo == nil || !slices.Equal(reassignFrameB.Payload.Todo.AssigneeUserIDs, []string{userB}) {
+		t.Fatalf("assignee did not receive reassigned todo:updated: %+v", reassignFrameB.Payload.Todo)
+	}
+	readTodoWSFrame(t, wsA, protocol.EventTodoUpdated, reverseTodo.ID)
+
+	// 6. Demoting a shared todo back to private emits a content-free todo:deleted
+	// to other members and delivers the private todo:updated only to its creator.
+	demoteResp := todoPATRequest(t, server, http.MethodPatch, "/api/todos/"+privTodo.ID, wsID, patA, map[string]any{
+		"visibility":        "private",
+		"assignee_user_ids": []string{userA},
+	})
+	if demoteResp.StatusCode != http.StatusOK {
+		t.Fatalf("demote todo to private status = %d, want 200", demoteResp.StatusCode)
+	}
+	demoteResp.Body.Close()
+	demoteDelB := readTodoWSFrame(t, wsB, protocol.EventTodoDeleted, privTodo.ID)
+	if demoteDelB.Payload.Todo != nil {
+		t.Fatalf("expected content-free todo:deleted on privacy demotion, got %+v", demoteDelB.Payload.Todo)
+	}
+	assertNoTodoWSFrame(t, wsB, privTodo.ID)
+	demoteFrameA := readTodoWSFrame(t, wsA, protocol.EventTodoUpdated, privTodo.ID)
+	if demoteFrameA.Payload.Todo == nil || demoteFrameA.Payload.Todo.Visibility != "private" {
+		t.Fatalf("creator did not receive private todo:updated on demotion: %+v", demoteFrameA.Payload.Todo)
+	}
+
+	// 7. Deleting a shared todo broadcasts todo:deleted to the assignee immediately.
 	delResp := todoPATRequest(t, server, http.MethodDelete, "/api/todos/"+created.ID, wsID, patA, nil)
 	if delResp.StatusCode != http.StatusNoContent {
 		t.Fatalf("delete todo status = %d, want 204", delResp.StatusCode)
