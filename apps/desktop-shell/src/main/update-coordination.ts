@@ -17,6 +17,13 @@ export function canCheckManagedStarRuntimeUpdate(
 export type ManualStarFollowUpAction =
   | { kind: "show-up-to-date"; title: string; message: string; detail?: string }
   | {
+      kind: "prompt-star-restart";
+      title: string;
+      message: string;
+      detail: string;
+      version: string;
+    }
+  | {
       kind: "prompt-star-update";
       title: string;
       message: string;
@@ -30,10 +37,12 @@ export function planManualStarRuntimeFollowUp({
   appName,
   shellVersion,
   starCheck,
+  pendingRestartVersion,
 }: {
   appName: string;
   shellVersion: string;
   starCheck: StarRuntimeCheckResult | null;
+  pendingRestartVersion?: string | null;
 }): ManualStarFollowUpAction {
   const upToDate = {
     kind: "show-up-to-date" as const,
@@ -42,8 +51,19 @@ export function planManualStarRuntimeFollowUp({
   };
 
   switch (starCheck?.status) {
-    case "up-to-date":
+    case "up-to-date": {
+      const stagedVersion = pendingRestartVersion?.trim();
+      if (stagedVersion) {
+        return {
+          kind: "prompt-star-restart",
+          title: `${appName} update ready`,
+          message: `Star runtime v${stagedVersion} is ready to restart.`,
+          detail: `${upToDate.message}\n\nStar runtime v${stagedVersion} has been downloaded and is waiting for Star to become idle before restarting.`,
+          version: stagedVersion,
+        };
+      }
       return { ...upToDate, detail: `Star runtime v${starCheck.currentVersion} is also up to date.` };
+    }
     case "update-available":
       return {
         kind: "prompt-star-update",
@@ -99,12 +119,16 @@ export function shouldRunBackgroundStarRuntimeSync(input: {
   );
 }
 
-export function resolveStarInstallStateTransition({ wasRunning }: {
+export function resolveStarInstallStateTransition({
+  wasRunning,
+  hasPendingRestart = false,
+}: {
   wasRunning: boolean;
   checkStatus: StarRuntimeCheckResult["status"];
+  hasPendingRestart?: boolean;
 }): { hideLiveViewDuringInstall: boolean; restartWhenUpToDate: boolean } {
   return {
     hideLiveViewDuringInstall: !wasRunning,
-    restartWhenUpToDate: !wasRunning,
+    restartWhenUpToDate: !wasRunning || hasPendingRestart === true,
   };
 }

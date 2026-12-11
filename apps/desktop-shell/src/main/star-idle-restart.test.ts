@@ -1,6 +1,12 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DeferredStarRestartController, probeStarActivity, type StarActivityProbeResult } from "./star-idle-restart";
+import type { ShellConfig } from "../shared/types";
+import {
+  DeferredStarRestartController,
+  isManagedStarRestartConfigCompatible,
+  probeStarActivity,
+  type StarActivityProbeResult,
+} from "./star-idle-restart";
 import type { StarFetch } from "./star-supervisor";
 
 const origin = "http://127.0.0.1:4317";
@@ -392,5 +398,75 @@ describe("DeferredStarRestartController", () => {
     expect(warn).toHaveBeenCalledWith(expect.any(String), error);
     expect(controller.hasPending()).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("notifies onCancelled only when an active pending schedule is cancelled or superseded", async () => {
+    const onCancelled = vi.fn();
+    const { controller, probeActivity, applyRestart } = setupController({ onCancelled });
+
+    controller.cancel();
+    expect(onCancelled).not.toHaveBeenCalled();
+
+    // Immediate apply clears current before applyRestart and must not trigger onCancelled.
+    await expect(controller.schedule("v1")).resolves.toBe("applied");
+    expect(applyRestart).toHaveBeenCalledExactlyOnceWith("v1");
+    expect(onCancelled).not.toHaveBeenCalled();
+
+    // Superseding a deferred schedule cancels the old one, then cancelling clears the replacement.
+    probeActivity.mockResolvedValueOnce(busy).mockResolvedValueOnce(busy);
+    await expect(controller.schedule("v2")).resolves.toBe("deferred");
+    await expect(controller.schedule("v3")).resolves.toBe("deferred");
+    expect(onCancelled).toHaveBeenCalledExactlyOnceWith("v2");
+    controller.cancel();
+    expect(onCancelled).toHaveBeenCalledTimes(2);
+    expect(onCancelled).toHaveBeenLastCalledWith("v3");
+  });
+});
+
+describe("isManagedStarRestartConfigCompatible", () => {
+  const base: ShellConfig = {
+    serverUrl: "https://bayclaw.example.test",
+    allowSelfSignedCert: false,
+    star: {
+      enabled: true,
+      mode: "local",
+      defaultLanding: "star",
+      floatingEnabled: true,
+    },
+  };
+
+  it("stays compatible across non-structural config saves", () => {
+    expect(isManagedStarRestartConfigCompatible({
+      ...base,
+      star: {
+        ...base.star!,
+        floatingEnabled: false,
+        defaultLanding: "bayclaw",
+        autoUpdate: false,
+        capabilities: { llm: "managed", embedding: "managed", webSearch: "managed", imageGen: "managed" },
+      },
+    }, base)).toBe(true);
+  });
+
+  it("treats omitted mode as local", () => {
+    const { mode: _mode, ...legacyStar } = base.star!;
+    expect(isManagedStarRestartConfigCompatible(
+      { ...base, star: legacyStar as ShellConfig["star"] },
+      base,
+    )).toBe(true);
+  });
+
+  it.each<ShellConfig | null | undefined>([
+    null,
+    undefined,
+    { ...base, serverUrl: "https://other.example.test" },
+    { ...base, star: undefined },
+    { ...base, star: { ...base.star!, enabled: false } },
+    { ...base, star: { ...base.star!, mode: "attached" } },
+    { ...base, star: { ...base.star!, mode: "remote" } },
+    { ...base, star: { ...base.star!, instanceDir: "/tmp/other-star" } },
+    { ...base, star: { ...base.star!, runtimeManifestPath: "/custom/manifest.json" } },
+  ])("rejects incompatible target config %j", (nextConfig) => {
+    expect(isManagedStarRestartConfigCompatible(nextConfig, base)).toBe(false);
   });
 });

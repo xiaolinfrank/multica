@@ -1,4 +1,18 @@
+import type { ShellConfig } from "../shared/types";
 import type { StarFetch } from "./star-supervisor";
+
+export function isManagedStarRestartConfigCompatible(
+  current: ShellConfig | null | undefined,
+  pending: ShellConfig,
+): boolean {
+  if (!current || current.star?.enabled !== true) return false;
+  if ((current.star.mode ?? "local") !== "local") return false;
+  return (
+    current.serverUrl === pending.serverUrl &&
+    (current.star.instanceDir ?? "") === (pending.star?.instanceDir ?? "") &&
+    (current.star.runtimeManifestPath ?? "") === (pending.star?.runtimeManifestPath ?? "")
+  );
+}
 
 export type StarActivityProbeResult =
   | { state: "idle" }
@@ -132,6 +146,7 @@ interface DeferredStarRestartOptions<T> {
   isBlocked?: (pending: T) => boolean;
   applyRestart: (pending: T) => Promise<void>;
   onDeferred?: (pending: T, probe: DeferredProbe) => void;
+  onCancelled?: (pending: T) => void;
   pollIntervalMs?: number;
   requiredConsecutiveIdleChecks?: number;
   setTimeoutImpl?: (callback: () => void, delay: number) => PollTimer;
@@ -196,6 +211,7 @@ export class DeferredStarRestartController<T> {
       else clearTimeout(schedule.timer as ReturnType<typeof setTimeout> | number);
     }
     schedule.controller.abort();
+    this.options.onCancelled?.(schedule.pending);
   }
 
   dispose(): void {
