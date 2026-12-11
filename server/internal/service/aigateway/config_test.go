@@ -1,8 +1,102 @@
 package aigateway
 
 import (
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 )
+
+func TestTokenHubSearchConfig(t *testing.T) {
+	env := map[string]string{
+		"AI_GATEWAY_ENABLED": "true", "AI_GATEWAY_LLM_API_KEY": "llm-test-key",
+		"AI_GATEWAY_SEARCH_PROVIDER":          " Tencent-TokenHub ",
+		"AI_GATEWAY_SEARCH_FALLBACK_PROVIDER": "tencent-tokenhub",
+	}
+	load := func() Config {
+		t.Helper()
+		cfg, err := LoadConfig(func(key string) string { return env[key] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	cfg := load()
+	if cfg.WebSearchEnabled() || cfg.HasSearchFallback() || cfg.EffectiveSearchAPIKey() != "" {
+		t.Fatal("TokenHub must require explicit credentials for both routes")
+	}
+	if cfg.EffectiveSearchEndpoint() != DefaultTokenHubSearchEndpoint || cfg.EffectiveSearchModel() != DefaultTokenHubSearchModel {
+		t.Fatal("expected TokenHub endpoint and model defaults")
+	}
+	env["AI_GATEWAY_SEARCH_API_KEY"] = " primary-test-key "
+	env["AI_GATEWAY_SEARCH_ENDPOINT"] = " https://example.test/v1/// "
+	env["AI_GATEWAY_SEARCH_MODEL"] = " primary-model "
+	env["AI_GATEWAY_SEARCH_FALLBACK_API_KEY"] = " fallback-test-key "
+	env["AI_GATEWAY_SEARCH_FALLBACK_ENDPOINT"] = " https://fallback.example.test/custom/// "
+	cfg = load()
+	if !cfg.WebSearchEnabled() || !cfg.HasSearchFallback() || cfg.EffectiveSearchAPIKey() != "primary-test-key" ||
+		cfg.EffectiveSearchEndpoint() != "https://example.test/v1/responses" || cfg.EffectiveSearchModel() != "primary-model" {
+		t.Fatal("unexpected TokenHub primary configuration")
+	}
+	if cfg.searchFallbackConfig().EffectiveSearchModel() != DefaultTokenHubSearchModel {
+		t.Fatal("fallback must use the TokenHub model default when unspecified")
+	}
+	env["AI_GATEWAY_SEARCH_FALLBACK_MODEL"] = " fallback-model "
+	fallback := load().searchFallbackConfig()
+	if fallback.EffectiveSearchModel() != "fallback-model" || fallback.EffectiveSearchAPIKey() != "fallback-test-key" ||
+		fallback.EffectiveSearchEndpoint() != "https://fallback.example.test/custom" {
+		t.Fatal("unexpected TokenHub fallback configuration")
+	}
+}
+
+func TestImageUpstreamConfigValidationAndRedaction(t *testing.T) {
+	for _, test := range []struct{ name, raw, errorText string }{
+		{"object", `{}`, "expected an array"},
+		{"null", `null`, "expected an array"},
+		{"model required", `[{"model":"bayclaw-managed/"}]`, "non-empty, unique model"},
+		{"duplicate", `[{"model":"a"},{"model":"bayclaw-managed/a"}]`, "non-empty, unique model"},
+		{"protocol", `[{"model":"a","protocol":"other"}]`, "unsupported protocol"},
+		{"env prefix", `[{"model":"a","apiKeyEnv":" OTHER_API_KEY "}]`, "apiKeyEnv must start with AI_GATEWAY_"},
+		{"env prefix with explicit key", `[{"model":"a","apiKeyEnv":"OTHER_API_KEY","apiKey":"test-key"}]`, "apiKeyEnv must start with AI_GATEWAY_"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := LoadConfig(func(key string) string {
+				if key == "AI_GATEWAY_IMAGE_UPSTREAMS_JSON" {
+					return test.raw
+				}
+				if key == "OTHER_API_KEY" {
+					t.Error("read an environment variable outside the AI gateway prefix")
+				}
+				return ""
+			})
+			if err == nil || !strings.Contains(err.Error(), test.errorText) || strings.Contains(err.Error(), "test-key") {
+				t.Fatalf("unexpected validation error: %v", err)
+			}
+		})
+	}
+	env := map[string]string{
+		"AI_GATEWAY_IMAGE_UPSTREAMS_JSON": `[{"model":"a","apiKeyEnv":" AI_GATEWAY_TEST_KEY "},{"model":"b","apiKeyEnv":"AI_GATEWAY_TEST_KEY","apiKey":" inline-fixture-key "}]`,
+		"AI_GATEWAY_TEST_KEY":             " env-fixture-key ",
+	}
+	cfg, err := LoadConfig(func(key string) string { return env[key] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Image.Upstreams[0].APIKey != "env-fixture-key" || cfg.Image.Upstreams[1].APIKey != "inline-fixture-key" {
+		t.Fatal("expected a resolved environment key and an explicit key override")
+	}
+	for _, value := range []any{cfg.Image, cfg.Image.Upstreams, cfg.ResolveImageTarget("a", false)} {
+		for _, format := range []string{"%v", "%+v", "%#v"} {
+			if strings.Contains(fmt.Sprintf(format, value), "fixture-key") {
+				t.Fatal("image credentials appeared in formatted output")
+			}
+		}
+	}
+	encoded, err := json.Marshal(cfg.Image)
+	if err != nil || strings.Contains(strings.ToLower(string(encoded)), "upstreams") || strings.Contains(string(encoded), "fixture-key") {
+		t.Fatal("image configuration exposed upstream routes in JSON")
+	}
+}
 
 func TestSearchProviderConfig(t *testing.T) {
 	env := map[string]string{

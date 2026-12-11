@@ -3,6 +3,7 @@ package aigateway
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,6 +17,54 @@ const (
 	DefaultImageQuality = "medium"
 	DefaultImageFormat  = "png"
 )
+
+const (
+	ImageUpstreamProtocolOpenAI          = "openai"
+	ImageUpstreamProtocolTokenHubSI      = "tokenhub-si-image"
+	ImageUpstreamProtocolTokenHubHunyuan = "tokenhub-hunyuan-v35"
+	DefaultTokenHubBaseURL               = "https://tokenhub.tencentmaas.com/v1"
+)
+
+type ImageUpstreamRoute struct {
+	Model         string `json:"model"`
+	UpstreamModel string `json:"upstreamModel,omitempty"`
+	Protocol      string `json:"protocol,omitempty"`
+	BaseURL       string `json:"baseUrl,omitempty"`
+	APIKey        string `json:"apiKey,omitempty"`
+	APIKeyEnv     string `json:"apiKeyEnv,omitempty"`
+}
+
+func (ImageUpstreamRoute) String() string { return "ImageUpstreamRoute{redacted}" }
+
+func (r ImageUpstreamRoute) GoString() string { return r.String() }
+
+type ImageTarget struct {
+	ModelID       string
+	UpstreamModel string
+	Protocol      string
+	BaseURL       string
+	APIKey        string `json:"-"`
+}
+
+func (ImageTarget) String() string { return "ImageTarget{redacted}" }
+
+func (t ImageTarget) GoString() string { return t.String() }
+
+func (r ImageUpstreamRoute) normalized() ImageUpstreamRoute {
+	r.Model = NormalizeModelID(r.Model)
+	r.Protocol = defaultIfEmpty(strings.ToLower(strings.TrimSpace(r.Protocol)), ImageUpstreamProtocolOpenAI)
+	r.BaseURL = strings.TrimRight(strings.TrimSpace(r.BaseURL), "/")
+	r.APIKey = strings.TrimSpace(r.APIKey)
+	r.APIKeyEnv = strings.TrimSpace(r.APIKeyEnv)
+	r.UpstreamModel = strings.TrimSpace(r.UpstreamModel)
+	if r.UpstreamModel == "" {
+		r.UpstreamModel = r.Model
+		if r.Protocol == ImageUpstreamProtocolTokenHubSI || r.Protocol == ImageUpstreamProtocolTokenHubHunyuan {
+			r.UpstreamModel = strings.TrimPrefix(r.Model, "tencent-cloud/")
+		}
+	}
+	return r
+}
 
 type ImageModelDescriptor struct {
 	ID            string   `json:"id"`
@@ -38,6 +87,7 @@ type ImageConfig struct {
 	BaseURL         string
 	APIKey          string `json:"-"`
 	Models          []ImageModelDescriptor
+	Upstreams       []ImageUpstreamRoute `json:"-"`
 	Defaults        ImageDefaults
 	FallbackBaseURL string
 	FallbackAPIKey  string `json:"-"`
@@ -90,6 +140,33 @@ func loadImageConfig(getenv func(string) string) (ImageConfig, error) {
 			return ImageConfig{}, errors.New("parse AI_GATEWAY_IMAGE_MODELS_JSON: expected an array of image model descriptors")
 		}
 	}
+	if raw := get("UPSTREAMS_JSON"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &cfg.Upstreams); err != nil || cfg.Upstreams == nil {
+			return ImageConfig{}, errors.New("parse AI_GATEWAY_IMAGE_UPSTREAMS_JSON: expected an array of image upstream routes")
+		}
+		seen := make(map[string]bool, len(cfg.Upstreams))
+		for i, entry := range cfg.Upstreams {
+			route := entry.normalized()
+			if route.Model == "" || seen[route.Model] {
+				return ImageConfig{}, fmt.Errorf("parse AI_GATEWAY_IMAGE_UPSTREAMS_JSON: entry %d requires a non-empty, unique model", i+1)
+			}
+			switch route.Protocol {
+			case ImageUpstreamProtocolOpenAI, ImageUpstreamProtocolTokenHubSI, ImageUpstreamProtocolTokenHubHunyuan:
+			default:
+				return ImageConfig{}, fmt.Errorf("parse AI_GATEWAY_IMAGE_UPSTREAMS_JSON: entry %d has an unsupported protocol", i+1)
+			}
+			if route.APIKeyEnv != "" {
+				if !strings.HasPrefix(route.APIKeyEnv, "AI_GATEWAY_") {
+					return ImageConfig{}, fmt.Errorf("parse AI_GATEWAY_IMAGE_UPSTREAMS_JSON: entry %d apiKeyEnv must start with AI_GATEWAY_", i+1)
+				}
+				if route.APIKey == "" {
+					route.APIKey = strings.TrimSpace(getenv(route.APIKeyEnv))
+				}
+			}
+			seen[route.Model] = true
+			cfg.Upstreams[i] = route
+		}
+	}
 	cfg = cfg.withDefaults()
 	if cfg.Defaults.Size != "auto" {
 		width, height, _ := strings.Cut(cfg.Defaults.Size, "x")
@@ -127,7 +204,8 @@ func loadImageConfig(getenv func(string) string) (ImageConfig, error) {
 }
 
 func (c Config) ImageEnabled() bool {
-	return c.Enabled && c.EffectiveImageBaseURL() != "" && len(c.Image.Models) > 0
+	return c.Enabled && len(c.Image.Models) > 0 &&
+		(c.EffectiveImageBaseURL() != "" || c.ResolveImageTarget(c.DefaultImageModelID(), false).BaseURL != "")
 }
 
 func (c Config) EffectiveImageBaseURL() string {
@@ -159,7 +237,34 @@ func (c Config) EffectiveImageFallbackAPIKey() string {
 }
 
 func (c Config) HasImageFallback() bool {
-	return strings.TrimSpace(c.Image.FallbackModel) != "" && c.EffectiveImageFallbackBaseURL() != ""
+	return strings.TrimSpace(c.Image.FallbackModel) != "" && c.ResolveImageTarget(c.Image.FallbackModel, true).BaseURL != ""
+}
+
+func (c Config) ResolveImageTarget(modelID string, isFallback bool) ImageTarget {
+	normalized := NormalizeModelID(modelID)
+	baseURL := c.EffectiveImageBaseURL()
+	for _, entry := range c.Image.Upstreams {
+		route := entry.normalized()
+		if route.Model != normalized {
+			continue
+		}
+		routeBase := route.BaseURL
+		if routeBase == "" {
+			routeBase = baseURL
+			if route.Protocol != ImageUpstreamProtocolOpenAI {
+				routeBase = DefaultTokenHubBaseURL
+			}
+		}
+		key := route.APIKey
+		if key == "" && routeBase == baseURL {
+			key = c.EffectiveImageAPIKey()
+		}
+		return ImageTarget{normalized, route.UpstreamModel, route.Protocol, routeBase, key}
+	}
+	if isFallback {
+		return ImageTarget{normalized, normalized, ImageUpstreamProtocolOpenAI, c.EffectiveImageFallbackBaseURL(), c.EffectiveImageFallbackAPIKey()}
+	}
+	return ImageTarget{normalized, normalized, ImageUpstreamProtocolOpenAI, baseURL, c.EffectiveImageAPIKey()}
 }
 
 func (c Config) DefaultImageModelID() string {

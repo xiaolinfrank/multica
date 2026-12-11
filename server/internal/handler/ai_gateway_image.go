@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -178,19 +180,19 @@ func (h *Handler) proxyAIGatewayImage(w http.ResponseWriter, r *http.Request, su
 
 	start := time.Now()
 	actualModel, route := model.ID, "primary"
-	endpoint, apiKey := cfg.EffectiveImageBaseURL()+suffix, cfg.EffectiveImageAPIKey()
 	fallbackOnly := cfg.HasImageFallback() && actualModel == cfg.Image.FallbackModel && !cfg.IsPrimaryImageModel(actualModel)
 	if fallbackOnly {
 		route = "fallback"
-		endpoint, apiKey = cfg.EffectiveImageFallbackBaseURL()+suffix, cfg.EffectiveImageFallbackAPIKey()
 	}
-	result := sendGatewayImage(r, svc, request, actualModel, endpoint, apiKey)
-	sameFallbackTarget := actualModel == cfg.Image.FallbackModel &&
-		cfg.EffectiveImageFallbackBaseURL() == cfg.EffectiveImageBaseURL()
+	primaryTarget := cfg.ResolveImageTarget(actualModel, fallbackOnly)
+	fallbackTarget := cfg.ResolveImageTarget(cfg.Image.FallbackModel, true)
+	result := sendGatewayImage(r, svc, request, primaryTarget, suffix)
+	sameFallbackTarget := primaryTarget.Protocol == fallbackTarget.Protocol &&
+		primaryTarget.BaseURL == fallbackTarget.BaseURL && primaryTarget.UpstreamModel == fallbackTarget.UpstreamModel
 	if !fallbackOnly && result.retryable && r.Context().Err() == nil && cfg.HasImageFallback() &&
 		!sameFallbackTarget && aigateway.NormalizeModelID(request.model) != cfg.Image.FallbackModel {
 		actualModel, route = cfg.Image.FallbackModel, "fallback"
-		result = sendGatewayImage(r, svc, request, actualModel, cfg.EffectiveImageFallbackBaseURL()+suffix, cfg.EffectiveImageFallbackAPIKey())
+		result = sendGatewayImage(r, svc, request, fallbackTarget, suffix)
 	}
 	h.recordAIGatewayUsage(userID, "image", actualModel, aigateway.Usage{}, 0, result.status, clampLatencyMs(time.Since(start)))
 	w.Header().Set("X-BayClaw-Image-Route", route)
@@ -213,6 +215,9 @@ func (h *Handler) proxyAIGatewayImage(w http.ResponseWriter, r *http.Request, su
 type gatewayImageRequest struct {
 	model       string
 	contentType string
+	object      map[string]json.RawMessage
+	boundary    string
+	raw         []byte
 	withModel   func(string) ([]byte, error)
 }
 
@@ -228,7 +233,7 @@ func parseGatewayImageRequest(contentType string, raw []byte, allowMultipart boo
 	if mediaType == "multipart/form-data" && allowMultipart && params["boundary"] != "" {
 		boundary := params["boundary"]
 		model, err := processGatewayImageParts(raw, boundary, nil, "")
-		return gatewayImageRequest{model: model, contentType: contentType, withModel: func(target string) ([]byte, error) {
+		return gatewayImageRequest{model: model, contentType: contentType, boundary: boundary, raw: raw, withModel: func(target string) ([]byte, error) {
 			if model == target {
 				return raw, nil
 			}
@@ -264,13 +269,14 @@ func parseGatewayImageRequest(contentType string, raw []byte, allowMultipart boo
 			return gatewayImageRequest{}, err
 		}
 	}
-	return gatewayImageRequest{model: model, contentType: contentType, withModel: func(target string) ([]byte, error) {
+	return gatewayImageRequest{model: model, contentType: contentType, object: object, withModel: func(target string) ([]byte, error) {
 		encoded, err := json.Marshal(target)
 		if err != nil {
 			return nil, err
 		}
-		object["model"] = encoded
-		return json.Marshal(object)
+		payload := maps.Clone(object)
+		payload["model"] = encoded
+		return json.Marshal(payload)
 	}}, nil
 }
 
@@ -329,17 +335,32 @@ type gatewayImageResult struct {
 	failure     aiGatewayErrorBody
 }
 
-func sendGatewayImage(r *http.Request, svc *aigateway.Service, request gatewayImageRequest, model, endpoint, key string) gatewayImageResult {
-	body, err := request.withModel(model)
+func sendGatewayImage(r *http.Request, svc *aigateway.Service, request gatewayImageRequest, target aigateway.ImageTarget, suffix string) gatewayImageResult {
+	switch target.Protocol {
+	case aigateway.ImageUpstreamProtocolTokenHubSI, aigateway.ImageUpstreamProtocolTokenHubHunyuan:
+		base, _ := url.Parse(target.BaseURL)
+		if target.APIKey == "" && !isTokenHubLoopbackURL(base) {
+			return imageFailure(http.StatusBadGateway, "image_upstream_auth", "upstream image authentication is not configured", true)
+		}
+		if target.Protocol == aigateway.ImageUpstreamProtocolTokenHubSI {
+			return sendTokenHubSIImage(r, svc, request, target)
+		}
+		return sendTokenHubHunyuanV35Image(r, svc, request, target)
+	}
+	body, err := request.withModel(target.UpstreamModel)
 	if err != nil {
 		return imageFailure(http.StatusBadRequest, "invalid_request", "failed to encode image request", false)
 	}
-	upstream, err := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint, bytes.NewReader(body))
+	upstream, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.BaseURL+suffix, bytes.NewReader(body))
 	if err != nil {
 		return imageTransportFailure(err, false)
 	}
-	applyUpstreamForwardHeaders(r.Header, upstream.Header, svc.Config, key, false)
+	applyUpstreamForwardHeaders(r.Header, upstream.Header, svc.Config, target.APIKey, false)
 	upstream.Header.Set("Content-Type", request.contentType)
+	return doGatewayImageRequest(svc, upstream)
+}
+
+func doGatewayImageRequest(svc *aigateway.Service, upstream *http.Request) gatewayImageResult {
 	client := svc.ImageHTTPClient
 	if client == nil {
 		client = aigateway.NewService(svc.Config).ImageHTTPClient

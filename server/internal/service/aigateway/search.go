@@ -162,6 +162,8 @@ func (c *SearchClient) searchProvider(ctx context.Context, query string, count i
 			return c.searchTavily(ctx, query, count)
 		case SearchProviderGenericHTTP:
 			return c.searchGenericHTTP(ctx, query, count)
+		case SearchProviderTencentTokenHub:
+			return c.searchTencentTokenHub(ctx, query, count)
 		}
 	}
 	return nil, &SearchError{http.StatusServiceUnavailable, "search_not_configured", "managed web search is not configured on this server"}
