@@ -1298,9 +1298,13 @@ export class UnifiedAuthManager {
     const changed = normalized !== this.activePat;
     this.activePat = normalized;
     if (!changed && !options.forceNotify) return;
+    const normalizedUserId =
+      normalized && typeof options.userId === "string" && options.userId.trim()
+        ? options.userId.trim()
+        : null;
     try {
       this.options.onAuthTokenChanged?.(normalized, {
-        userId: normalized ? options.userId ?? null : null,
+        userId: normalizedUserId,
       });
     } catch {
       // A broken observer must not break credential maintenance.

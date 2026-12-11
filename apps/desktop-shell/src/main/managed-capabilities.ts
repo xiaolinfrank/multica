@@ -1287,10 +1287,13 @@ export class ManagedCapabilitiesController {
   ): Promise<ManagedCapabilitiesSnapshot> {
     if (this.disposed) return Promise.resolve(this.getSnapshot());
     const revision = ++this.authRevision;
-    this.options.onUpdateProxyAuthToken?.(pat, { abortInFlight: pat === null || options?.abortInFlight !== false });
+    const normalizedPat = typeof pat === "string" && pat.trim() ? pat.trim() : null;
+    this.options.onUpdateProxyAuthToken?.(normalizedPat, {
+      abortInFlight: normalizedPat === null || options?.abortInFlight !== false,
+    });
     return this.runExclusive(async () => {
       await this.loadCacheOnce();
-      return this.performRefresh(options?.source ?? "auth", { pat, revision });
+      return this.performRefresh(options?.source ?? "auth", { pat: normalizedPat, revision });
     });
   }
 

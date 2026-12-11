@@ -1074,6 +1074,7 @@ export class NetdSupervisor {
     this.child = null;
     this.controlPort = null;
     this.proxyPort = null;
+    this.aiConnectionFactory = undefined;
     this.controlToken = null;
     this.activeTunnelConfig = null;
     this.canonicalHost = null;
@@ -1458,6 +1459,7 @@ export class NetdSupervisor {
     this.controlToken = token;
     this.controlPort = null;
     this.proxyPort = null;
+    this.aiConnectionFactory = undefined;
     this.updateSnapshot(
       defaultNetworkTransportSnapshot({
         state: "starting",
@@ -1532,6 +1534,7 @@ export class NetdSupervisor {
       this.child = null;
       this.controlPort = null;
       this.proxyPort = null;
+      this.aiConnectionFactory = undefined;
       void this.clearProxyEndpointFile();
       if (this.stopping || myGeneration !== this.generation) return;
       const reason = signal
@@ -1544,6 +1547,7 @@ export class NetdSupervisor {
       this.child = null;
       this.controlPort = null;
       this.proxyPort = null;
+      this.aiConnectionFactory = undefined;
       void this.clearProxyEndpointFile();
       if (this.stopping || myGeneration !== this.generation) return;
       this.handleUnexpectedExit(

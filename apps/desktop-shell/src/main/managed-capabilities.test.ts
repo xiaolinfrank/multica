@@ -951,6 +951,9 @@ describe("ManagedCapabilitiesController", () => {
     expect(onUpdateProxyAuthToken.mock.calls).toEqual([
       ["old-pat"], ["new-pat", { abortInFlight: false }],
     ]);
+
+    await controller.handleAuthChanged("   ", { abortInFlight: false, source: "auth_renew" });
+    expect(onUpdateProxyAuthToken).toHaveBeenLastCalledWith(null, { abortInFlight: true });
   });
 
   it("syncOpenClawBeforeStarStart writes config without triggering restart callback", async () => {

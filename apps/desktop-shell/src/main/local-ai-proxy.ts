@@ -8,6 +8,9 @@ import { normalizeServerUrl } from "../shared/url-protocol";
 import { createAiUpstreamAgent, defaultAiUpstreamCaCertPath } from "./ai-upstream-agent";
 
 const CONTROL_CHARACTERS = /\p{Cc}/u;
+const SYSTEM_ERROR_CODES = new Set(
+  Array.from(getSystemErrorMap().values(), ([name]) => name),
+);
 
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",
@@ -681,8 +684,8 @@ export class LocalAiProxy {
     };
     upstreamReq.setTimeout(0);
     upstreamReq.once("socket", (socket: Socket) => {
-      socket.setKeepAlive(true, 30_000);
-      socket.setNoDelay(true);
+      socket.setKeepAlive?.(true, 30_000);
+      socket.setNoDelay?.(true);
       // A tunnel can hand off TLS after TCP connects but before the handshake completes.
       if (socket instanceof TLSSocket && (socket.connecting || !socket.getCipher())) {
         socket.once("secureConnect", onConnected);
@@ -739,8 +742,12 @@ export class LocalAiProxy {
       if (wasFinished || clientRes.destroyed) return;
       if (shouldWarn) {
         // Transport errors can include peer data. Use only fixed messages and system error codes.
-        const errno = (error as NodeJS.ErrnoException).errno;
-        const code = typeof errno === "number" ? getSystemErrorMap().get(errno)?.[0] : undefined;
+        const err = error as NodeJS.ErrnoException;
+        const code = typeof err.errno === "number"
+          ? getSystemErrorMap().get(err.errno)?.[0]
+          : typeof err.code === "string" && SYSTEM_ERROR_CODES.has(err.code)
+            ? err.code
+            : undefined;
         warnUpstream(timeoutMessage ?? "Upstream request failed", code);
       }
       writeJsonError(

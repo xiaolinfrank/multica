@@ -1343,7 +1343,8 @@ function invalidateStarEntry(): void {
 function updateStarRuntimeStatus(status: StarRuntimeStatus): void {
   const previous = starStatus;
   starStatus = status;
-  if (previous.state === "running" && status.state !== "running") {
+  if (previous.state === "running" && (status.state !== "running" || status.mode !== "local" ||
+      status.instanceId !== previous.instanceId)) {
     deferredStarConfigRestart.cancel();
   }
   if (previous.state === "running" && (status.state !== "running" || status.mode !== previous.mode ||

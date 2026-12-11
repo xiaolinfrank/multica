@@ -549,6 +549,41 @@ describe("LocalAiProxy", () => {
     expect(proxy.getInFlightCount()).toBe(0);
   });
 
+  it("logs allowlisted ECONNRESET without credentials when upstream hangs up before headers", async () => {
+    const upstream = await startMockUpstream((_req, res) => {
+      res.socket?.destroy();
+    });
+    cleanups.push(upstream.close);
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    const secretPat = "mul_secret_hangup_pat";
+    proxy.setAuthToken(secretPat);
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const response = await httpJsonRequest(`${proxy.getBaseUrl()}/v1/chat/completions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${proxy.getLocalToken()}` },
+      });
+      expect(response.status).toBe(502);
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[desktop-shell] Local AI proxy upstream failure",
+        expect.objectContaining({
+          pathname: "/v1/chat/completions",
+          headersReceived: false,
+          code: "ECONNRESET",
+          message: "Upstream request failed",
+        }),
+      );
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(secretPat);
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(proxy.getLocalToken());
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it("requires loopback auth for speech and forwards audio bytes and metadata", async () => {
     const audio = Buffer.from([0xff, 0xfb, 0x80, 0x00, 0xfe]);
     const upstream = await startMockUpstream((_req, res) => {
