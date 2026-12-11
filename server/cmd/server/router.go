@@ -2411,13 +2411,17 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.With(handler.RequireHumanActor).Post("/api/local-dashboard", h.OpenLocalDashboard)
 
 		// Managed AI gateway control plane (LLM/embedding proxy, managed web
-		// search, per-user usage ledger). Accepts human browser sessions and
+		// search and image generation, per-user usage ledger). Accepts human browser sessions and
 		// device PATs (mul_), while RequireHumanActor rejects mat_ task tokens.
 		r.Route("/api/ai", func(r chi.Router) {
 			r.Use(handler.RequireHumanActor)
 			r.Get("/usage/me", h.GetMyAIGatewayUsage)
 			r.Post("/search", h.AIGatewaySearch)
+			r.Get("/search/health", h.AIGatewaySearchHealth)
 			r.Route("/v1", func(r chi.Router) {
+				r.Post("/images/generations", h.AIGatewayImageGenerations)
+				r.Post("/images/edits", h.AIGatewayImageEdits)
+				r.Get("/images/health", h.AIGatewayImageHealth)
 				r.Get("/models", h.AIGatewayListModels)
 				r.Get("/asr/stream", h.AIGatewayASRStream)
 				r.Post("/audio/speech", h.AIGatewaySpeech)

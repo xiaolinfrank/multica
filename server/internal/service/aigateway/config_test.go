@@ -4,6 +4,34 @@ import (
 	"testing"
 )
 
+func TestSearchProviderConfig(t *testing.T) {
+	env := map[string]string{
+		"AI_GATEWAY_ENABLED": "true", "AI_GATEWAY_SEARCH_PROVIDER": " Magpie ",
+		"AI_GATEWAY_LLM_BASE_URL": "https://example.test/custom/v1/", "AI_GATEWAY_LLM_API_KEY": " test-llm-key ",
+		"AI_GATEWAY_SEARCH_FALLBACK_PROVIDER": "tavily", "AI_GATEWAY_SEARCH_FALLBACK_API_KEY": "test-fallback-key",
+	}
+	getenv := func(key string) string { return env[key] }
+	cfg, err := LoadConfig(getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.WebSearchEnabled() || !cfg.HasSearchFallback() || cfg.EffectiveSearchEndpoint() != "https://example.test/custom/mcp/magpie/web-search" || cfg.EffectiveSearchAPIKey() != "test-llm-key" {
+		t.Fatal("expected Magpie endpoint and key derived from LLM config, with Tavily fallback")
+	}
+	cfg.SearchEndpoint, cfg.SearchAPIKey = "https://example.test/search", "test-search-key"
+	if cfg.EffectiveSearchEndpoint() != cfg.SearchEndpoint || cfg.EffectiveSearchAPIKey() != cfg.SearchAPIKey {
+		t.Fatal("explicit search endpoint and key should take precedence")
+	}
+	cfg.SearchProvider = ""
+	if !cfg.WebSearchEnabled() || cfg.searchFallbackConfig().EffectiveSearchEndpoint() != defaultTavilyEndpoint {
+		t.Fatal("expected fallback-only search to be enabled")
+	}
+	env["AI_GATEWAY_SEARCH_FALLBACK_PROVIDER"] = "unsupported"
+	if _, err := LoadConfig(getenv); err == nil {
+		t.Fatal("expected invalid fallback provider to be rejected")
+	}
+}
+
 func TestLoadConfig_Defaults(t *testing.T) {
 	cfg, err := LoadConfig(func(string) string { return "" })
 	if err != nil {

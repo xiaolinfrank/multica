@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -44,10 +45,13 @@ type SearchResultItem struct {
 
 // SearchResponse is the normalized output of POST /api/ai/search.
 type SearchResponse struct {
-	Provider string             `json:"provider"`
-	Count    int                `json:"count"`
-	TookMs   int64              `json:"tookMs"`
-	Results  []SearchResultItem `json:"results"`
+	Provider         string             `json:"provider"`
+	Count            int                `json:"count"`
+	TookMs           int64              `json:"tookMs"`
+	Results          []SearchResultItem `json:"results"`
+	Route            string             `json:"route,omitempty"`
+	FallbackUsed     bool               `json:"fallbackUsed,omitempty"`
+	UpstreamProvider string             `json:"-"`
 }
 
 // SearchError describes a structured failure from validation or upstream search.
@@ -97,9 +101,11 @@ func NewSearchClient(cfg Config, httpClient *http.Client) *SearchClient {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: DefaultSearchTimeout}
 	}
+	client := *httpClient
+	client.CheckRedirect = rejectUpstreamRedirect
 	return &SearchClient{
 		cfg:        cfg,
-		httpClient: httpClient,
+		httpClient: &client,
 	}
 }
 
@@ -112,19 +118,21 @@ func (c *SearchClient) Search(ctx context.Context, req SearchRequest) (SearchRes
 	}
 	start := time.Now()
 
-	var rawItems []rawSearchItem
-	switch c.cfg.SearchProvider {
-	case SearchProviderAliyunOpenSearch:
-		rawItems, err = c.searchAliyunOpenSearch(ctx, query, count)
-	case SearchProviderTavily:
-		rawItems, err = c.searchTavily(ctx, query, count)
-	case SearchProviderGenericHTTP:
-		rawItems, err = c.searchGenericHTTP(ctx, query, count)
-	default:
-		return SearchResponse{}, &SearchError{
-			StatusCode: http.StatusServiceUnavailable,
-			Code:       "search_not_configured",
-			Message:    "managed web search is not configured on this server",
+	route := "primary"
+	provider := c.cfg.SearchProvider
+	rawItems, err := c.searchProvider(ctx, query, count)
+	var primaryErr *SearchError
+	if errors.As(err, &primaryErr) && (strings.HasPrefix(primaryErr.Code, "search_upstream_") || primaryErr.Code == "search_not_configured") && ctx.Err() == nil && c.cfg.HasSearchFallback() {
+		fallback := SearchClient{cfg: c.cfg.searchFallbackConfig(), httpClient: c.httpClient}
+		route, provider = "fallback", fallback.cfg.SearchProvider
+		rawItems, err = fallback.searchProvider(ctx, query, count)
+		if err != nil {
+			var fallbackErr *SearchError
+			if errors.As(err, &fallbackErr) {
+				return SearchResponse{}, &SearchError{fallbackErr.StatusCode, "search_fallback_failed",
+					fmt.Sprintf("primary and fallback search failed (%s, %s)", primaryErr.Code, fallbackErr.Code)}
+			}
+			return SearchResponse{}, &SearchError{http.StatusBadGateway, "search_fallback_failed", "primary and fallback search failed"}
 		}
 	}
 	if err != nil {
@@ -133,11 +141,30 @@ func (c *SearchClient) Search(ctx context.Context, req SearchRequest) (SearchRes
 
 	results := normalizeSearchResults(rawItems, count)
 	return SearchResponse{
-		Provider: managedSearchProviderName,
-		Count:    len(results),
-		TookMs:   time.Since(start).Milliseconds(),
-		Results:  results,
+		Provider:         managedSearchProviderName,
+		Count:            len(results),
+		TookMs:           time.Since(start).Milliseconds(),
+		Results:          results,
+		Route:            route,
+		FallbackUsed:     route == "fallback",
+		UpstreamProvider: provider,
 	}, nil
+}
+
+func (c *SearchClient) searchProvider(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
+	if c.cfg.searchConfigured() {
+		switch c.cfg.SearchProvider {
+		case SearchProviderMagpie:
+			return c.searchMagpie(ctx, query, count)
+		case SearchProviderAliyunOpenSearch:
+			return c.searchAliyunOpenSearch(ctx, query, count)
+		case SearchProviderTavily:
+			return c.searchTavily(ctx, query, count)
+		case SearchProviderGenericHTTP:
+			return c.searchGenericHTTP(ctx, query, count)
+		}
+	}
+	return nil, &SearchError{http.StatusServiceUnavailable, "search_not_configured", "managed web search is not configured on this server"}
 }
 
 type rawSearchItem struct {
@@ -177,7 +204,7 @@ func (c *SearchClient) searchAliyunOpenSearch(ctx context.Context, query string,
 	var parsed struct {
 		Code    any    `json:"code"`
 		Message string `json:"message"`
-		Result  struct {
+		Result  *struct {
 			SearchResult []struct {
 				Title         string `json:"title"`
 				Link          string `json:"link"`
@@ -196,11 +223,14 @@ func (c *SearchClient) searchAliyunOpenSearch(ctx context.Context, query string,
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, &SearchError{
-			StatusCode: http.StatusBadGateway,
-			Code:       "search_upstream_invalid",
-			Message:    "failed to decode upstream search response",
+		return nil, invalidSearchReply()
+	}
+	if parsed.Result == nil {
+		if parsed.Code != nil || parsed.Message != "" {
+			code, _ := strconv.Atoi(formatAnyTimestamp(parsed.Code))
+			return nil, classifySearchFailure(code, parsed.Message)
 		}
+		return nil, invalidSearchReply()
 	}
 
 	items := make([]rawSearchItem, 0, len(parsed.Result.SearchResult))
@@ -231,10 +261,7 @@ func (c *SearchClient) searchAliyunOpenSearch(ctx context.Context, query string,
 }
 
 func (c *SearchClient) searchTavily(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
-	endpoint := c.cfg.SearchEndpoint
-	if endpoint == "" {
-		endpoint = defaultTavilyEndpoint
-	}
+	endpoint := c.cfg.EffectiveSearchEndpoint()
 	payload := map[string]any{
 		"query":        query,
 		"max_results":  count,
@@ -262,11 +289,7 @@ func (c *SearchClient) searchTavily(ctx context.Context, query string, count int
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, &SearchError{
-			StatusCode: http.StatusBadGateway,
-			Code:       "search_upstream_invalid",
-			Message:    "failed to decode upstream search response",
-		}
+		return nil, invalidSearchReply()
 	}
 
 	items := make([]rawSearchItem, 0, len(parsed.Results))
@@ -303,41 +326,18 @@ func (c *SearchClient) searchGenericHTTP(ctx context.Context, query string, coun
 		return nil, err
 	}
 
-	var parsed struct {
-		Results []struct {
-			Title     string `json:"title"`
-			URL       string `json:"url"`
-			Link      string `json:"link"`
-			Snippet   string `json:"snippet"`
-			Content   string `json:"content"`
-			Summary   string `json:"summary"`
-			Published string `json:"published"`
-			SiteName  string `json:"siteName"`
-			SiteSnake string `json:"site_name"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, &SearchError{
-			StatusCode: http.StatusBadGateway,
-			Code:       "search_upstream_invalid",
-			Message:    "failed to decode upstream search response",
-		}
-	}
-
-	items := make([]rawSearchItem, 0, len(parsed.Results))
-	for _, r := range parsed.Results {
-		items = append(items, rawSearchItem{
-			Title:     r.Title,
-			URL:       firstNonEmpty(r.URL, r.Link),
-			Snippet:   firstNonEmpty(r.Snippet, r.Summary, r.Content),
-			Published: r.Published,
-			SiteName:  firstNonEmpty(r.SiteName, r.SiteSnake),
-		})
+	items, ok := decodeSearchItems(bytes.TrimSpace(body))
+	if !ok {
+		return nil, invalidSearchReply()
 	}
 	return items, nil
 }
 
 func (c *SearchClient) postJSON(ctx context.Context, endpoint string, payload any, headers map[string]string) ([]byte, error) {
+	return c.postSearch(ctx, endpoint, payload, headers, readSearchBody)
+}
+
+func (c *SearchClient) postSearch(ctx context.Context, endpoint string, payload any, headers map[string]string, readBody func(*http.Response) ([]byte, error)) ([]byte, error) {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return nil, &SearchError{
@@ -359,38 +359,20 @@ func (c *SearchClient) postJSON(ctx context.Context, endpoint string, payload an
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
+	if c.cfg.UpstreamUserAgent != "" {
+		req.Header.Set("User-Agent", c.cfg.UpstreamUserAgent)
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, &SearchError{
-				StatusCode: http.StatusGatewayTimeout,
-				Code:       "search_upstream_timeout",
-				Message:    "upstream search request timed out",
-			}
-		}
-		return nil, &SearchError{
-			StatusCode: http.StatusBadGateway,
-			Code:       "search_upstream_error",
-			Message:    "upstream search request failed",
-		}
+		return nil, searchTransportError(err)
 	}
 	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSearchResponseBytes+1))
-	if err != nil {
-		return nil, &SearchError{
-			StatusCode: http.StatusBadGateway,
-			Code:       "search_upstream_error",
-			Message:    "failed to read upstream search response",
-		}
-	}
-	if len(body) > maxSearchResponseBytes {
-		return nil, &SearchError{
-			StatusCode: http.StatusBadGateway,
-			Code:       "search_upstream_too_large",
-			Message:    "upstream search response exceeded maximum allowed size",
-		}
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, searchUpstreamAuthError()
+	case http.StatusTooManyRequests:
+		return nil, searchUpstreamQuotaError()
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, &SearchError{
@@ -399,7 +381,42 @@ func (c *SearchClient) postJSON(ctx context.Context, endpoint string, payload an
 			Message:    fmt.Sprintf("upstream search provider returned HTTP %d", resp.StatusCode),
 		}
 	}
+	return readBody(resp)
+}
+
+func readSearchBody(resp *http.Response) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSearchResponseBytes+1))
+	if err != nil {
+		return nil, searchTransportError(err)
+	}
+	if len(body) > maxSearchResponseBytes {
+		return nil, &SearchError{
+			StatusCode: http.StatusBadGateway,
+			Code:       "search_upstream_too_large",
+			Message:    "upstream search response exceeded maximum allowed size",
+		}
+	}
 	return body, nil
+}
+
+func invalidSearchReply() *SearchError {
+	return &SearchError{http.StatusBadGateway, "search_upstream_invalid", "failed to decode upstream search response"}
+}
+
+func searchTransportError(err error) *SearchError {
+	var netErr net.Error
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return &SearchError{http.StatusGatewayTimeout, "search_upstream_timeout", "upstream search request timed out"}
+	}
+	return &SearchError{http.StatusBadGateway, "search_upstream_error", "upstream search request failed"}
+}
+
+func searchUpstreamAuthError() *SearchError {
+	return &SearchError{http.StatusBadGateway, "search_upstream_auth", "upstream search authentication failed"}
+}
+
+func searchUpstreamQuotaError() *SearchError {
+	return &SearchError{http.StatusTooManyRequests, "search_upstream_quota", "upstream search quota or rate limit exceeded"}
 }
 
 func normalizeSearchResults(raw []rawSearchItem, limit int) []SearchResultItem {

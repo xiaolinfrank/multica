@@ -24,6 +24,7 @@ const (
 )
 
 const (
+	SearchProviderMagpie           = "magpie"
 	SearchProviderAliyunOpenSearch = "aliyun-opensearch"
 	SearchProviderTavily           = "tavily"
 	SearchProviderGenericHTTP      = "generic-http"
@@ -54,28 +55,32 @@ type ManagedModel struct {
 
 // Config is the immutable server-side configuration for the managed AI gateway.
 type Config struct {
-	Enabled              bool
-	LLMBaseURL           string
-	LLMAPIKey            string
-	LLMModels            []ModelDescriptor
-	UpstreamUserAgent    string
-	UpstreamHeaders      map[string]string
-	EmbeddingBaseURL     string
-	EmbeddingAPIKey      string
-	EmbeddingModel       string
-	EmbeddingDimensions  int
-	SearchProvider       string
-	SearchEndpoint       string
-	SearchAPIKey         string
-	SearchWorkspace      string
-	SearchServiceID      string
-	SearchContentType    string
-	SearchWay            string
-	DefaultDailyTokens   int64
-	DefaultDailySearches int
-	AdminEmails          []string
-	ASR                  ASRConfig
-	TTS                  TTSConfig
+	Enabled                bool
+	LLMBaseURL             string
+	LLMAPIKey              string
+	LLMModels              []ModelDescriptor
+	UpstreamUserAgent      string
+	UpstreamHeaders        map[string]string
+	EmbeddingBaseURL       string
+	EmbeddingAPIKey        string
+	EmbeddingModel         string
+	EmbeddingDimensions    int
+	SearchProvider         string
+	SearchEndpoint         string
+	SearchAPIKey           string
+	SearchFallbackProvider string
+	SearchFallbackEndpoint string
+	SearchFallbackAPIKey   string `json:"-"`
+	SearchWorkspace        string
+	SearchServiceID        string
+	SearchContentType      string
+	SearchWay              string
+	DefaultDailyTokens     int64
+	DefaultDailySearches   int
+	AdminEmails            []string
+	ASR                    ASRConfig
+	TTS                    TTSConfig
+	Image                  ImageConfig
 }
 
 // LoadConfigFromEnv loads AI gateway config from process environment variables.
@@ -93,26 +98,34 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	image, err := loadImageConfig(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
-		ASR:                  asr,
-		TTS:                  tts,
-		Enabled:              parseBoolEnv(getenv("AI_GATEWAY_ENABLED")),
-		LLMBaseURL:           strings.TrimRight(strings.TrimSpace(getenv("AI_GATEWAY_LLM_BASE_URL")), "/"),
-		LLMAPIKey:            strings.TrimSpace(getenv("AI_GATEWAY_LLM_API_KEY")),
-		UpstreamUserAgent:    strings.TrimSpace(getenv("AI_GATEWAY_UPSTREAM_USER_AGENT")),
-		EmbeddingBaseURL:     strings.TrimRight(strings.TrimSpace(getenv("AI_GATEWAY_EMBEDDING_BASE_URL")), "/"),
-		EmbeddingAPIKey:      strings.TrimSpace(getenv("AI_GATEWAY_EMBEDDING_API_KEY")),
-		EmbeddingModel:       NormalizeModelID(getenv("AI_GATEWAY_EMBEDDING_MODEL")),
-		SearchProvider:       strings.ToLower(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_PROVIDER"))),
-		SearchEndpoint:       strings.TrimRight(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_ENDPOINT")), "/"),
-		SearchAPIKey:         strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_API_KEY")),
-		SearchWorkspace:      defaultIfEmpty(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_WORKSPACE")), DefaultSearchWorkspace),
-		SearchServiceID:      defaultIfEmpty(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_SERVICE_ID")), DefaultSearchServiceID),
-		SearchContentType:    normalizeSearchContentType(getenv("AI_GATEWAY_SEARCH_CONTENT_TYPE")),
-		SearchWay:            normalizeSearchWay(getenv("AI_GATEWAY_SEARCH_WAY")),
-		DefaultDailyTokens:   DefaultDailyTokens,
-		DefaultDailySearches: DefaultDailySearches,
-		AdminEmails:          parseEmailList(getenv("AI_GATEWAY_ADMIN_EMAILS")),
+		ASR:                    asr,
+		TTS:                    tts,
+		Image:                  image,
+		Enabled:                parseBoolEnv(getenv("AI_GATEWAY_ENABLED")),
+		LLMBaseURL:             strings.TrimRight(strings.TrimSpace(getenv("AI_GATEWAY_LLM_BASE_URL")), "/"),
+		LLMAPIKey:              strings.TrimSpace(getenv("AI_GATEWAY_LLM_API_KEY")),
+		UpstreamUserAgent:      strings.TrimSpace(getenv("AI_GATEWAY_UPSTREAM_USER_AGENT")),
+		EmbeddingBaseURL:       strings.TrimRight(strings.TrimSpace(getenv("AI_GATEWAY_EMBEDDING_BASE_URL")), "/"),
+		EmbeddingAPIKey:        strings.TrimSpace(getenv("AI_GATEWAY_EMBEDDING_API_KEY")),
+		EmbeddingModel:         NormalizeModelID(getenv("AI_GATEWAY_EMBEDDING_MODEL")),
+		SearchProvider:         strings.ToLower(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_PROVIDER"))),
+		SearchEndpoint:         strings.TrimRight(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_ENDPOINT")), "/"),
+		SearchAPIKey:           strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_API_KEY")),
+		SearchFallbackProvider: strings.ToLower(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_FALLBACK_PROVIDER"))),
+		SearchFallbackEndpoint: strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_FALLBACK_ENDPOINT")),
+		SearchFallbackAPIKey:   strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_FALLBACK_API_KEY")),
+		SearchWorkspace:        defaultIfEmpty(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_WORKSPACE")), DefaultSearchWorkspace),
+		SearchServiceID:        defaultIfEmpty(strings.TrimSpace(getenv("AI_GATEWAY_SEARCH_SERVICE_ID")), DefaultSearchServiceID),
+		SearchContentType:      normalizeSearchContentType(getenv("AI_GATEWAY_SEARCH_CONTENT_TYPE")),
+		SearchWay:              normalizeSearchWay(getenv("AI_GATEWAY_SEARCH_WAY")),
+		DefaultDailyTokens:     DefaultDailyTokens,
+		DefaultDailySearches:   DefaultDailySearches,
+		AdminEmails:            parseEmailList(getenv("AI_GATEWAY_ADMIN_EMAILS")),
 	}
 
 	if rawModels := strings.TrimSpace(getenv("AI_GATEWAY_LLM_MODELS_JSON")); rawModels != "" {
@@ -163,10 +176,11 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		cfg.DefaultDailySearches = v
 	}
 
-	switch cfg.SearchProvider {
-	case "", SearchProviderAliyunOpenSearch, SearchProviderTavily, SearchProviderGenericHTTP:
-	default:
+	if cfg.SearchProvider != "" && !validSearchProvider(cfg.SearchProvider) {
 		return Config{}, fmt.Errorf("unsupported AI_GATEWAY_SEARCH_PROVIDER %q", cfg.SearchProvider)
+	}
+	if cfg.SearchFallbackProvider != "" && !validSearchProvider(cfg.SearchFallbackProvider) {
+		return Config{}, fmt.Errorf("unsupported AI_GATEWAY_SEARCH_FALLBACK_PROVIDER %q", cfg.SearchFallbackProvider)
 	}
 
 	return cfg, nil
@@ -200,19 +214,65 @@ func (c Config) EmbeddingEnabled() bool {
 
 // WebSearchEnabled reports whether managed web search is enabled and configured.
 func (c Config) WebSearchEnabled() bool {
-	if !c.Enabled {
+	return c.Enabled && (c.searchConfigured() || c.HasSearchFallback())
+}
+
+func validSearchProvider(provider string) bool {
+	switch provider {
+	case SearchProviderMagpie, SearchProviderAliyunOpenSearch, SearchProviderTavily, SearchProviderGenericHTTP:
+		return true
+	default:
 		return false
 	}
+}
+
+func (c Config) EffectiveSearchEndpoint() string {
+	if endpoint := strings.TrimSpace(c.SearchEndpoint); endpoint != "" {
+		return endpoint
+	}
+	switch c.SearchProvider {
+	case SearchProviderMagpie:
+		if base := strings.TrimRight(strings.TrimSpace(c.LLMBaseURL), "/"); base != "" {
+			return strings.TrimSuffix(base, "/v1") + "/mcp/magpie/web-search"
+		}
+	case SearchProviderTavily:
+		return defaultTavilyEndpoint
+	}
+	return ""
+}
+
+func (c Config) EffectiveSearchAPIKey() string {
+	if key := strings.TrimSpace(c.SearchAPIKey); key != "" {
+		return key
+	}
+	if c.SearchProvider == SearchProviderMagpie {
+		return strings.TrimSpace(c.LLMAPIKey)
+	}
+	return ""
+}
+
+func (c Config) searchConfigured() bool {
 	switch strings.ToLower(strings.TrimSpace(c.SearchProvider)) {
 	case SearchProviderAliyunOpenSearch:
 		return strings.TrimSpace(c.SearchEndpoint) != "" && strings.TrimSpace(c.SearchAPIKey) != ""
 	case SearchProviderTavily:
 		return strings.TrimSpace(c.SearchAPIKey) != "" || strings.TrimSpace(c.SearchEndpoint) != ""
-	case SearchProviderGenericHTTP:
-		return strings.TrimSpace(c.SearchEndpoint) != ""
+	case SearchProviderGenericHTTP, SearchProviderMagpie:
+		return c.EffectiveSearchEndpoint() != ""
 	default:
 		return false
 	}
+}
+
+func (c Config) searchFallbackConfig() Config {
+	c.SearchProvider = strings.ToLower(strings.TrimSpace(c.SearchFallbackProvider))
+	c.SearchEndpoint = strings.TrimSpace(c.SearchFallbackEndpoint)
+	c.SearchAPIKey = strings.TrimSpace(c.SearchFallbackAPIKey)
+	return c
+}
+
+func (c Config) HasSearchFallback() bool {
+	return c.searchFallbackConfig().searchConfigured()
 }
 
 // IsAdminEmail reports whether email is authorized for AI gateway admin APIs.
@@ -232,12 +292,13 @@ func (c Config) IsAdminEmail(email string) bool {
 
 // Service bundles AI gateway configuration and outbound HTTP clients.
 type Service struct {
-	Config        Config
-	LLMHTTPClient *http.Client
-	SearchClient  *SearchClient
-	ttsHTTPClient *http.Client
-	ttsCache      *ttsAudioCache
-	Now           func() time.Time
+	Config          Config
+	LLMHTTPClient   *http.Client
+	SearchClient    *SearchClient
+	ImageHTTPClient *http.Client
+	ttsHTTPClient   *http.Client
+	ttsCache        *ttsAudioCache
+	Now             func() time.Time
 }
 
 // NewService builds a ready-to-use AI gateway service from cfg.
@@ -262,6 +323,7 @@ func NewService(cfg Config) *Service {
 	cfg.LLMModels = normalizeModelDescriptors(cfg.LLMModels)
 	cfg.ASR = cfg.ASR.withDefaults()
 	cfg.TTS = cfg.TTS.withDefaults()
+	cfg.Image = cfg.Image.withDefaults()
 
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -292,6 +354,11 @@ func NewService(cfg Config) *Service {
 		Config:        cfg,
 		LLMHTTPClient: llmClient,
 		SearchClient:  NewSearchClient(cfg, searchHTTPClient),
+		ImageHTTPClient: &http.Client{
+			Transport:     transport,
+			Timeout:       time.Duration(cfg.Image.TimeoutSeconds) * time.Second,
+			CheckRedirect: rejectUpstreamRedirect,
+		},
 		ttsHTTPClient: &http.Client{
 			Transport: transport,
 			Timeout:   time.Duration(cfg.TTS.TimeoutSeconds) * time.Second,
@@ -302,6 +369,10 @@ func NewService(cfg Config) *Service {
 		ttsCache: newTTSAudioCache(ttsCacheMaxEntries, ttsCacheMaxBytes),
 		Now:      time.Now,
 	}
+}
+
+func rejectUpstreamRedirect(_ *http.Request, _ []*http.Request) error {
+	return http.ErrUseLastResponse
 }
 
 // CurrentTime returns the current UTC time using the service clock.

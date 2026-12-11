@@ -161,6 +161,7 @@ type desktopManagedEndpoints struct {
 	EmbeddingBasePath string `json:"embeddingBasePath"`
 	SearchPath        string `json:"searchPath"`
 	UsagePath         string `json:"usagePath"`
+	ImageBasePath     string `json:"imageBasePath,omitempty"`
 }
 
 type desktopManagedLLMConfig struct {
@@ -176,8 +177,21 @@ type desktopManagedEmbeddingConfig struct {
 }
 
 type desktopManagedWebSearchConfig struct {
-	Enabled  bool   `json:"enabled"`
-	Provider string `json:"provider"`
+	Enabled            bool   `json:"enabled"`
+	Provider           string `json:"provider"`
+	Upstream           string `json:"upstream,omitempty"`
+	FallbackConfigured bool   `json:"fallbackConfigured,omitempty"`
+}
+
+type desktopManagedImageGenConfig struct {
+	Enabled            bool                             `json:"enabled"`
+	DefaultModel       string                           `json:"defaultModel"`
+	Models             []aigateway.ImageModelDescriptor `json:"models"`
+	Defaults           aigateway.ImageDefaults          `json:"defaults"`
+	FallbackConfigured bool                             `json:"fallbackConfigured"`
+	FallbackModel      string                           `json:"fallbackModel,omitempty"`
+	DailyLimit         int                              `json:"dailyLimit"`
+	UsedToday          int64                            `json:"usedToday"`
 }
 
 type desktopManagedASRConfig struct {
@@ -199,6 +213,8 @@ type desktopManagedQuotaSummary struct {
 	UsedTokensToday   int64 `json:"usedTokensToday"`
 	DailySearchLimit  int   `json:"dailySearchLimit"`
 	UsedSearchesToday int64 `json:"usedSearchesToday"`
+	DailyImageLimit   int   `json:"dailyImageLimit"`
+	UsedImagesToday   int64 `json:"usedImagesToday"`
 }
 
 type desktopManagedConfigResponse struct {
@@ -210,6 +226,7 @@ type desktopManagedConfigResponse struct {
 	LLM            desktopManagedLLMConfig       `json:"llm"`
 	Embedding      desktopManagedEmbeddingConfig `json:"embedding"`
 	WebSearch      desktopManagedWebSearchConfig `json:"webSearch"`
+	ImageGen       desktopManagedImageGenConfig  `json:"imageGen"`
 	ASR            desktopManagedASRConfig       `json:"asr"`
 	TTS            desktopManagedTTSConfig       `json:"tts"`
 	Quota          desktopManagedQuotaSummary    `json:"quota"`
@@ -227,6 +244,11 @@ func (c desktopManagedTTSConfig) forRevision() desktopManagedTTSConfig {
 	return c
 }
 
+func (c desktopManagedImageGenConfig) forRevision() desktopManagedImageGenConfig {
+	c.UsedToday = 0
+	return c
+}
+
 type desktopManagedPolicyRevisionInput struct {
 	SchemaVersion    int                           `json:"schemaVersion"`
 	Enabled          bool                          `json:"enabled"`
@@ -235,6 +257,7 @@ type desktopManagedPolicyRevisionInput struct {
 	LLM              desktopManagedLLMConfig       `json:"llm"`
 	Embedding        desktopManagedEmbeddingConfig `json:"embedding"`
 	WebSearch        desktopManagedWebSearchConfig `json:"webSearch"`
+	ImageGen         desktopManagedImageGenConfig  `json:"imageGen"`
 	ASR              desktopManagedASRConfig       `json:"asr"`
 	TTS              desktopManagedTTSConfig       `json:"tts"`
 	DailyTokenLimit  int64                         `json:"dailyTokenLimit"`
@@ -257,6 +280,7 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 		EmbeddingBasePath: "/api/ai/v1",
 		SearchPath:        "/api/ai/search",
 		UsagePath:         "/api/ai/usage/me",
+		ImageBasePath:     "/api/ai/v1",
 	}
 
 	svc := h.aiGatewayService()
@@ -267,6 +291,13 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 	tts := desktopManagedTTSConfig{
 		Voice:      svc.Config.TTS.Voice,
 		DailyChars: svc.Config.TTS.DailyChars,
+	}
+	webSearch := desktopManagedWebSearchConfig{
+		Provider: "managed", Upstream: svc.Config.SearchProvider, FallbackConfigured: svc.Config.HasSearchFallback(),
+	}
+	image := desktopManagedImageGenConfig{
+		Models: []aigateway.ImageModelDescriptor{}, Defaults: svc.Config.Image.Defaults, DailyLimit: svc.Config.Image.DailyLimit,
+		FallbackConfigured: svc.Config.HasImageFallback(), FallbackModel: svc.Config.Image.FallbackModel,
 	}
 	if !svc.Config.Enabled {
 		resp := desktopManagedConfigResponse{
@@ -284,13 +315,11 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 				Model:      "",
 				Dimensions: 0,
 			},
-			WebSearch: desktopManagedWebSearchConfig{
-				Enabled:  false,
-				Provider: "managed",
-			},
-			ASR:   asr,
-			TTS:   tts,
-			Quota: desktopManagedQuotaSummary{},
+			WebSearch: webSearch,
+			ImageGen:  image,
+			ASR:       asr,
+			TTS:       tts,
+			Quota:     desktopManagedQuotaSummary{DailyImageLimit: image.DailyLimit},
 		}
 		resp.PolicyRevision = aigateway.ComputePolicyRevision(desktopManagedPolicyRevisionInput{
 			SchemaVersion: resp.SchemaVersion,
@@ -300,6 +329,7 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 			LLM:           resp.LLM,
 			Embedding:     resp.Embedding,
 			WebSearch:     resp.WebSearch,
+			ImageGen:      resp.ImageGen.forRevision(),
 			ASR:           resp.ASR.forRevision(),
 			TTS:           resp.TTS.forRevision(),
 		})
@@ -336,7 +366,19 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 		embeddingDimensions = svc.Config.EmbeddingDimensions
 	}
 
-	webSearchEnabled := svc.Config.WebSearchEnabled() && eff.UserEnabled
+	webSearch.Enabled = svc.Config.WebSearchEnabled() && eff.UserEnabled
+	image.Enabled = svc.Config.ImageEnabled() && eff.UserEnabled
+	if image.Enabled {
+		image.DefaultModel = svc.Config.DefaultImageModelID()
+		image.Models = svc.Config.Image.Models
+	}
+	if svc.Config.ImageEnabled() {
+		image.UsedToday, err = h.loadImageUsage(r.Context(), userID, aigateway.DayStart(svc.CurrentTime()))
+		if err != nil {
+			writeAIGatewayError(w, http.StatusInternalServerError, "usage_lookup_failed", "failed to load image usage")
+			return
+		}
+	}
 	if svc.Config.ASREnabled() {
 		asr.Enabled = eff.UserEnabled
 		usedMS, err := h.loadASRUsage(r.Context(), userID, aigateway.DayStart(svc.CurrentTime()))
@@ -370,17 +412,17 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 			Model:      embeddingModel,
 			Dimensions: embeddingDimensions,
 		},
-		WebSearch: desktopManagedWebSearchConfig{
-			Enabled:  webSearchEnabled,
-			Provider: "managed",
-		},
-		ASR: asr,
-		TTS: tts,
+		WebSearch: webSearch,
+		ImageGen:  image,
+		ASR:       asr,
+		TTS:       tts,
 		Quota: desktopManagedQuotaSummary{
 			DailyTokenLimit:   eff.DailyTokenLimit,
 			UsedTokensToday:   today.TotalTokens,
 			DailySearchLimit:  eff.DailySearchLimit,
 			UsedSearchesToday: today.SearchCount,
+			DailyImageLimit:   image.DailyLimit,
+			UsedImagesToday:   image.UsedToday,
 		},
 	}
 	resp.PolicyRevision = aigateway.ComputePolicyRevision(desktopManagedPolicyRevisionInput{
@@ -391,6 +433,7 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 		LLM:              resp.LLM,
 		Embedding:        resp.Embedding,
 		WebSearch:        resp.WebSearch,
+		ImageGen:         resp.ImageGen.forRevision(),
 		ASR:              resp.ASR.forRevision(),
 		TTS:              resp.TTS.forRevision(),
 		DailyTokenLimit:  eff.DailyTokenLimit,
@@ -789,7 +832,43 @@ func (h *Handler) AIGatewaySearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.recordAIGatewayUsage(userID, "search", svc.Config.SearchProvider, aigateway.Usage{}, 1, http.StatusOK, latency)
+	h.recordAIGatewayUsage(userID, "search", resp.UpstreamProvider, aigateway.Usage{}, 1, http.StatusOK, latency)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) AIGatewaySearchHealth(w http.ResponseWriter, r *http.Request) {
+	setDesktopSessionNoStoreHeaders(w)
+	userID, ok := h.requireAIGatewayUser(w, r)
+	if !ok {
+		return
+	}
+	svc := h.aiGatewayService()
+	resp := struct {
+		Enabled            bool   `json:"enabled"`
+		Provider           string `json:"provider"`
+		Upstream           string `json:"upstream,omitempty"`
+		FallbackConfigured bool   `json:"fallbackConfigured"`
+		DailyLimit         int    `json:"dailyLimit"`
+		UsedToday          int64  `json:"usedToday"`
+	}{
+		Provider: "managed", Upstream: svc.Config.SearchProvider, FallbackConfigured: svc.Config.HasSearchFallback(),
+		DailyLimit: svc.Config.DefaultDailySearches,
+	}
+	if svc.Config.Enabled {
+		eff, err := h.resolveEffectiveAIGatewayPolicy(r.Context(), svc, userID)
+		if err != nil {
+			writeAIGatewayError(w, http.StatusInternalServerError, "policy_lookup_failed", "failed to load AI gateway policy")
+			return
+		}
+		usage, err := h.loadUserTodayUsage(r.Context(), svc, userID)
+		if err != nil {
+			writeAIGatewayError(w, http.StatusInternalServerError, "usage_lookup_failed", "failed to load search usage")
+			return
+		}
+		resp.Enabled = svc.Config.WebSearchEnabled() && eff.UserEnabled
+		resp.DailyLimit = eff.DailySearchLimit
+		resp.UsedToday = usage.SearchCount
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -888,6 +967,11 @@ func (h *Handler) GetMyAIGatewayUsage(w http.ResponseWriter, r *http.Request) {
 			RequestCount:     row.RequestCount,
 		})
 	}
+	usedImages, err := h.loadImageUsage(r.Context(), userID, todaySince.Time)
+	if err != nil {
+		writeAIGatewayError(w, http.StatusInternalServerError, "usage_lookup_failed", "failed to load image usage")
+		return
+	}
 
 	writeJSON(w, http.StatusOK, aiGatewayMyUsageResponse{
 		UserEnabled: eff.UserEnabled,
@@ -896,6 +980,8 @@ func (h *Handler) GetMyAIGatewayUsage(w http.ResponseWriter, r *http.Request) {
 			UsedTokensToday:   today.TotalTokens,
 			DailySearchLimit:  eff.DailySearchLimit,
 			UsedSearchesToday: today.SearchCount,
+			DailyImageLimit:   svc.Config.Image.DailyLimit,
+			UsedImagesToday:   usedImages,
 		},
 		Today: aiGatewayUsageWindow{
 			PromptTokens:     today.PromptTokens,
