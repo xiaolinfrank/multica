@@ -55,6 +55,7 @@ function sampleServerConfig(
       llmBasePath: "/api/ai/v1",
       embeddingBasePath: "/api/ai/v1",
       searchPath: "/api/ai/search",
+      imageBasePath: "/api/ai/images/v1",
       usagePath: "/api/ai/usage/me",
     },
     llm: {
@@ -80,6 +81,21 @@ function sampleServerConfig(
     webSearch: {
       enabled: true,
       provider: "managed",
+      upstream: "team-search",
+      fallbackConfigured: true,
+    },
+    imageGen: {
+      enabled: true,
+      defaultModel: "team-image",
+      fallbackModel: "fallback-image",
+      fallbackConfigured: true,
+      models: [{
+        id: "team-image", name: "Team Image", default: true, supportsEdit: true,
+        sizes: ["1024x1024"], qualities: ["medium"], outputFormats: ["png"], maxCount: 2,
+      }],
+      defaults: { size: "1024x1024", quality: "medium", outputFormat: "png" },
+      dailyLimit: 20,
+      usedToday: 3,
     },
     asr: {
       enabled: true,
@@ -92,6 +108,8 @@ function sampleServerConfig(
       usedTokensToday: 12_345,
       dailySearchLimit: 200,
       usedSearchesToday: 3,
+      dailyImageLimit: 20,
+      usedImagesToday: 3,
     },
     ...overrides,
   };
@@ -124,7 +142,7 @@ describe("managed voice capabilities", () => {
     const snapshot: ManagedCapabilitiesSnapshot = {
       status: "ready",
       localProxyUrl: null,
-      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed", imageGen: "managed" },
       server,
       lastSyncedAt: null,
       embeddingReindexNotice: null,
@@ -149,6 +167,56 @@ describe("managed voice capabilities", () => {
 });
 
 describe("fetchManagedCapabilitiesConfig & offline cache", () => {
+  it("defaults missing image and search metadata from legacy servers", () => {
+    const server = sampleServerConfig();
+    const legacySearch = { enabled: true, provider: "managed" };
+    const legacy = parseManagedCapabilitiesServerConfig({
+      ...server,
+      endpoints: { ...server.endpoints, imageBasePath: undefined },
+      webSearch: legacySearch,
+      imageGen: undefined,
+      quota: { ...server.quota, dailyImageLimit: undefined, usedImagesToday: undefined },
+    });
+    expect(legacy).toMatchObject({
+      endpoints: { imageBasePath: "/api/ai/v1" },
+      imageGen: {
+        enabled: false,
+        defaultModel: "",
+        models: [],
+        defaults: { size: "1024x1024", quality: "medium", outputFormat: "png" },
+        fallbackConfigured: false,
+        dailyLimit: 0,
+        usedToday: 0,
+      },
+    });
+    expect(legacy?.webSearch).toEqual(legacySearch);
+    expect(legacy?.quota).not.toHaveProperty("dailyImageLimit");
+    expect(legacy?.quota).not.toHaveProperty("usedImagesToday");
+  });
+
+  it("normalizes malformed image metadata and keeps only recognized fields", () => {
+    const server = parseManagedCapabilitiesServerConfig({
+      endpoints: { imageBasePath: "//other-host" },
+      imageGen: {
+        enabled: true,
+        defaultModel: " image ",
+        models: [null, { id: "" }, { id: " image ", sizes: [42, " 1024x1024 ", ""], supportsEdit: "yes", apiKey: "secret" }],
+        defaults: { size: 42, quality: "", outputFormat: " webp " },
+        usedToday: -1,
+      },
+    });
+    expect(server?.endpoints.imageBasePath).toBe("/api/ai/v1");
+    expect(server?.imageGen).toEqual({
+      enabled: true,
+      defaultModel: "image",
+      models: [{ id: "image", name: "image", sizes: ["1024x1024"] }],
+      defaults: { size: "1024x1024", quality: "medium", outputFormat: "webp" },
+      fallbackConfigured: false,
+      dailyLimit: 0,
+      usedToday: 0,
+    });
+  });
+
   it("fetches /api/desktop/managed-config with Bearer PAT and parses config", async () => {
     const serverConfig = sampleServerConfig();
     const requestJson = vi.fn().mockResolvedValue({
@@ -238,6 +306,10 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
       agents: {
         defaults: {
           model: "openai/gpt-4.1",
+          mediaModels: {
+            image: { primary: "fal/user-image", fallbacks: ["google/user-image"], timeoutMs: 60_000 },
+            video: { primary: "fal/user-video" },
+          },
           temperature: 0.2,
         },
       },
@@ -273,11 +345,11 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
     };
     const configFile = await seedOpenClawConfig(starDataDir, initialConfig);
 
-    // Step 1: Switch all 3 capabilities to managed
+    // Step 1: Switch all capabilities to managed
     const server = sampleServerConfig();
     const toManaged = await applyManagedCapabilitiesToOpenClawConfig({
       starDataDir,
-      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed", imageGen: "managed" },
       server,
       aiProxyPort: 54321,
       localAiToken: "local_tok_abc",
@@ -346,6 +418,29 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
     expect(managedJson.plugins.entries["helixhelm-aliyun-search"]).toEqual(
       initialConfig.plugins.entries["helixhelm-aliyun-search"],
     );
+    expect(managedJson.agents.defaults.mediaModels).toEqual({
+      image: {
+        primary: "bayclaw-managed/team-image",
+        fallbacks: ["bayclaw-managed/fallback-image"],
+        timeoutMs: 180_000,
+      },
+      video: initialConfig.agents.defaults.mediaModels.video,
+    });
+    expect(managedJson.plugins.entries["helixhelm-managed-image"]).toEqual({
+      enabled: true,
+      config: {
+        imageGen: {
+          baseUrl: "http://127.0.0.1:54321/v1",
+          apiKey: "local_tok_abc",
+          defaultModel: "team-image",
+          models: server.imageGen.models,
+          defaultSize: "1024x1024",
+          defaultQuality: "medium",
+          defaultOutputFormat: "png",
+          fallbackModel: "fallback-image",
+        },
+      },
+    });
 
     // Backup file exists with 0600 permissions
     const backupStat = await stat(managedCapabilitiesBackupPath(starDataDir));
@@ -355,7 +450,7 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
     const writeSpy = vi.fn();
     const idempotent = await applyManagedCapabilitiesToOpenClawConfig({
       starDataDir,
-      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed", imageGen: "managed" },
       server,
       aiProxyPort: 54321,
       localAiToken: "local_tok_abc",
@@ -373,10 +468,10 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
     });
     expect(writeSpy).not.toHaveBeenCalled();
 
-    // Step 3: Switch all 3 back to BYOK -> restores exact prior pointers
+    // Step 3: Switch back to BYOK and restore the prior pointers
     const toByok = await applyManagedCapabilitiesToOpenClawConfig({
       starDataDir,
-      modes: { llm: "byok", embedding: "byok", webSearch: "byok" },
+      modes: { llm: "byok", embedding: "byok", webSearch: "byok", imageGen: "byok" },
       server,
       aiProxyPort: 54321,
       localAiToken: "local_tok_abc",
@@ -395,6 +490,11 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
     expect(restoredJson.agents.defaults.model).toBe("openai/gpt-4.1");
     expect(restoredJson.memory.search).toEqual(initialConfig.memory.search);
     expect(restoredJson.tools.web.search).toEqual(initialConfig.tools.web.search);
+    expect(restoredJson.agents.defaults.mediaModels).toEqual(initialConfig.agents.defaults.mediaModels);
+    expect(restoredJson.plugins.entries["helixhelm-managed-image"]).toMatchObject({
+      enabled: false,
+      config: { imageGen: { apiKey: "" } },
+    });
     expect(restoredJson.plugins.entries["helixhelm-managed-search"].enabled).toBe(
       false,
     );
@@ -403,12 +503,55 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
     );
   });
 
+  it.each(["signed out", "image server disabled", "BYOK with no prior model"])(
+    "disables the image plugin and restores the prior model when %s",
+    async (condition) => {
+      const starDataDir = join(workDir, "star-image");
+      const previousImage = condition === "BYOK with no prior model" ? undefined : "openai/user-image";
+      const configFile = await seedOpenClawConfig(starDataDir, {
+        agents: { defaults: { mediaModels: { image: previousImage, video: "fal/user-video" } } },
+      });
+      const server = sampleServerConfig();
+      server.imageGen.fallbackModel = server.imageGen.defaultModel;
+      const options = {
+        starDataDir,
+        modes: { llm: "byok", embedding: "byok", webSearch: "byok", imageGen: "managed" } as const,
+        server,
+        aiProxyPort: 54321,
+        localAiToken: "local-image-token",
+        signedIn: true,
+      };
+      await applyManagedCapabilitiesToOpenClawConfig(options);
+      const managedJson = JSON.parse(await readFile(configFile, "utf8")) as Record<string, any>;
+      expect(managedJson.agents.defaults.mediaModels.image).toEqual({
+        primary: "bayclaw-managed/team-image",
+        timeoutMs: 180_000,
+      });
+      await applyManagedCapabilitiesToOpenClawConfig({
+        ...options,
+        modes: { ...options.modes, imageGen: previousImage ? "managed" : "byok" },
+        server: condition === "image server disabled"
+          ? { ...server, imageGen: { ...server.imageGen, enabled: false } }
+          : server,
+        signedIn: condition !== "signed out",
+      });
+
+      const restoredJson = JSON.parse(await readFile(configFile, "utf8")) as Record<string, any>;
+      expect(restoredJson.agents.defaults.mediaModels.image).toBe(previousImage);
+      expect(restoredJson.agents.defaults.mediaModels.video).toBe("fal/user-video");
+      expect(restoredJson.plugins.entries["helixhelm-managed-image"]).toMatchObject({
+        enabled: false,
+        config: { imageGen: { apiKey: "" } },
+      });
+    },
+  );
+
   it("triggers embeddingReindexNotice when managed embedding dimensions change", async () => {
     const starDataDir = join(workDir, "star-dim");
     const serverV1 = sampleServerConfig();
     const first = await applyManagedCapabilitiesToOpenClawConfig({
       starDataDir,
-      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed", imageGen: "managed" },
       server: serverV1,
       aiProxyPort: 41000,
       localAiToken: "tok_1",
@@ -429,7 +572,7 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
     });
     const second = await applyManagedCapabilitiesToOpenClawConfig({
       starDataDir,
-      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed", imageGen: "managed" },
       server: serverV2,
       aiProxyPort: 41000,
       localAiToken: "tok_1",
@@ -452,7 +595,7 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
 
     const result = await applyManagedCapabilitiesToOpenClawConfig({
       starDataDir,
-      modes: { llm: "byok", embedding: "byok", webSearch: "byok" },
+      modes: { llm: "byok", embedding: "byok", webSearch: "byok", imageGen: "byok" },
       server: sampleServerConfig(),
       aiProxyPort: 41000,
       localAiToken: "tok_1",
@@ -491,7 +634,7 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
 
     const result = await applyManagedCapabilitiesToOpenClawConfig({
       starDataDir,
-      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed", imageGen: "managed" },
       server: sampleServerConfig(),
       aiProxyPort: 41000,
       localAiToken: "tok_1",
@@ -523,7 +666,7 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
     await expect(
       applyManagedCapabilitiesToOpenClawConfig({
         starDataDir,
-        modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+        modes: { llm: "managed", embedding: "managed", webSearch: "managed", imageGen: "managed" },
         server: sampleServerConfig(),
         aiProxyPort: 41000,
         localAiToken: "tok_1",
@@ -561,7 +704,7 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
 
     const result = await applyManagedCapabilitiesToOpenClawConfig({
       starDataDir,
-      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed", imageGen: "managed" },
       server,
       aiProxyPort: 41000,
       localAiToken: "tok_ctx",
@@ -612,7 +755,7 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
 
     await applyManagedCapabilitiesToOpenClawConfig({
       starDataDir: existingDir,
-      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed", imageGen: "managed" },
       server: sampleServerConfig(),
       aiProxyPort: 41000,
       localAiToken: "tok_override",
@@ -628,7 +771,7 @@ describe("applyManagedCapabilitiesToOpenClawConfig", () => {
     const uninitDir = join(workDir, "star-uninitialized");
     const signedOutResult = await applyManagedCapabilitiesToOpenClawConfig({
       starDataDir: uninitDir,
-      modes: { llm: "managed", embedding: "managed", webSearch: "managed" },
+      modes: { llm: "managed", embedding: "managed", webSearch: "managed", imageGen: "managed" },
       server: null,
       aiProxyPort: null,
       localAiToken: null,
@@ -651,6 +794,7 @@ describe("ManagedCapabilitiesController", () => {
     const proxyTokens: Array<string | null> = [];
     const snapshots: ManagedCapabilitiesSnapshot[] = [];
     const onOpenClawChanged = vi.fn();
+    const onUpdateProxyUpstream = vi.fn();
 
     const serverConfig = sampleServerConfig();
     const requestJson = vi.fn().mockResolvedValue({
@@ -672,6 +816,7 @@ describe("ManagedCapabilitiesController", () => {
       onUpdateProxyAuthToken: (pat) => {
         proxyTokens.push(pat);
       },
+      onUpdateProxyUpstream,
       requestJson,
       persistModes: async (modes) => {
         persistedModes = modes;
@@ -686,10 +831,14 @@ describe("ManagedCapabilitiesController", () => {
     const initial = await controller.initialize();
     expect(initial.status).toBe("ready");
     expect(initial.localProxyUrl).toBe("http://127.0.0.1:49999");
+    expect(onUpdateProxyUpstream).toHaveBeenLastCalledWith(expect.objectContaining({
+      endpoints: expect.objectContaining({ imageBasePath: serverConfig.endpoints.imageBasePath }),
+    }));
     expect(initial.modes).toEqual({
       llm: "managed",
       embedding: "managed",
       webSearch: "managed",
+      imageGen: "managed",
     });
 
     // Verify zero secret leakage in snapshots and cache file
@@ -706,11 +855,14 @@ describe("ManagedCapabilitiesController", () => {
     expect(cacheRaw).not.toContain(secretLocalToken);
 
     // Toggle embedding to BYOK -> persists mode, triggers reindex notice & restart hook
+    const imageToggled = await controller.setCapabilitiesMode({ imageGen: "byok" });
+    expect(imageToggled.modes.imageGen).toBe("byok");
     const toggled = await controller.setCapabilitiesMode({ embedding: "byok" });
     expect(persistedModes).toEqual({
       llm: "managed",
       embedding: "byok",
       webSearch: "managed",
+      imageGen: "byok",
     });
     expect(toggled.modes.embedding).toBe("byok");
     expect(toggled.embeddingReindexNotice).toContain("重建记忆索引");
@@ -725,8 +877,13 @@ describe("ManagedCapabilitiesController", () => {
     expect(signedOut.status).toBe("signed_out");
     expect(proxyTokens[proxyTokens.length - 1]).toBeNull();
 
-    // Offline restart with cached config renders status "offline" instead of crashing
+    // A stale linked PAT must not reactivate the image plugin after sign-out.
     currentPat = secretPat;
+    await controller.setCapabilitiesMode({ imageGen: "managed" });
+    const signedOutConfig = await readFile(openClawConfigPath(starDataDir), "utf8");
+    expect(signedOutConfig).not.toContain(secretLocalToken);
+
+    // Offline restart with cached config renders status "offline" instead of crashing
     const offlineController = new ManagedCapabilitiesController({
       serverUrl: "https://bayclaw.example.com",
       allowSelfSignedCert: false,

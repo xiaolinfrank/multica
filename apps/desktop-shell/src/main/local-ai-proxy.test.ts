@@ -1,7 +1,7 @@
 // @vitest-environment node
 import http from "node:http";
 import net from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalAiProxy } from "./local-ai-proxy";
 
 interface RecordedUpstreamRequest {
@@ -9,6 +9,7 @@ interface RecordedUpstreamRequest {
   url: string;
   headers: http.IncomingHttpHeaders;
   body: string;
+  bodyBytes: Buffer;
 }
 
 async function startMockUpstream(
@@ -28,12 +29,14 @@ async function startMockUpstream(
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
-      const body = Buffer.concat(chunks).toString("utf8");
+      const bodyBytes = Buffer.concat(chunks);
+      const body = bodyBytes.toString("utf8");
       requests.push({
         method: req.method ?? "",
         url: req.url ?? "",
         headers: { ...req.headers },
         body,
+        bodyBytes,
       });
       handler(req, res, body);
     });
@@ -63,7 +66,7 @@ function httpJsonRequest(
   options: {
     method: string;
     headers?: Record<string, string>;
-    body?: string;
+    body?: string | Buffer;
   },
 ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
@@ -224,6 +227,7 @@ describe("LocalAiProxy", () => {
         llmBasePath: "/api/ai/v1",
         embeddingBasePath: "/api/ai/embed",
         searchPath: "/api/ai/search",
+        imageBasePath: "/custom/image/v1/",
       },
     });
     proxy.setAuthToken("mul_secret_pat");
@@ -246,6 +250,10 @@ describe("LocalAiProxy", () => {
       ["POST", "/v1/v1/messages", "/api/ai/v1/messages"],
       ["POST", "/v1/embeddings", "/api/ai/embed/embeddings"],
       ["POST", "/search", "/api/ai/search"],
+      ["GET", "/search/health", "/api/ai/search/health"],
+      ["GET", "/v1/images/health", "/custom/image/v1/images/health"],
+      ["POST", "/v1/images/generations", "/custom/image/v1/images/generations"],
+      ["POST", "/v1/images/edits", "/custom/image/v1/images/edits"],
     ];
 
     for (const [method, localPath, expectedUpstreamPath] of routes) {
@@ -309,6 +317,72 @@ describe("LocalAiProxy", () => {
       headers: { Authorization: `Bearer ${proxy.getLocalToken()}` },
     });
     expect(wrongMethod.status).toBe(404);
+  });
+
+  it("streams binary multipart edits with the original boundary", async () => {
+    const upstream = await startMockUpstream((_req, res) => res.end("{}"));
+    cleanups.push(upstream.close);
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    proxy.setAuthToken("test-pat");
+
+    const contentType = "multipart/form-data; boundary=image-boundary";
+    const body = Buffer.concat([
+      Buffer.from('--image-boundary\r\nContent-Disposition: form-data; name="image"; filename="edit.png"\r\nContent-Type: image/png\r\n\r\n'),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0x00]),
+      Buffer.from("\r\n--image-boundary--\r\n"),
+    ]);
+    const response = await httpJsonRequest(`${proxy.getBaseUrl()}/v1/images/edits`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${proxy.getLocalToken()}`, "Content-Type": contentType },
+      body,
+    });
+    expect(response.status).toBe(200);
+    expect(upstream.requests[0]).toMatchObject({
+      url: "/api/ai/v1/images/edits",
+      headers: { "content-type": contentType, authorization: "Bearer test-pat" },
+      bodyBytes: body,
+    });
+  });
+
+  it.each([
+    { method: "POST", path: "/v1/images/generations", timeout: 180_000 },
+    { method: "POST", path: "/v1/images/edits", timeout: 180_000 },
+    { method: "POST", path: "/v1/images/edits", imageTimeout: 45_000, timeout: 45_000 },
+    { method: "GET", path: "/v1/images/health", timeout: 15_000 },
+  ])("waits $timeout ms for $method $path upstream headers", async ({ method, path, imageTimeout, timeout }) => {
+    let resolveReceived!: () => void;
+    const received = new Promise<void>((resolve) => {
+      resolveReceived = resolve;
+    });
+    const upstream = await startMockUpstream(() => resolveReceived());
+    cleanups.push(upstream.close);
+    const proxy = new LocalAiProxy({ caCertPath: null, upstreamImageTimeoutMs: imageTimeout });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    proxy.setAuthToken("test-pat");
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const settle = vi.fn();
+      const response = httpJsonRequest(`${proxy.getBaseUrl()}${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${proxy.getLocalToken()}` },
+      }).finally(settle);
+      await received;
+      await vi.advanceTimersByTimeAsync(timeout - 1);
+      expect(settle).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await response;
+      expect(result.status).toBe(502);
+      expect(result.body).toContain("Upstream connection timed out");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("requires loopback auth for speech and forwards audio bytes and metadata", async () => {

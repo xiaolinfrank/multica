@@ -6359,6 +6359,9 @@ function registerIpcHandlers(): void {
         if (record.webSearch === "managed" || record.webSearch === "byok") {
           patch.webSearch = record.webSearch;
         }
+        if (record.imageGen === "managed" || record.imageGen === "byok") {
+          patch.imageGen = record.imageGen;
+        }
       }
       if (!managedCapabilities) {
         if (currentConfig) {

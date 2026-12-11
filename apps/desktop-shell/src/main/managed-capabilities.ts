@@ -13,18 +13,20 @@ import type {
   ManagedAiQuotaSummary,
   ManagedCapabilitiesServerConfig,
   ManagedCapabilitiesSnapshot,
+  ManagedImageModelDescriptor,
   StarCapabilitiesConfig,
   StarCapabilityMode,
   StarVoiceAvailability,
 } from "../shared/types";
 import { coerceStarCapabilities, defaultStarCapabilities } from "./config";
-import type { LocalAiProxyUpstreamConfig } from "./local-ai-proxy";
+import { DEFAULT_IMAGE_TIMEOUT_MS, type LocalAiProxyUpstreamConfig } from "./local-ai-proxy";
 
 const CACHE_FILE_NAME = "managed-capabilities-cache.json";
 const BACKUP_FILE_NAME = "managed-capabilities-backup.json";
 const MANAGED_PROVIDER_ID = "bayclaw-managed";
 const MANAGED_MODEL_PREFIX = `${MANAGED_PROVIDER_ID}/`;
 const MANAGED_SEARCH_PLUGIN_ID = "helixhelm-managed-search";
+const MANAGED_IMAGE_PLUGIN_ID = "helixhelm-managed-image";
 const CONTROL_CHARACTERS = /\p{Cc}/u;
 
 /** Default native context window (1M) applied when a managed model omits one. */
@@ -239,11 +241,61 @@ function parseModelDescriptor(raw: unknown): ManagedAiModelDescriptor | null {
 
 function parseQuotaSummary(raw: unknown): ManagedAiQuotaSummary {
   const record = isPlainObject(raw) ? raw : {};
+  const dailyImageLimit = nonNegativeInt(record.dailyImageLimit, -1);
+  const usedImagesToday = nonNegativeInt(record.usedImagesToday, -1);
   return {
     dailyTokenLimit: nonNegativeInt(record.dailyTokenLimit, 0),
     usedTokensToday: nonNegativeInt(record.usedTokensToday, 0),
     dailySearchLimit: nonNegativeInt(record.dailySearchLimit, 0),
     usedSearchesToday: nonNegativeInt(record.usedSearchesToday, 0),
+    ...(dailyImageLimit >= 0 ? { dailyImageLimit } : {}),
+    ...(usedImagesToday >= 0 ? { usedImagesToday } : {}),
+  };
+}
+
+function parseImageConfig(raw: unknown): ManagedCapabilitiesServerConfig["imageGen"] {
+  const config = isPlainObject(raw) ? raw : {};
+  const defaults = isPlainObject(config.defaults) ? config.defaults : {};
+  const models: ManagedImageModelDescriptor[] = [];
+  if (Array.isArray(config.models)) {
+    for (const item of config.models) {
+      if (!isPlainObject(item)) continue;
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!id || CONTROL_CHARACTERS.test(id)) continue;
+      const model: ManagedImageModelDescriptor = {
+        id,
+        name: (typeof item.name === "string" && item.name.trim()) || id,
+      };
+      for (const key of ["default", "supportsEdit"] as const) {
+        if (typeof item[key] === "boolean") model[key] = item[key];
+      }
+      for (const key of ["sizes", "qualities", "outputFormats"] as const) {
+        if (Array.isArray(item[key])) {
+          model[key] = item[key]
+            .filter((value): value is string => typeof value === "string")
+            .map((value) => value.trim())
+            .filter(Boolean);
+        }
+      }
+      const maxCount = nonNegativeInt(item.maxCount);
+      if (maxCount > 0) model.maxCount = maxCount;
+      models.push(model);
+    }
+  }
+  const fallbackModel = typeof config.fallbackModel === "string" ? config.fallbackModel.trim() : "";
+  return {
+    enabled: config.enabled === true,
+    defaultModel: typeof config.defaultModel === "string" ? config.defaultModel.trim() : "",
+    models,
+    defaults: {
+      size: (typeof defaults.size === "string" && defaults.size.trim()) || "1024x1024",
+      quality: (typeof defaults.quality === "string" && defaults.quality.trim()) || "medium",
+      outputFormat: (typeof defaults.outputFormat === "string" && defaults.outputFormat.trim()) || "png",
+    },
+    fallbackConfigured: config.fallbackConfigured === true,
+    ...(fallbackModel ? { fallbackModel } : {}),
+    dailyLimit: nonNegativeInt(config.dailyLimit),
+    usedToday: nonNegativeInt(config.usedToday),
   };
 }
 
@@ -318,6 +370,7 @@ export function parseManagedCapabilitiesServerConfig(
         "/api/ai/v1",
       ),
       searchPath: sanitizePath(rawEndpoints.searchPath, "/api/ai/search"),
+      imageBasePath: sanitizePath(rawEndpoints.imageBasePath, "/api/ai/v1"),
       usagePath: sanitizePath(rawEndpoints.usagePath, "/api/ai/usage/me"),
     },
     llm: {
@@ -340,7 +393,14 @@ export function parseManagedCapabilitiesServerConfig(
         typeof rawWebSearch.provider === "string"
           ? rawWebSearch.provider.trim()
           : "",
+      ...(typeof rawWebSearch.upstream === "string"
+        ? { upstream: rawWebSearch.upstream.trim() }
+        : {}),
+      ...(typeof rawWebSearch.fallbackConfigured === "boolean"
+        ? { fallbackConfigured: rawWebSearch.fallbackConfigured }
+        : {}),
     },
+    imageGen: parseImageConfig(raw.imageGen),
     asr: parseAsrConfig(raw.asr),
     quota: parseQuotaSummary(raw.quota),
   };
@@ -500,6 +560,8 @@ export interface ManagedCapabilitiesBackup {
   previousMemorySearch: Record<string, unknown> | null;
   hasPreviousWebSearch: boolean;
   previousWebSearch: Record<string, unknown> | null;
+  hasPreviousImageModel: boolean;
+  previousImageModel: unknown;
   lastEffectiveEmbedding: EmbeddingSignature | null;
 }
 
@@ -520,6 +582,8 @@ function emptyBackup(): ManagedCapabilitiesBackup {
     previousMemorySearch: null,
     hasPreviousWebSearch: false,
     previousWebSearch: null,
+    hasPreviousImageModel: false,
+    previousImageModel: null,
     lastEffectiveEmbedding: null,
   };
 }
@@ -617,6 +681,8 @@ async function readBackup(
         previousWebSearch: isPlainObject(parsed.previousWebSearch)
           ? cloneJson(parsed.previousWebSearch)
           : null,
+        hasPreviousImageModel: parsed.hasPreviousImageModel === true && parsed.previousImageModel !== undefined,
+        previousImageModel: parsed.previousImageModel ?? null,
         lastEffectiveEmbedding: parseEmbeddingSignature(
           parsed.lastEffectiveEmbedding,
         ),
@@ -998,6 +1064,69 @@ export async function applyManagedCapabilitiesToOpenClawConfig(
     nextConfig.plugins.entries[MANAGED_SEARCH_PLUGIN_ID] = nextPlugin;
   }
 
+  // 4b. Image generation (modes.imageGen)
+  const imageGen = options.server?.imageGen;
+  const existingMediaModels =
+    isPlainObject(nextConfig.agents) &&
+    isPlainObject(nextConfig.agents.defaults) &&
+    isPlainObject(nextConfig.agents.defaults.mediaModels)
+      ? nextConfig.agents.defaults.mediaModels
+      : null;
+  const currentImage = existingMediaModels?.image;
+  const hasManagedImage = isManagedModelRef(
+    isPlainObject(currentImage) ? currentImage.primary : currentImage,
+  );
+
+  if (options.modes.imageGen === "managed" && serverActive && imageGen?.enabled && imageGen.defaultModel) {
+    if (!hasManagedImage) {
+      nextBackup.hasPreviousImageModel = currentImage !== undefined;
+      nextBackup.previousImageModel = currentImage !== undefined ? cloneJson(currentImage) : null;
+    }
+    const defaults = ensurePlainChild(ensurePlainChild(nextConfig, "agents"), "defaults");
+    const mediaModels = ensurePlainChild(defaults, "mediaModels");
+    const { defaultModel, fallbackModel } = imageGen;
+    mediaModels.image = {
+      primary: `${MANAGED_MODEL_PREFIX}${defaultModel}`,
+      ...(fallbackModel && fallbackModel !== defaultModel
+        ? { fallbacks: [`${MANAGED_MODEL_PREFIX}${fallbackModel}`] }
+        : {}),
+      timeoutMs: DEFAULT_IMAGE_TIMEOUT_MS,
+    };
+    const entries = ensurePlainChild(ensurePlainChild(nextConfig, "plugins"), "entries");
+    entries[MANAGED_IMAGE_PLUGIN_ID] = {
+      enabled: true,
+      config: {
+        imageGen: {
+          baseUrl: `http://127.0.0.1:${options.aiProxyPort}/v1`,
+          apiKey: options.localAiToken,
+          defaultModel,
+          models: imageGen.models,
+          defaultSize: imageGen.defaults.size,
+          defaultQuality: imageGen.defaults.quality,
+          defaultOutputFormat: imageGen.defaults.outputFormat,
+          ...(fallbackModel ? { fallbackModel } : {}),
+        },
+      },
+    };
+  } else {
+    if (existingMediaModels && hasManagedImage) {
+      if (nextBackup.hasPreviousImageModel) {
+        existingMediaModels.image = cloneJson(nextBackup.previousImageModel);
+      } else {
+        delete existingMediaModels.image;
+      }
+    }
+    const imagePlugin = isPlainObject(nextConfig.plugins) && isPlainObject(nextConfig.plugins.entries)
+      ? nextConfig.plugins.entries[MANAGED_IMAGE_PLUGIN_ID]
+      : null;
+    if (isPlainObject(imagePlugin)) {
+      imagePlugin.enabled = false;
+      if (isPlainObject(imagePlugin.config) && isPlainObject(imagePlugin.config.imageGen)) {
+        imagePlugin.config.imageGen.apiKey = "";
+      }
+    }
+  }
+
   // 5. Atomic write-back only when JSON actually changed.
   const prevConfigJson = JSON.stringify(originalConfig);
   const nextConfigJson = JSON.stringify(nextConfig);
@@ -1013,6 +1142,7 @@ export async function applyManagedCapabilitiesToOpenClawConfig(
       nextBackup.hasPreviousDefaultModel ||
       nextBackup.hasPreviousMemorySearch ||
       nextBackup.hasPreviousWebSearch ||
+      nextBackup.hasPreviousImageModel ||
       nextBackup.lastEffectiveEmbedding !== null);
 
   if (backupChanged) {
@@ -1171,6 +1301,9 @@ export class ManagedCapabilitiesController {
         webSearch: isCapabilityMode(patch?.webSearch)
           ? patch.webSearch
           : this.snapshot.modes.webSearch,
+        imageGen: isCapabilityMode(patch?.imageGen)
+          ? patch.imageGen
+          : this.snapshot.modes.imageGen,
       };
 
       if (this.options.persistModes) {
@@ -1178,7 +1311,7 @@ export class ManagedCapabilitiesController {
       }
 
       const pat = await this.options.getPat();
-      const signedIn = Boolean(pat && pat.trim());
+      const signedIn = this.snapshot.status !== "signed_out" && Boolean(pat?.trim());
       const applyResult = await this.applyToOpenClaw({
         modes: nextModes,
         server: this.snapshot.server,
@@ -1284,6 +1417,7 @@ export class ManagedCapabilitiesController {
               llmBasePath: server.endpoints.llmBasePath,
               embeddingBasePath: server.endpoints.embeddingBasePath,
               searchPath: server.endpoints.searchPath,
+              imageBasePath: server.endpoints.imageBasePath,
             },
           }
         : {}),
