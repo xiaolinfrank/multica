@@ -1086,7 +1086,7 @@ export interface UnifiedAuthManagerOptions {
    * Main-process-only hook notified on login, renewal, sign-out, or unlink.
    * Never forward this value to any renderer or snapshot.
    */
-  onAuthTokenChanged?: (pat: string | null) => void;
+  onAuthTokenChanged?: (pat: string | null, meta: { userId: string | null }) => void;
   /**
    * Returns true when the device is completely offline so transient missing
    * browser session cookies do not wipe a valid historical unified-auth cache.
@@ -1185,7 +1185,7 @@ export class UnifiedAuthManager {
         ...(this.options.homeDir ? { homeDir: this.options.homeDir } : {}),
         fs: this.io,
       });
-      this.updateActivePat(token, { forceNotify: Boolean(token) });
+      this.updateActivePat(token, { userId: state.user.id, forceNotify: Boolean(token) });
       this.set({
         status: token ? "signed_in" : "signed_out",
         user: state.user,
@@ -1248,7 +1248,7 @@ export class UnifiedAuthManager {
         return this.performSync(false);
       }
       if (!this.tokenNeedsRenewal(state.tokenExpiresAt)) {
-        this.updateActivePat(token);
+        this.updateActivePat(token, { userId: state.user.id });
         this.set({ status: "signed_in", profileLinked: true });
         return this.getSnapshot();
       }
@@ -1292,14 +1292,16 @@ export class UnifiedAuthManager {
 
   private updateActivePat(
     pat: string | null,
-    options: { forceNotify?: boolean } = {},
+    options: { userId?: string; forceNotify?: boolean } = {},
   ): void {
     const normalized = typeof pat === "string" && pat.trim() ? pat.trim() : null;
     const changed = normalized !== this.activePat;
     this.activePat = normalized;
     if (!changed && !options.forceNotify) return;
     try {
-      this.options.onAuthTokenChanged?.(normalized);
+      this.options.onAuthTokenChanged?.(normalized, {
+        userId: normalized ? options.userId ?? null : null,
+      });
     } catch {
       // A broken observer must not break credential maintenance.
     }
@@ -1372,7 +1374,7 @@ export class UnifiedAuthManager {
           this.io,
         ).catch(() => undefined);
       }
-      this.updateActivePat(token, { forceNotify: true });
+      this.updateActivePat(token, { userId: state.user?.id, forceNotify: true });
       this.set({
         status: "signed_in",
         profileLinked: true,
@@ -1425,7 +1427,7 @@ export class UnifiedAuthManager {
         this.options.isOffline?.() === true
       ) {
         const token = await this.readProfileToken();
-        this.updateActivePat(token);
+        this.updateActivePat(token, { userId: state.user.id });
         this.set({
           status: "signed_in",
           user: state.user,
@@ -1462,7 +1464,7 @@ export class UnifiedAuthManager {
       if (sessionUser.kind === "error") {
         // A transient failure must not rotate a working credential.
         const token = await this.readProfileToken();
-        this.updateActivePat(token);
+        this.updateActivePat(token, { userId: state.user.id });
         this.set({
           status: "signed_in",
           user: state.user,
@@ -1479,7 +1481,7 @@ export class UnifiedAuthManager {
       if (sessionUser.user.id === state.user.id) {
         const token = await this.readProfileToken();
         if (token && !this.tokenNeedsRenewal(state.tokenExpiresAt)) {
-          this.updateActivePat(token);
+          this.updateActivePat(token, { userId: state.user.id });
           const starHandshake = await this.pushOwnerIdentity(state.user);
           this.set({
             status: "signed_in",
@@ -1565,7 +1567,7 @@ export class UnifiedAuthManager {
 
     const starHandshake = await this.pushOwnerIdentity(link.user);
 
-    this.updateActivePat(link.token, { forceNotify: true });
+    this.updateActivePat(link.token, { userId: link.user.id, forceNotify: true });
     this.set({
       status: "signed_in",
       user: link.user,

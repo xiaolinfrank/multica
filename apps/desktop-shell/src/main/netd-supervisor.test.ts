@@ -533,6 +533,11 @@ describe("NetdSupervisor lifecycle, auto-enrollment, revocation, and zero preAut
     expect(started.state).toBe("lan");
     expect(started.enrolled).toBe(false);
 
+    const createConnection = supervisor.getCreateConnectionForServerUrl("https://bayclaw.example.com");
+    expect(createConnection).toBeTypeOf("function");
+    expect(supervisor.getCreateConnectionForServerUrl("https://bayclaw.example.com:443/path")).toBe(createConnection);
+    expect(supervisor.getCreateConnectionForServerUrl("https://bayclaw.example.com:8443")).not.toBe(createConnection);
+
     // Loopback proxy endpoint helper file is written with 0600 permissions for Star CLI consumers.
     const proxyEndpointPath = resolveNetdProxyEndpointPath(tempDir);
     const proxyEndpointRaw = JSON.parse(await readFile(proxyEndpointPath, "utf8")) as {

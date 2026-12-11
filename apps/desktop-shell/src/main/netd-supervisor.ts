@@ -934,6 +934,12 @@ export class NetdSupervisor {
   private controlToken: string | null = null;
   private controlPort: number | null = null;
   private proxyPort: number | null = null;
+  private aiConnectionFactory?: {
+    proxyPort: number;
+    canonicalHost: string;
+    targetPort: number;
+    createConnection: NonNullable<http.ClientRequestArgs["createConnection"]>;
+  };
   private stopping = false;
   private generation = 0;
   private consecutiveRestarts = 0;
@@ -1009,11 +1015,18 @@ export class NetdSupervisor {
         ? 443
         : 80;
     if (!isValidPort(targetPort)) return undefined;
-    return createConnectTunnelSocketFactory(
-      this.proxyPort,
-      this.canonicalHost,
-      targetPort,
-    );
+    const { proxyPort, canonicalHost } = this;
+    if (this.aiConnectionFactory?.proxyPort !== proxyPort ||
+      this.aiConnectionFactory.canonicalHost !== canonicalHost ||
+      this.aiConnectionFactory.targetPort !== targetPort) {
+      this.aiConnectionFactory = {
+        proxyPort,
+        canonicalHost,
+        targetPort,
+        createConnection: createConnectTunnelSocketFactory(proxyPort, canonicalHost, targetPort),
+      };
+    }
+    return this.aiConnectionFactory.createConnection;
   }
 
   async start(

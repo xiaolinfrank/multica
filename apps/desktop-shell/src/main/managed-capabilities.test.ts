@@ -791,7 +791,8 @@ describe("ManagedCapabilitiesController", () => {
 
     let currentPat: string | null = secretPat;
     let persistedModes: StarCapabilitiesConfig | null = null;
-    const proxyTokens: Array<string | null> = [];
+    let proxyPort = 49999;
+    const onUpdateProxyAuthToken = vi.fn();
     const snapshots: ManagedCapabilitiesSnapshot[] = [];
     const onOpenClawChanged = vi.fn();
     const onUpdateProxyUpstream = vi.fn();
@@ -809,13 +810,11 @@ describe("ManagedCapabilitiesController", () => {
       starDataDir,
       getPat: async () => currentPat,
       getLocalProxyInfo: () => ({
-        port: 49999,
+        port: proxyPort,
         token: secretLocalToken,
-        baseUrl: "http://127.0.0.1:49999",
+        baseUrl: `http://127.0.0.1:${proxyPort}`,
       }),
-      onUpdateProxyAuthToken: (pat) => {
-        proxyTokens.push(pat);
-      },
+      onUpdateProxyAuthToken,
       onUpdateProxyUpstream,
       requestJson,
       persistModes: async (modes) => {
@@ -869,13 +868,28 @@ describe("ManagedCapabilitiesController", () => {
     expect(onOpenClawChanged).toHaveBeenCalledWith({
       changed: true,
       embeddingChanged: true,
+      source: "user_mode",
     });
+
+    proxyPort += 1;
+    await controller.refresh();
+    expect(onOpenClawChanged).toHaveBeenLastCalledWith(expect.objectContaining({ source: "refresh" }));
+
+    proxyPort += 1;
+    currentPat = "renewed-pat";
+    const renewal = controller.handleAuthChanged(currentPat, { abortInFlight: false, source: "auth_renew" });
+    expect(onUpdateProxyAuthToken).toHaveBeenLastCalledWith(currentPat, { abortInFlight: false });
+    await renewal;
+    expect(onUpdateProxyAuthToken).toHaveBeenLastCalledWith(currentPat, { abortInFlight: false });
+    expect(onOpenClawChanged).toHaveBeenLastCalledWith(expect.objectContaining({ source: "auth_renew" }));
 
     // Sign out cuts off proxy token immediately
     currentPat = null;
-    const signedOut = await controller.handleAuthChanged(null);
+    const signOut = controller.handleAuthChanged(null);
+    expect(onUpdateProxyAuthToken).toHaveBeenLastCalledWith(null, { abortInFlight: true });
+    const signedOut = await signOut;
     expect(signedOut.status).toBe("signed_out");
-    expect(proxyTokens[proxyTokens.length - 1]).toBeNull();
+    expect(onOpenClawChanged).toHaveBeenLastCalledWith(expect.objectContaining({ source: "auth" }));
 
     // A stale linked PAT must not reactivate the image plugin after sign-out.
     currentPat = secretPat;
@@ -903,6 +917,40 @@ describe("ManagedCapabilitiesController", () => {
     expect(offlineSnap.server).toEqual(serverConfig);
     expect(JSON.stringify(offlineSnap)).not.toContain(secretPat);
     expect(JSON.stringify(offlineSnap)).not.toContain(secretLocalToken);
+  });
+
+  it("keeps the renewed proxy PAT when an older refresh returns unauthorized", async () => {
+    const onUpdateProxyAuthToken = vi.fn();
+    let startOldRequest!: () => void;
+    const oldRequestStarted = new Promise<void>((resolve) => { startOldRequest = resolve; });
+    let finishOldRequest!: (response: { status: number; body: string }) => void;
+    const oldRequest = new Promise<{ status: number; body: string }>((resolve) => { finishOldRequest = resolve; });
+    const requestJson = vi.fn()
+      .mockImplementationOnce(() => {
+        startOldRequest();
+        return oldRequest;
+      })
+      .mockResolvedValue({ status: 200, body: JSON.stringify(sampleServerConfig()) });
+    const controller = new ManagedCapabilitiesController({
+      serverUrl: "https://bayclaw.example.com",
+      allowSelfSignedCert: false,
+      userDataDir: join(workDir, "userData-auth-race"),
+      starDataDir: null,
+      getPat: async () => "old-pat",
+      getLocalProxyInfo: () => ({ port: null, token: null, baseUrl: null }),
+      onUpdateProxyAuthToken,
+      requestJson,
+    });
+
+    const refresh = controller.refresh();
+    await oldRequestStarted;
+    const renewal = controller.handleAuthChanged("new-pat", { abortInFlight: false, source: "auth_renew" });
+    finishOldRequest({ status: 401, body: "{}" });
+    await refresh;
+    expect((await renewal).status).toBe("ready");
+    expect(onUpdateProxyAuthToken.mock.calls).toEqual([
+      ["old-pat"], ["new-pat", { abortInFlight: false }],
+    ]);
   });
 
   it("syncOpenClawBeforeStarStart writes config without triggering restart callback", async () => {

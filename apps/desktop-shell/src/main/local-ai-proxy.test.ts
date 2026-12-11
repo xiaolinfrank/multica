@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { once } from "node:events";
 import http from "node:http";
 import net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -351,7 +352,10 @@ describe("LocalAiProxy", () => {
     { method: "POST", path: "/v1/images/generations", timeout: 180_000 },
     { method: "POST", path: "/v1/images/edits", timeout: 180_000 },
     { method: "POST", path: "/v1/images/edits", imageTimeout: 45_000, timeout: 45_000 },
-    { method: "GET", path: "/v1/images/health", timeout: 15_000 },
+    { method: "GET", path: "/v1/images/health", timeout: 30_000 },
+    { method: "GET", path: "/search/health", timeout: 30_000 },
+    { method: "POST", path: "/search", timeout: 30_000 },
+    { method: "POST", path: "/v1/chat/completions", timeout: 300_000 },
   ])("waits $timeout ms for $method $path upstream headers", async ({ method, path, imageTimeout, timeout }) => {
     let resolveReceived!: () => void;
     const received = new Promise<void>((resolve) => {
@@ -379,10 +383,170 @@ describe("LocalAiProxy", () => {
       await vi.advanceTimersByTimeAsync(1);
       const result = await response;
       expect(result.status).toBe(502);
-      expect(result.body).toContain("Upstream connection timed out");
+      expect(result.body).toContain("Upstream response headers timed out");
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("applies the connect timeout to a TLS handshake that stalls after TCP connects", async () => {
+    let acceptConnection!: (socket: net.Socket) => void;
+    const accepted = new Promise<net.Socket>((resolve) => { acceptConnection = resolve; });
+    const server = net.createServer(acceptConnection);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as net.AddressInfo;
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+    const proxy = new LocalAiProxy({ caCertPath: null, upstreamConnectTimeoutMs: 80, upstreamResponseHeaderTimeoutMs: 400 });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: `https://127.0.0.1:${address.port}` });
+    proxy.setAuthToken("test-pat");
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const settled = vi.fn();
+      const response = httpJsonRequest(`${proxy.getBaseUrl()}/v1/models`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${proxy.getLocalToken()}` },
+      }).finally(settled);
+      const socket = await accepted;
+      cleanups.push(async () => { socket.destroy(); });
+      await vi.advanceTimersByTimeAsync(79);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await response).toMatchObject({
+        status: 502,
+        body: expect.stringContaining("Upstream connection timed out"),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets a connected LLM request exceed the connect budget and times out headers on a reused socket", async () => {
+    const upstream = await startMockUpstream((_req, res) => {
+      const delayMs = upstream.requests.length === 1 ? 200 : 500;
+      const timer = setTimeout(() => res.end("ok"), delayMs);
+      res.on("close", () => clearTimeout(timer));
+    });
+    const upstreamConnections = vi.fn();
+    upstream.server.on("connection", upstreamConnections);
+    cleanups.push(upstream.close);
+    const proxy = new LocalAiProxy({ caCertPath: null, upstreamConnectTimeoutMs: 80, upstreamResponseHeaderTimeoutMs: 400 });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    proxy.setAuthToken("test-pat");
+
+    const request = () => httpJsonRequest(`${proxy.getBaseUrl()}/v1/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${proxy.getLocalToken()}` },
+    });
+    expect(await request()).toMatchObject({ status: 200, body: "ok" });
+    expect(await request()).toMatchObject({
+      status: 502,
+      body: expect.stringContaining("Upstream response headers timed out"),
+    });
+    expect(upstreamConnections).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["identical upstream", "changed upstream", "removed upstream", "renewed PAT"] as const)(
+    "preserves an open SSE stream with %s",
+    async (change) => {
+      let stream!: http.ServerResponse;
+      const upstream = await startMockUpstream((req, res) => {
+        if (req.method === "GET") {
+          res.end("original");
+          return;
+        }
+        stream = res;
+        stream.writeHead(200, { "content-type": "text/event-stream" });
+        stream.write("data: first\n\n");
+      });
+      const upstreamConnections = vi.fn();
+      upstream.server.on("connection", upstreamConnections);
+      const replacement = await startMockUpstream((_req, res) => res.end("replacement"));
+      cleanups.push(upstream.close, replacement.close);
+      const proxy = new LocalAiProxy({ caCertPath: null });
+      cleanups.push(() => proxy.stop());
+      await proxy.start();
+      proxy.setUpstreamConfig({ serverUrl: upstream.url });
+      proxy.setAuthToken("original-pat");
+      const headers = { Authorization: `Bearer ${proxy.getLocalToken()}` };
+      const response = await fetch(`${proxy.getBaseUrl()}/v1/chat/completions`, { method: "POST", headers });
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      expect(decoder.decode((await reader.read()).value)).toBe("data: first\n\n");
+      const retiredSocketClosed = change === "changed upstream" || change === "removed upstream"
+        ? once(stream.socket!, "close")
+        : undefined;
+
+      switch (change) {
+        case "identical upstream":
+          proxy.setUpstreamConfig({ serverUrl: `${upstream.url}/`, endpoints: { llmBasePath: "/api/ai/v1/" } });
+          break;
+        case "changed upstream":
+          proxy.setUpstreamConfig({ serverUrl: replacement.url });
+          break;
+        case "removed upstream":
+          proxy.setUpstreamConfig(null);
+          break;
+        case "renewed PAT":
+          proxy.setAuthToken("renewed-pat", { abortInFlight: false });
+          break;
+      }
+
+      const request = () => httpJsonRequest(`${proxy.getBaseUrl()}/v1/models`, { method: "GET", headers });
+      if (change === "changed upstream") {
+        expect(await request()).toMatchObject({ status: 200, body: "replacement" });
+      } else if (change === "removed upstream") {
+        expect(await request()).toMatchObject({ status: 503, body: expect.stringContaining("upstream_not_configured") });
+      } else if (change === "renewed PAT") {
+        expect(await request()).toMatchObject({ status: 200, body: "original" });
+        expect(upstream.requests.map(({ headers }) => headers.authorization)).toEqual([
+          "Bearer original-pat", "Bearer renewed-pat",
+        ]);
+      }
+
+      stream.end("data: last\n\n");
+      expect(decoder.decode((await reader.read()).value)).toBe("data: last\n\n");
+      expect((await reader.read()).done).toBe(true);
+      await retiredSocketClosed;
+      if (change === "identical upstream") {
+        expect(await request()).toMatchObject({ status: 200, body: "original" });
+        expect(upstreamConnections).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it.each(["logout", "account switch"] as const)("aborts an open SSE stream on %s", async (change) => {
+    let upstreamClosed!: () => void;
+    const closed = new Promise<void>((resolve) => { upstreamClosed = resolve; });
+    const upstream = await startMockUpstream((_req, res) => {
+      res.once("close", upstreamClosed);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write("data: first\n\n");
+    });
+    cleanups.push(upstream.close);
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    proxy.setAuthToken("original-pat");
+    const response = await fetch(`${proxy.getBaseUrl()}/v1/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${proxy.getLocalToken()}` },
+    });
+    const reader = response.body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+
+    if (change === "logout") proxy.setAuthToken(null, { abortInFlight: false });
+    else proxy.setAuthToken("different-user-pat");
+
+    await expect(reader.read()).rejects.toThrow();
+    await closed;
+    expect(proxy.getInFlightCount()).toBe(0);
   });
 
   it("requires loopback auth for speech and forwards audio bytes and metadata", async () => {
