@@ -110,6 +110,33 @@ describe("planManualStarRuntimeFollowUp", () => {
     expect(plan({ status: "error", error: "HTTP 503" }))
       .toStrictEqual({ ...shellUpToDate, detail: "Could not check Star runtime updates: HTTP 503" });
   });
+
+  it("prompts to restart Star when an update is staged and waiting for idle", () => {
+    expect(planManualStarRuntimeFollowUp({
+      appName: "BayClaw",
+      shellVersion: "1.2.3",
+      starCheck: { status: "up-to-date", currentVersion: "2.0.0", latestVersion: "2.0.0" },
+      pendingRestartVersion: "2.0.0",
+    })).toStrictEqual({
+      kind: "prompt-star-restart",
+      title: "BayClaw update ready",
+      message: "Star runtime v2.0.0 is ready to restart.",
+      detail: "BayClaw v1.2.3 is up to date.\n\nStar runtime v2.0.0 has been downloaded and is waiting for Star to become idle before restarting.",
+      version: "2.0.0",
+    });
+  });
+
+  it("prefers prompting to download when a newer release exists beyond the staged restart", () => {
+    expect(planManualStarRuntimeFollowUp({
+      appName: "BayClaw",
+      shellVersion: "1.2.3",
+      starCheck: { ...available, status: "update-available", currentVersion: "1.9.0", notes: "" },
+      pendingRestartVersion: "1.9.0",
+    })).toMatchObject({
+      kind: "prompt-star-update",
+      version: "2.0.0",
+    });
+  });
 });
 
 describe("shouldRunBackgroundStarRuntimeSync", () => {
@@ -126,6 +153,7 @@ describe("shouldRunBackgroundStarRuntimeSync", () => {
   it.each<Partial<SyncInput>>([
     {},
     { autoUpdate: true },
+    { hasPendingRestart: false },
     { networkState: "lan" },
     { networkState: "tsnet_p2p" },
     { networkState: "disabled" },
@@ -145,6 +173,7 @@ describe("shouldRunBackgroundStarRuntimeSync", () => {
     { currentlyInstalled: false },
     { installInProgress: true },
     { checkInProgress: true },
+    { hasPendingRestart: true },
     { networkState: "tsnet_derp" },
   ])("skips an ineligible background check (%j)", (overrides) => {
     expect(shouldRunBackgroundStarRuntimeSync({ ...eligible, ...overrides })).toBe(false);
@@ -167,4 +196,12 @@ describe("resolveStarInstallStateTransition", () => {
         .toStrictEqual({ hideLiveViewDuringInstall: true, restartWhenUpToDate: true });
     },
   );
+
+  it("restarts an already-running runtime when an up-to-date check has a pending deferred restart", () => {
+    expect(resolveStarInstallStateTransition({
+      wasRunning: true,
+      checkStatus: "up-to-date",
+      hasPendingRestart: true,
+    })).toStrictEqual({ hideLiveViewDuringInstall: false, restartWhenUpToDate: true });
+  });
 });

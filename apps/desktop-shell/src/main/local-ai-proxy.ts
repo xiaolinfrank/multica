@@ -306,6 +306,10 @@ export class LocalAiProxy {
   private readonly activeSockets = new Set<Socket>();
   private readonly inFlightUpstream = new Set<http.ClientRequest>();
 
+  getInFlightCount(): number {
+    return this.inFlightUpstream.size;
+  }
+
   constructor(options: LocalAiProxyOptions = {}) {
     this.localToken =
       typeof options.localToken === "string" && options.localToken.trim()

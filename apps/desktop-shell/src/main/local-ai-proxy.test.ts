@@ -466,8 +466,10 @@ describe("LocalAiProxy", () => {
     await proxy.start();
     proxy.setUpstreamConfig({ serverUrl: `http://127.0.0.1:${addr.port}` });
     proxy.setAuthToken("mul_sse_pat");
+    expect(proxy.getInFlightCount()).toBe(0);
 
     const received: string[] = [];
+    let countDuringStream: number | undefined;
     await new Promise<void>((resolve, reject) => {
       const parsed = new URL(`${proxy.getBaseUrl()}/v1/chat/completions`);
       const req = http.request(
@@ -489,6 +491,7 @@ describe("LocalAiProxy", () => {
             received.push(text);
             // First chunk MUST arrive before we release the second chunk.
             if (text.includes("hello") && releaseSecondChunk) {
+              countDuringStream = proxy.getInFlightCount();
               const fn = releaseSecondChunk;
               releaseSecondChunk = null;
               fn();
@@ -503,6 +506,8 @@ describe("LocalAiProxy", () => {
     });
 
     const combined = received.join("");
+    expect(countDuringStream).toBe(1);
+    expect(proxy.getInFlightCount()).toBe(0);
     expect(combined).toContain("hello");
     expect(combined).toContain("world");
     expect(combined).toContain("[DONE]");
@@ -544,6 +549,7 @@ describe("LocalAiProxy", () => {
     proxy.setUpstreamConfig({ serverUrl: `http://127.0.0.1:${addr.port}` });
     proxy.setAuthToken("mul_abort_pat");
 
+    let countBeforeAbort: number | undefined;
     const parsed = new URL(`${proxy.getBaseUrl()}/v1/chat/completions`);
     const clientReq = http.request(
       {
@@ -558,6 +564,7 @@ describe("LocalAiProxy", () => {
       },
       (res) => {
         res.once("data", () => {
+          countBeforeAbort = proxy.getInFlightCount();
           // Disconnect abruptly after receiving the first SSE chunk.
           clientReq.destroy();
           res.destroy();
@@ -574,6 +581,8 @@ describe("LocalAiProxy", () => {
         setTimeout(() => reject(new Error("Upstream was not aborted")), 3000),
       ),
     ]);
+    expect(countBeforeAbort).toBe(1);
+    expect(proxy.getInFlightCount()).toBe(0);
   });
 
   it("ignores HTTP_PROXY/HTTPS_PROXY env vars and supports injected createConnection", async () => {

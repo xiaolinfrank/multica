@@ -165,9 +165,15 @@ import {
   readStarRuntimeCurrent,
   rollbackStarRuntime,
   shouldAutoUpdateStarRuntime,
+  type InstallStarRuntimeResult,
   type StarRuntimeCheckResult,
   type StarRuntimeInstallProgress,
 } from "./star-runtime-installer";
+import {
+  DeferredStarRestartController,
+  isManagedStarRestartConfigCompatible,
+  probeStarActivity,
+} from "./star-idle-restart";
 import {
   canCheckManagedStarRuntimeUpdate,
   planManualStarRuntimeFollowUp,
@@ -425,6 +431,54 @@ let localAiProxyStartPromise: Promise<number | null> | null = null;
 let lastManagedAiUpstream: LocalAiProxyUpstreamConfig | null = null;
 let managedCapabilities: ManagedCapabilitiesController | null = null;
 const starVoiceBridge = new StarVoiceBridge();
+
+type PendingStarRuntimeRestart = {
+  version: string;
+  runtimeRoot: string;
+  config: ShellConfig;
+  reason: "app-upgrade" | "scheduled";
+  hadWorkingRuntime: boolean;
+  installMode: Extract<InstallStarRuntimeResult, { ok: true }>["installMode"];
+};
+
+let deferredStarRestartProgress: StarRuntimeInstallProgress | null = null;
+
+const deferredStarRestart = new DeferredStarRestartController<PendingStarRuntimeRestart>({
+  probeActivity: (signal) => probeStarActivity({
+    workbenchPort: starStatus.state === "running" ? starStatus.workbenchPort : null,
+    aiProxyInFlightCount: localAiProxy?.getInFlightCount() ?? 0,
+    voiceSessionActive: starVoiceBridge.hasActiveSession(),
+    signal,
+  }),
+  canApply: (pending) => !isQuitting && isManagedStarRestartConfigCompatible(currentConfig, pending.config),
+  isBlocked: () => starInstallInProgress || updateInProgress || starRuntimeUpdatePromptOpen ||
+    starStatus.state === "starting" || starStatus.state === "stopping" ||
+    (currentConfig !== null && shouldGateDesktopOnBayClawLogin(currentConfig) && !bayclawAuthUnlocked),
+  onDeferred: (pending, probe) => {
+    console.log(`[desktop-shell] Deferring Star runtime restart to v${pending.version} until Star is idle (${probe.reason})`);
+    const progress: StarRuntimeInstallProgress = {
+      stage: "ready",
+      percent: 100,
+      message: `星舵运行时 v${pending.version} 已就绪，等待星舵空闲后自动重启…`,
+      version: pending.version,
+    };
+    deferredStarRestartProgress = progress;
+    reportStarProgress(progress);
+    void broadcastStarStatus();
+  },
+  onCancelled: () => {
+    const waitingProgress = deferredStarRestartProgress;
+    deferredStarRestartProgress = null;
+    if (!starInstallInProgress && waitingProgress !== null && starInstallProgress === waitingProgress) {
+      starInstallProgress = null;
+      void broadcastStarStatus();
+    }
+  },
+  applyRestart: async (pending) => {
+    await applyAutoUpdatedStarRuntime(pending);
+  },
+});
+
 function openSystemSettingsUrl(url: string): Promise<void> {
   // Permission helpers select fixed OS settings URLs from their allowlists.
   // eslint-disable-next-line no-restricted-syntax
@@ -3868,6 +3922,7 @@ function publishStarRuntimeStatus(status: StarRuntimeStatus): void {
 
 async function startStar(config: ShellConfig): Promise<void> {
   if (isQuitting || config.star?.enabled !== true || !starView) return;
+  deferredStarRestart.cancel();
   invalidateStarEntry();
   const mode = config.star.mode ?? "local";
   publishStarRuntimeStatus({ ...starStatus, mode, state: "starting", entryUrl: null, error: undefined });
@@ -4068,6 +4123,8 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
 }
 
 async function restartStar(): Promise<void> {
+  const hadPendingRestart = deferredStarRestart.hasPending();
+  deferredStarRestart.cancel();
   const config = currentConfig;
   if (!config || config.star?.enabled !== true || isQuitting) return;
   invalidateStarEntry();
@@ -4078,6 +4135,9 @@ async function restartStar(): Promise<void> {
   if (generation !== starEntryGeneration || currentConfig !== config || isQuitting) return;
   starPageLoaded = false;
   await startStar(config);
+  if (hadPendingRestart && starStatus.state === "running") {
+    reseedSkillTargetsAfterStarInstall();
+  }
 }
 
 type StarActionResult = { ok: boolean; error?: string };
@@ -4208,19 +4268,29 @@ async function installStarRuntimeFromStatus(options?: {
       );
     }
     if (check.status === "up-to-date") {
+      const hasPendingRestart = deferredStarRestart.hasPending();
       starAvailableVersion = check.latestVersion;
       reportStarProgress({
         stage: "ready",
         percent: 100,
-        message: `已是最新版本 v${check.currentVersion}。`,
+        message: hasPendingRestart
+          ? `星舵运行时已更新至 v${check.currentVersion}。`
+          : `已是最新版本 v${check.currentVersion}。`,
         version: check.currentVersion,
       });
       const { restartWhenUpToDate } = resolveStarInstallStateTransition({
         wasRunning,
         checkStatus: check.status,
+        hasPendingRestart,
       });
       if (restartWhenUpToDate || (config.star.mode ?? "local") !== "local") {
-        if (currentConfig !== config || isQuitting) throw new Error("Star configuration changed.");
+        if (
+          isQuitting ||
+          (currentConfig !== config && !isManagedStarRestartConfigCompatible(currentConfig, config))
+        ) {
+          throw new Error("Star configuration changed.");
+        }
+        deferredStarRestart.cancel();
         await switchStarConfigToLocal();
         await restartStar();
         reseedSkillTargetsAfterStarInstall();
@@ -4248,6 +4318,7 @@ async function installStarRuntimeFromStatus(options?: {
       },
     });
     if (!result.ok) throw new Error(result.error);
+    deferredStarRestart.cancel();
 
     reportStarProgress({
       stage: "ready",
@@ -4255,7 +4326,12 @@ async function installStarRuntimeFromStatus(options?: {
       message: `星舵运行时已更新至 v${check.version}。`,
       version: check.version,
     });
-    if (currentConfig !== config || isQuitting) throw new Error("Star configuration changed.");
+    if (
+      isQuitting ||
+      (currentConfig !== config && !isManagedStarRestartConfigCompatible(currentConfig, config))
+    ) {
+      throw new Error("Star configuration changed.");
+    }
     await switchStarConfigToLocal();
     await restartStar();
     reseedSkillTargetsAfterStarInstall();
@@ -4300,11 +4376,64 @@ function checkConfiguredStarRuntimeUpdate(
   });
 }
 
+async function applyAutoUpdatedStarRuntime({
+  version,
+  runtimeRoot,
+  config,
+  reason,
+  hadWorkingRuntime,
+  installMode,
+}: PendingStarRuntimeRestart): Promise<boolean> {
+  if (!isManagedStarRestartConfigCompatible(currentConfig, config) || isQuitting) return false;
+  deferredStarRestartProgress = null;
+  starInstallInProgress = true;
+  try {
+    reportStarProgress({
+      stage: "ready",
+      percent: 100,
+      message: `星舵运行时已更新至 v${version}。`,
+      version,
+    });
+    // Restarting refreshes HelixHelm's built-in skills before OpenClaw starts.
+    await restartStar();
+    if (!isManagedStarRestartConfigCompatible(currentConfig, config) || isQuitting) return false;
+    if (starStatus.state !== "running") {
+      if (hadWorkingRuntime && await canRollbackStarRuntime(runtimeRoot).catch(() => false)) {
+        if (!isManagedStarRestartConfigCompatible(currentConfig, config) || isQuitting) return false;
+        console.warn("[desktop-shell] Updated Star runtime failed to start. Restoring the previous release.");
+        const rollback = await rollbackStarRuntime(runtimeRoot);
+        if (!rollback.ok) {
+          console.warn(`[desktop-shell] Star runtime auto-rollback failed: ${rollback.error}`);
+          return false;
+        }
+        reportStarProgress({
+          stage: "switching",
+          percent: null,
+          message: `正在恢复星舵运行时 v${rollback.pointer.version}…`,
+          version: rollback.pointer.version,
+        });
+        if (!isManagedStarRestartConfigCompatible(currentConfig, config) || isQuitting) return false;
+        await restartStar();
+      }
+      return false;
+    }
+    reseedSkillTargetsAfterStarInstall();
+    notifyStarRuntimeAutoUpdated(version);
+    console.log(`[desktop-shell] Star runtime auto-updated (${reason}) to v${version}${installMode ? ` (${installMode})` : ""}`);
+    return true;
+  } finally {
+    starInstallInProgress = false;
+    layoutViews();
+    void broadcastStarStatus();
+  }
+}
+
 /** Checks the managed runtime after a shell upgrade or a successful scheduled shell check. */
 async function autoCheckAndUpdateStarRuntime(
   reason: "app-upgrade" | "scheduled",
   shellCheckStatus: UpdateCheckResult["status"] = "up-to-date",
 ): Promise<void> {
+  if (deferredStarRestart.hasPending()) return;
   if (reason === "app-upgrade") await startupNetdReady;
   const config = currentConfig;
   if (!config || config.star?.enabled !== true || isQuitting) return;
@@ -4316,7 +4445,7 @@ async function autoCheckAndUpdateStarRuntime(
     let check: StarRuntimeCheckResult;
     try {
       const installed = await readStarRuntimeCurrent(runtimeRoot);
-      if (currentConfig !== config || !shouldRunBackgroundStarRuntimeSync({
+      if (!isManagedStarRestartConfigCompatible(currentConfig, config) || !shouldRunBackgroundStarRuntimeSync({
         shellCheckStatus,
         starEnabled: config.star.enabled,
         starMode: config.star.mode ?? "local",
@@ -4324,6 +4453,7 @@ async function autoCheckAndUpdateStarRuntime(
         currentlyInstalled: installed !== null,
         installInProgress: starInstallInProgress || updateInProgress,
         checkInProgress: checkInProgress || starRuntimeUpdatePromptOpen,
+        hasPendingRestart: deferredStarRestart.hasPending(),
         networkState: currentNetworkTransportState(),
       })) return;
 
@@ -4337,7 +4467,7 @@ async function autoCheckAndUpdateStarRuntime(
     }
 
     if (
-      currentConfig !== config ||
+      !isManagedStarRestartConfigCompatible(currentConfig, config) ||
       isQuitting ||
       checkInProgress ||
       starRuntimeUpdatePromptOpen ||
@@ -4360,6 +4490,7 @@ async function autoCheckAndUpdateStarRuntime(
     }
 
     const hadWorkingRuntime = starStatus.state === "running";
+    let pending: PendingStarRuntimeRestart;
     starInstallInProgress = true;
     try {
       starAvailableVersion = check.version;
@@ -4384,47 +4515,20 @@ async function autoCheckAndUpdateStarRuntime(
         return;
       }
 
-      reportStarProgress({
-        stage: "ready",
-        percent: 100,
-        message: `星舵运行时已更新至 v${check.version}。`,
+      pending = {
         version: check.version,
-      });
-      // Restarting runs HelixHelm's built-in skill seeding before OpenClaw
-      // starts, so built-in and bundled skills are refreshed together.
-      if (currentConfig !== config || isQuitting) return;
-      await restartStar();
-      if (currentConfig !== config || isQuitting) return;
-      if (starStatus.state !== "running") {
-        if (hadWorkingRuntime && await canRollbackStarRuntime(runtimeRoot).catch(() => false)) {
-          if (currentConfig !== config || isQuitting) return;
-          console.warn("[desktop-shell] Updated Star runtime failed to start. Restoring the previous release.");
-          const rollback = await rollbackStarRuntime(runtimeRoot);
-          if (!rollback.ok) {
-            console.warn(`[desktop-shell] Star runtime auto-rollback failed: ${rollback.error}`);
-            return;
-          }
-          reportStarProgress({
-            stage: "switching",
-            percent: null,
-            message: `正在恢复星舵运行时 v${rollback.pointer.version}…`,
-            version: rollback.pointer.version,
-          });
-          if (currentConfig !== config || isQuitting) return;
-          await restartStar();
-        }
-        return;
-      }
-      reseedSkillTargetsAfterStarInstall();
-      notifyStarRuntimeAutoUpdated(check.version);
-      console.log(
-        `[desktop-shell] Star runtime auto-updated (${reason}) to v${check.version}${result.installMode ? ` (${result.installMode})` : ""}`,
-      );
+        runtimeRoot,
+        config,
+        reason,
+        hadWorkingRuntime,
+        installMode: result.installMode,
+      };
     } finally {
       starInstallInProgress = false;
       layoutViews();
       void broadcastStarStatus();
     }
+    await deferredStarRestart.schedule(pending);
   } catch (error) {
     console.warn(`[desktop-shell] Star runtime auto-update (${reason}) failed:`, error);
   }
@@ -4472,6 +4576,7 @@ async function rollbackStarRuntimeFromStatus(): Promise<StarActionResult> {
     return { ok: false, error: "请先在设置中启用星舵个人助理。" };
   }
   if (starInstallInProgress) return { ok: false, error: "已有一个安装任务正在进行。" };
+  deferredStarRestart.cancel();
 
   const previousStatus = starStatus;
   invalidateStarEntry();
@@ -4705,6 +4810,7 @@ async function startLocalAgents(config: ShellConfig): Promise<void> {
 
 /** Stops the Star supervisor and Herdr bridge, bounded so quit never hangs. */
 async function stopStarAndHerdr(): Promise<void> {
+  deferredStarRestart.cancel();
   invalidateStarEntry();
   clearExecutionTimers();
   lastNativeConsoleUrl = null;
@@ -5427,7 +5533,12 @@ async function showManualStarRuntimeFollowUp(
   shellVersion: string,
   starCheck: StarRuntimeCheckResult | null,
 ): Promise<void> {
-  const plan = planManualStarRuntimeFollowUp({ appName: APP_NAME, shellVersion, starCheck });
+  const plan = planManualStarRuntimeFollowUp({
+    appName: APP_NAME,
+    shellVersion,
+    starCheck,
+    pendingRestartVersion: deferredStarRestart.getPending()?.version ?? null,
+  });
   if (plan.kind === "show-up-to-date") {
     await showMessageBox({
       type: "info",
@@ -5441,6 +5552,41 @@ async function showManualStarRuntimeFollowUp(
 
   starRuntimeUpdatePromptOpen = true;
   try {
+    if (plan.kind === "prompt-star-restart") {
+      const { response } = await showMessageBox({
+        type: "info",
+        title: plan.title,
+        message: plan.message,
+        detail: plan.detail,
+        buttons: ["Restart Star Now", "Later"],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (response !== 0 || !isManagedStarRestartConfigCompatible(currentConfig, config)) return;
+      const pending = deferredStarRestart.getPending();
+      if (!pending) return;
+      deferredStarRestart.cancel();
+      const applied = await applyAutoUpdatedStarRuntime(pending);
+      if (applied) {
+        await showMessageBox({
+          type: "info",
+          title: `${APP_NAME} update`,
+          message: `Star runtime updated to v${pending.version}.`,
+          buttons: ["OK"],
+        });
+      } else {
+        await showMessageBox({
+          type: "error",
+          title: `${APP_NAME} could not restart Star runtime`,
+          message: `Star runtime could not be restarted to v${pending.version}.`,
+          ...(starStatus.error ? { detail: starStatus.error } : {}),
+          buttons: ["OK"],
+        });
+      }
+      return;
+    }
+
     const { response } = await showMessageBox({
       type: "info",
       title: plan.title,
@@ -5451,7 +5597,13 @@ async function showManualStarRuntimeFollowUp(
       cancelId: 1,
       noLink: true,
     });
-    if (response !== 0 || currentConfig !== config || starCheck?.status !== "update-available") return;
+    if (
+      response !== 0 ||
+      (currentConfig !== config && !isManagedStarRestartConfigCompatible(currentConfig, config)) ||
+      starCheck?.status !== "update-available"
+    ) {
+      return;
+    }
 
     const result = await installStarRuntimeFromStatus({
       showWindowProgress: true,
