@@ -11,6 +11,7 @@ describe("local paths in issue description editors", () => {
   it("decorates prose, links and inline code without changing the document", () => {
     const markdown = [
       "在 /Users/example/报告.pdf。",
+      "NAS 路径：'/Volumes/shared/projects/06管理与规划/12 月平台验收目标'",
       "`/Volumes/Team Files/共享目录`",
       "[报告](file:///Users/example/Team%20Files/报告.pdf)",
       "[附件](/Users/example/Team Files/附件 (最终版).pdf)",
@@ -29,6 +30,7 @@ describe("local paths in issue description editors", () => {
     const links = [...editor.view.dom.querySelectorAll("a")];
     expect(links.map(editorLocalPath)).toEqual([
       "/Users/example/报告.pdf",
+      "/Volumes/shared/projects/06管理与规划/12 月平台验收目标",
       "/Volumes/Team Files/共享目录",
       "/Users/example/Team Files/报告.pdf",
       "/Users/example/Team Files/附件 (最终版).pdf",

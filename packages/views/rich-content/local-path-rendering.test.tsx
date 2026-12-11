@@ -99,6 +99,10 @@ describe("local paths in rendered content", () => {
 
   it.each([
     ["`/Users/example/Team Files/报告.pdf`", "/Users/example/Team Files/报告.pdf", "/Users/example/Team Files/报告.pdf"],
+    ["`'/Volumes/shared/projects/06管理与规划/12 月平台验收目标'`", "'/Volumes/shared/projects/06管理与规划/12 月平台验收目标'", "/Volumes/shared/projects/06管理与规划/12 月平台验收目标"],
+    ["NAS 路径：'/Volumes/shared/projects/06管理与规划/12 月平台验收目标'", "/Volumes/shared/projects/06管理与规划/12 月平台验收目标", "/Volumes/shared/projects/06管理与规划/12 月平台验收目标"],
+    ['NAS 路径："/Volumes/shared/projects/06管理与规划/12 月平台验收目标"', "/Volumes/shared/projects/06管理与规划/12 月平台验收目标", "/Volumes/shared/projects/06管理与规划/12 月平台验收目标"],
+    ["NAS 路径：/Volumes/shared/projects/06管理与规划/12 月平台验收目标", "/Volumes/shared/projects/06管理与规划/12 月平台验收目标", "/Volumes/shared/projects/06管理与规划/12 月平台验收目标"],
     ["[报告](file:///Users/example/Team%20Files/报告.pdf)", "报告", "/Users/example/Team Files/报告.pdf"],
     ["[表格](</Volumes/Team Files/表格.xlsx>)", "表格", "/Volumes/Team Files/表格.xlsx"],
     ["[材料](/Users/example/Team Files/材料 (最终版).pdf)", "材料", "/Users/example/Team Files/材料 (最终版).pdf"],
