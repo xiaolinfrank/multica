@@ -1,5 +1,5 @@
 import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
-import { randomBytes as nodeRandomBytes } from "node:crypto";
+import { createHash, randomBytes as nodeRandomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
@@ -1105,6 +1105,8 @@ export function buildStarChildEnv(
   env.OPENCLAW_STATE_DIR = openclawStateDir;
   if (options.multicaIntegrationPath) {
     env.HELIXHELM_MULTICA_CONFIG = options.multicaIntegrationPath;
+  } else {
+    delete env.HELIXHELM_MULTICA_CONFIG;
   }
   if (options.bayclawProxyFile) {
     env.HELIXHELM_BAYCLAW_PROXY_FILE = options.bayclawProxyFile;
@@ -1513,6 +1515,7 @@ export class StarSupervisor {
   private lifecycleAbort = new AbortController();
   private activeInstanceDir: string | null = null;
   private hostAuthToken: string | null = null;
+  private launchedMulticaIntegrationSha256: string | null | undefined = undefined;
   private bayclawServerUrl = "";
   private stopping = false;
 
@@ -1563,6 +1566,10 @@ export class StarSupervisor {
 
   getStatus(): StarRuntimeStatus {
     return { ...this.status };
+  }
+
+  getLaunchedMulticaIntegrationSha256(): string | null | undefined {
+    return this.launchedMulticaIntegrationSha256;
   }
 
   getInstanceDir(): string | null {
@@ -1654,6 +1661,7 @@ export class StarSupervisor {
     signal: AbortSignal,
   ): Promise<StarRuntimeStatus> {
     if (gen !== this.lifecycleGen) return this.getStatus();
+    this.launchedMulticaIntegrationSha256 = undefined;
     if (this.owned.length > 0) await this.stopOwnedChildren(this.owned, this.stopTimeoutMs);
     if (gen !== this.lifecycleGen) return this.getStatus();
     if (this.owned.length > 0) {
@@ -1810,6 +1818,7 @@ export class StarSupervisor {
       const result = await this.launchManaged(runtime, dataDir, localOwned, signal);
       signal.throwIfAborted();
       this.hostAuthToken = result.token;
+      this.launchedMulticaIntegrationSha256 = result.multicaIntegrationSha256;
       return this.setStatus({
         state: "running",
         mode: "local",
@@ -1823,6 +1832,7 @@ export class StarSupervisor {
       await this.stopOwnedChildren(localOwned, 0);
       if (gen !== this.lifecycleGen) return this.getStatus();
       this.hostAuthToken = null;
+      this.launchedMulticaIntegrationSha256 = undefined;
       return this.setStatus({ state: "error", mode: "local", error: errorMessage(error) });
     } finally {
       for (const entry of localOwned) entry.captureStderr = false;
@@ -1835,7 +1845,7 @@ export class StarSupervisor {
     dataDir: string,
     localOwned: OwnedChild[],
     signal: AbortSignal,
-  ): Promise<{ token: string; entryUrl: string; ports: StarPorts }> {
+  ): Promise<{ token: string; entryUrl: string; ports: StarPorts; multicaIntegrationSha256: string | null }> {
     const { instanceDir } = runtime;
     const ports = await readStarPorts(instanceDir, this.io);
     signal.throwIfAborted();
@@ -1845,6 +1855,8 @@ export class StarSupervisor {
       token,
       this.io,
     );
+    signal.throwIfAborted();
+    if (this.beforeStartManagedRuntime) await this.beforeStartManagedRuntime(dataDir);
     signal.throwIfAborted();
     const caCertPath = join(
       this.homeDir,
@@ -1860,6 +1872,12 @@ export class StarSupervisor {
       "multica-integration.json",
     );
     const hasMulticaIntegration = await isFile(this.io, multicaIntegrationPath);
+    const rawIntegration = hasMulticaIntegration
+      ? await this.io.readFile(multicaIntegrationPath, "utf8").catch(() => null)
+      : null;
+    const multicaIntegrationSha256 = rawIntegration !== null
+      ? createHash("sha256").update(rawIntegration, "utf8").digest("hex")
+      : null;
 
     const env = buildStarChildEnv({
       runtime,
@@ -1876,8 +1894,6 @@ export class StarSupervisor {
     });
     const plans = buildStarSpawnPlans(runtime, env);
 
-    signal.throwIfAborted();
-    if (this.beforeStartManagedRuntime) await this.beforeStartManagedRuntime(dataDir);
     signal.throwIfAborted();
 
     await ensureManagedOpenClawBootstrapConfig({
@@ -1948,7 +1964,7 @@ export class StarSupervisor {
     const entryUrl = handshake.ok
       ? (handshake.starUiUrl ?? handshake.browserUrl)
       : workbenchOrigin;
-    return { entryUrl, token, ports };
+    return { entryUrl, token, ports, multicaIntegrationSha256 };
   }
 
   private spawnManagedChild(
@@ -2097,6 +2113,7 @@ export class StarSupervisor {
   stop(options: { timeoutMs?: number } = {}): Promise<StarRuntimeStatus> {
     return this.enqueueLifecycle(async (gen) => {
       this.hostAuthToken = null;
+      this.launchedMulticaIntegrationSha256 = undefined;
       this.stopping = this.owned.length > 0;
       if (this.stopping && gen === this.lifecycleGen) this.setStatus({ state: "stopping", error: undefined });
       try {

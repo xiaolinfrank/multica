@@ -188,6 +188,7 @@ import {
 } from "./star-cli-link";
 import {
   UnifiedAuthManager,
+  decideStarMulticaIntegrationRestart,
   extractBayClawSessionCookies,
   linkDesktopSessionWithServer,
   readUnifiedAuthState,
@@ -1622,6 +1623,10 @@ function createUnifiedAuthManager(): UnifiedAuthManager | null {
       if (pat) {
         void triggerAutoTunnelEnroll(pat).catch(() => undefined);
       }
+    },
+    onMulticaIntegrationChanged: (event) => {
+      if (unifiedAuth !== manager) return;
+      reconcileStarMulticaIntegration({ accountSwitched: event.accountSwitched });
     },
     isOffline: () => currentNetworkTransportState() === "offline" || !net.isOnline(),
   });
@@ -3954,6 +3959,23 @@ function publishStarRuntimeStatus(status: StarRuntimeStatus): void {
   void broadcastStarStatus();
 }
 
+function reconcileStarMulticaIntegration(options: { accountSwitched: boolean }): void {
+  const active = currentConfig;
+  if (isQuitting || !active || active.star?.enabled !== true || !starSupervisor) return;
+  const action = decideStarMulticaIntegrationRestart({
+    starMode: starStatus.mode,
+    starState: starStatus.state,
+    launchedIntegrationSha256: starSupervisor.getLaunchedMulticaIntegrationSha256(),
+    expectedIntegrationSha256: unifiedAuth?.getExpectedMulticaIntegrationSha256() ?? null,
+    accountSwitched: options.accountSwitched,
+  });
+  if (action === "immediate") {
+    void restartStar().catch(() => undefined);
+  } else if (action === "deferred") {
+    void deferredStarConfigRestart.schedule(active).catch(() => undefined);
+  }
+}
+
 async function startStar(config: ShellConfig): Promise<void> {
   if (isQuitting || config.star?.enabled !== true || !starView) return;
   deferredStarConfigRestart.cancel();
@@ -3980,6 +4002,7 @@ async function startStar(config: ShellConfig): Promise<void> {
     starSupervisor = new StarSupervisor({
       bayclawProxyFile: resolveNetdProxyEndpointPath(app.getPath("userData")),
       beforeStartManagedRuntime: async (dataDir) => {
+        await unifiedAuth?.ensureIntegrationBeforeStarStart().catch(() => undefined);
         await ensureLocalAiProxyStarted();
         await managedCapabilities?.syncOpenClawBeforeStarStart().catch(() => undefined);
         if (currentConfig) {
@@ -4079,6 +4102,9 @@ async function startStar(config: ShellConfig): Promise<void> {
     if (status.state === "running") starAutoRetryCount = 0;
     publishStarRuntimeStatus(status);
     setStarEntry(starUiUrl, cookiesApplied);
+    if (status.state === "running" && status.mode === "local") {
+      reconcileStarMulticaIntegration({ accountSwitched: false });
+    }
     if (shouldSyncOwner) unifiedAuth?.scheduleSync();
     flushStarLocalAgentsPage();
   } catch (error) {
@@ -5046,6 +5072,7 @@ function createMainWindow(
 
   if (railVisible) ensureRailView(win);
 
+  startUnifiedAuth();
   if (bayclawAuthUnlocked && config.star?.enabled === true) {
     createStarView(win, config);
   }
@@ -5057,7 +5084,6 @@ function createMainWindow(
     starServicesStarted = true;
     void startLocalAgents(config);
   }
-  startUnifiedAuth();
   return win;
 }
 

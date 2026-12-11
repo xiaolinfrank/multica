@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   UnifiedAuthManager,
   clearUnifiedCliCredentials,
+  decideStarMulticaIntegrationRestart,
+  ensureManagedMulticaIntegrationFile,
   extractBayClawSessionCookies,
   linkDesktopSessionWithServer,
   readUnifiedAuthState,
@@ -337,6 +340,46 @@ describe("renewDesktopPat", () => {
 });
 
 describe("local credentials", () => {
+  it("writes, preserves, and repairs the managed integration file", async () => {
+    const homeDir = await makeTempDir();
+    const options = {
+      homeDir,
+      starDataDir: join(homeDir, "star-data"),
+      cliBinary: join(homeDir, "bin", "multica"),
+      profileName: "desk",
+      serverUrl: `${SERVER}/`,
+      workspaceId: "ws-1",
+    };
+    const first = await ensureManagedMulticaIntegrationFile(options);
+    const raw = await readFile(first.integrationPath, "utf8");
+    expect(first.integrationChanged).toBe(true);
+    expect(first.integrationSha256).toBe(createHash("sha256").update(raw).digest("hex"));
+    expect(JSON.parse(raw)).toEqual({
+      mode: "remote", binary: options.cliBinary, profile: "desk",
+      serverUrl: SERVER, webUrl: SERVER, workspaceId: "ws-1",
+    });
+    const { ino } = await stat(first.integrationPath);
+    expect(await ensureManagedMulticaIntegrationFile(options)).toEqual({
+      ...first, integrationChanged: false,
+    });
+    expect((await stat(first.integrationPath)).ino).toBe(ino);
+
+    const workspaceUpdate = await ensureManagedMulticaIntegrationFile({ ...options, workspaceId: "ws-2" });
+    expect(workspaceUpdate.integrationChanged).toBe(true);
+    expect(workspaceUpdate.integrationSha256).not.toBe(first.integrationSha256);
+    const caCertFile = join(homeDir, "test-ca.pem");
+    await writeFile(caCertFile, "test cert");
+    const caUpdate = await ensureManagedMulticaIntegrationFile({ ...options, workspaceId: "ws-2", caCertFile });
+    expect(caUpdate.integrationChanged).toBe(true);
+    expect(caUpdate.integrationSha256).not.toBe(workspaceUpdate.integrationSha256);
+    expect(JSON.parse(await readFile(first.integrationPath, "utf8"))).toMatchObject({ workspaceId: "ws-2", caCertFile });
+
+    await rm(first.integrationPath);
+    await symlink(caCertFile, first.integrationPath);
+    await expect(ensureManagedMulticaIntegrationFile(options)).rejects.toThrow(/symlink/);
+    expect(await readFile(caCertFile, "utf8")).toBe("test cert");
+  });
+
   it("writes a 0600 profile, seeds the global config, and preserves fields", async () => {
     const homeDir = await makeTempDir();
     const profileDir = join(homeDir, ".multica", "profiles", "desk");
@@ -570,6 +613,34 @@ describe("auth state", () => {
   });
 });
 
+describe("decideStarMulticaIntegrationRestart", () => {
+  const runningLocal = {
+    starMode: "local",
+    starState: "running",
+    launchedIntegrationSha256: "current",
+    expectedIntegrationSha256: "current",
+    accountSwitched: false,
+  } as const;
+  type RestartOptions = Partial<Parameters<typeof decideStarMulticaIntegrationRestart>[0]>;
+  const cases: [string, RestartOptions, string][] = [
+    ["normal boot", {}, "none"],
+    ["routine renewal", {}, "none"],
+    ["missing launch config", { launchedIntegrationSha256: null }, "deferred"],
+    ["stale launch config", { launchedIntegrationSha256: "previous" }, "deferred"],
+    ["startup with drift", { starState: "starting", launchedIntegrationSha256: null }, "none"],
+    ["running account switch", { accountSwitched: true }, "immediate"],
+    ["starting account switch", { starState: "starting", accountSwitched: true }, "immediate"],
+    ["stopped account switch", { starState: "stopped", accountSwitched: true }, "none"],
+    ["external local process", { launchedIntegrationSha256: undefined }, "none"],
+    ["missing expected config", { expectedIntegrationSha256: null }, "none"],
+    ["attached process", { starMode: "attached", accountSwitched: true }, "none"],
+    ["remote process", { starMode: "remote", launchedIntegrationSha256: null }, "none"],
+  ];
+  it.each(cases)("handles %s", (_label, overrides, action) => {
+    expect(decideStarMulticaIntegrationRestart({ ...runningLocal, ...overrides })).toBe(action);
+  });
+});
+
 describe("UnifiedAuthManager", () => {
   const linkPayloadFor = (userId: string, email: string, name: string) => ({
     ...linkPayload,
@@ -586,9 +657,12 @@ describe("UnifiedAuthManager", () => {
     ) => Promise<{ ok: boolean; setCookies: string[] }>;
     onChanged?: (snapshot: unknown) => void;
     onAuthTokenChanged?: UnifiedAuthManagerOptions["onAuthTokenChanged"];
+    onMulticaIntegrationChanged?: UnifiedAuthManagerOptions["onMulticaIntegrationChanged"];
+    isOffline?: UnifiedAuthManagerOptions["isOffline"];
     now?: () => Date;
   }) {
     const requestJsonMock = requestJson(overrides.route);
+    const starDataDir = join(overrides.homeDir, "star-data");
     const manager = new UnifiedAuthManager({
       serverUrl: SERVER,
       profileName: "desk",
@@ -598,6 +672,12 @@ describe("UnifiedAuthManager", () => {
       allowSelfSignedCert: false,
       requestJson: requestJsonMock,
       getCookies: overrides.cookies,
+      starDataDir,
+      cliBinary: join(overrides.homeDir, "bin", "multica"),
+      ...(overrides.isOffline ? { isOffline: overrides.isOffline } : {}),
+      ...(overrides.onMulticaIntegrationChanged
+        ? { onMulticaIntegrationChanged: overrides.onMulticaIntegrationChanged }
+        : {}),
       ...(overrides.applyOwnerIdentity
         ? { applyOwnerIdentity: overrides.applyOwnerIdentity }
         : {}),
@@ -608,7 +688,7 @@ describe("UnifiedAuthManager", () => {
       ...(overrides.now ? { now: overrides.now } : {}),
       expiresInDays: 90,
     });
-    return { manager, requestJsonMock };
+    return { manager, requestJsonMock, integrationPath: join(starDataDir, "private", "multica-integration.json") };
   }
 
   it("links, writes credentials, and pushes the Star identity", async () => {
@@ -649,7 +729,7 @@ describe("UnifiedAuthManager", () => {
     expect(JSON.stringify(state)).not.toContain("mul_secret_token_value");
   });
 
-  it("skips re-minting while the same user and token are still valid", async () => {
+  it.each(["missing", "drifted", "unchanged"] as const)("checks a %s integration without re-minting a valid PAT", async (fileState) => {
     const homeDir = await makeTempDir();
     const userDataDir = await makeTempDir();
     const applyOwnerIdentity = vi.fn(async () => ({
@@ -671,28 +751,45 @@ describe("UnifiedAuthManager", () => {
       }
       throw new Error(`unexpected ${url}`);
     };
-    const { manager } = createManager({
+    const onMulticaIntegrationChanged = vi.fn();
+    const { manager, integrationPath } = createManager({
       homeDir,
       userDataDir,
       cookies: async () => sessionCookies,
       route,
       applyOwnerIdentity,
+      onMulticaIntegrationChanged,
       now: () => new Date("2026-12-05T00:00:00Z"),
     });
 
     await manager.syncFromSession();
+    const original = await readFile(integrationPath, "utf8");
+    const { ino } = await stat(integrationPath);
+    if (fileState === "missing") await rm(integrationPath);
+    if (fileState === "drifted") await writeFile(integrationPath, "{}\n");
     expect(calls).toBe(1);
     const second = await manager.syncFromSession();
     expect(second.status).toBe("signed_in");
     expect(calls).toBe(2); // only /api/me; no new PAT minted
     expect(second.tokenExpiresAt).toBe("2027-01-01T00:00:00Z");
     expect(applyOwnerIdentity).toHaveBeenCalledTimes(2);
+    expect(await readFile(integrationPath, "utf8")).toBe(original);
+    expect(onMulticaIntegrationChanged).toHaveBeenLastCalledWith({
+      integrationPath,
+      integrationSha256: createHash("sha256").update(original).digest("hex"),
+      changed: fileState !== "unchanged",
+      userId: "user-1",
+      accountSwitched: false,
+    });
+    if (fileState === "unchanged") expect((await stat(integrationPath)).ino).toBe(ino);
   });
 
-  it("rotates when the browser session switches accounts", async () => {
+  it.each([false, true])("reports a same-workspace account switch (explicit sign-out: %s)", async (signOut) => {
     const homeDir = await makeTempDir();
     const userDataDir = await makeTempDir();
     const onAuthTokenChanged = vi.fn();
+    const onMulticaIntegrationChanged = vi.fn();
+    let signedIn = true;
     let currentUser = { id: "user-1", name: "Ada", email: "ada@example.com" };
     const route = (url: string): UnifiedAuthHttpResponse => {
       if (url.endsWith("/api/me")) {
@@ -709,18 +806,31 @@ describe("UnifiedAuthManager", () => {
     const { manager } = createManager({
       homeDir,
       userDataDir,
-      cookies: async () => sessionCookies,
+      cookies: async () => signedIn ? sessionCookies : [],
       route,
       onAuthTokenChanged,
+      onMulticaIntegrationChanged,
       now: () => new Date("2026-12-05T00:00:00Z"),
     });
 
     await manager.syncFromSession();
+    const integrationSha256 = manager.getExpectedMulticaIntegrationSha256();
+    expect(integrationSha256).toMatch(/^[a-f0-9]{64}$/);
+    if (signOut) {
+      signedIn = false;
+      await manager.handleSessionCleared();
+      expect(manager.getExpectedMulticaIntegrationSha256()).toBeNull();
+      signedIn = true;
+    }
     currentUser = { id: "user-2", name: "Grace", email: "grace@example.com" };
     const switched = await manager.syncFromSession();
     expect(switched.user).toMatchObject({ id: "user-2", email: "grace@example.com" });
     expect(onAuthTokenChanged).toHaveBeenNthCalledWith(1, expect.any(String), { userId: "user-1" });
-    expect(onAuthTokenChanged).toHaveBeenNthCalledWith(2, expect.any(String), { userId: "user-2" });
+    expect(onAuthTokenChanged).toHaveBeenLastCalledWith(expect.any(String), { userId: "user-2" });
+    expect(onMulticaIntegrationChanged).toHaveBeenLastCalledWith({
+      integrationPath: expect.any(String), integrationSha256, changed: false,
+      userId: "user-2", accountSwitched: true,
+    });
     const state = await readUnifiedAuthState(userDataDir);
     expect(state?.user?.id).toBe("user-2");
   });
@@ -794,7 +904,7 @@ describe("UnifiedAuthManager", () => {
     expect(await readUnifiedAuthState(userDataDir)).toBeNull();
   });
 
-  it("renews a near-expiry PAT without re-minting", async () => {
+  it.each(["syncFromSession", "renewIfNeeded"] as const)("renews a near-expiry PAT through %s without re-minting", async (method) => {
     const homeDir = await makeTempDir();
     const userDataDir = await makeTempDir();
     let renewed = 0;
@@ -814,11 +924,13 @@ describe("UnifiedAuthManager", () => {
       }
       throw new Error(`unexpected ${url}`);
     };
-    const { manager } = createManager({
+    const onMulticaIntegrationChanged = vi.fn();
+    const { manager, integrationPath, requestJsonMock } = createManager({
       homeDir,
       userDataDir,
       cookies: async () => sessionCookies,
       route,
+      onMulticaIntegrationChanged,
       now: () => new Date("2026-12-05T00:00:00Z"),
     });
 
@@ -830,10 +942,161 @@ describe("UnifiedAuthManager", () => {
     });
     await manager.initialize();
 
-    const snapshot = await manager.renewIfNeeded();
+    const { ino } = await stat(integrationPath);
+    const snapshot = await manager[method]();
     expect(renewed).toBe(1);
     expect(snapshot.status).toBe("signed_in");
     expect(snapshot.tokenExpiresAt).toBe("2027-04-01T00:00:00Z");
+    expect(requestJsonMock.mock.calls.filter(([url]) => url.endsWith("/api/desktop/session-link"))).toHaveLength(1);
+    expect(onMulticaIntegrationChanged).toHaveBeenLastCalledWith(expect.objectContaining({
+      changed: false, accountSwitched: false, userId: "user-1",
+    }));
+    expect((await stat(integrationPath)).ino).toBe(ino);
+  });
+
+  it.each(["initialize", "offline sync", "session-check error", "pre-start"] as const)("repairs cached integration during %s", async (path) => {
+    let signedIn = true;
+    let offline = false;
+    const onMulticaIntegrationChanged = vi.fn();
+    const { manager, requestJsonMock, integrationPath } = createManager({
+      homeDir: await makeTempDir(),
+      userDataDir: await makeTempDir(),
+      cookies: async () => signedIn ? sessionCookies : [],
+      route: (url) => url.endsWith("/api/desktop/session-link")
+        ? { status: 200, body: jsonBody(linkPayload) }
+        : { status: 503, body: "" },
+      isOffline: () => offline,
+      onMulticaIntegrationChanged,
+    });
+    await manager.syncFromSession();
+    const integrationSha256 = manager.getExpectedMulticaIntegrationSha256();
+    await rm(integrationPath);
+    onMulticaIntegrationChanged.mockClear();
+    requestJsonMock.mockClear();
+    offline = path === "offline sync" || path === "pre-start";
+    signedIn = !offline;
+
+    if (path === "initialize") await manager.initialize();
+    else if (path === "pre-start") await manager.ensureIntegrationBeforeStarStart();
+    else await manager.syncFromSession();
+
+    expect(createHash("sha256").update(await readFile(integrationPath)).digest("hex")).toBe(integrationSha256);
+    expect(manager.getExpectedMulticaIntegrationSha256()).toBe(integrationSha256);
+    expect(requestJsonMock).toHaveBeenCalledTimes(path === "session-check error" ? 1 : 0);
+    if (path === "pre-start") {
+      expect(onMulticaIntegrationChanged).not.toHaveBeenCalled();
+    } else {
+      expect(onMulticaIntegrationChanged).toHaveBeenCalledWith({
+        integrationPath, integrationSha256, changed: true, userId: "user-1", accountSwitched: false,
+      });
+    }
+  });
+
+  it("links on first launch and cancels the delayed cookie sync", async () => {
+    vi.useFakeTimers();
+    const { manager, requestJsonMock, integrationPath } = createManager({
+      homeDir: await makeTempDir(),
+      userDataDir: await makeTempDir(),
+      cookies: async () => sessionCookies,
+      route: () => ({ status: 200, body: jsonBody(linkPayload) }),
+    });
+    manager.scheduleSync();
+    await manager.ensureIntegrationBeforeStarStart();
+    expect(JSON.parse(await readFile(integrationPath, "utf8"))).toMatchObject({ workspaceId: "ws-1" });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(requestJsonMock).toHaveBeenCalledExactlyOnceWith(`${SERVER}/api/desktop/session-link`, expect.any(Object));
+  });
+
+  it("bounds startup wait and coalesces concurrent syncs while linking finishes in the background", async () => {
+    vi.useFakeTimers();
+    let startLink!: () => void;
+    const linkStarted = new Promise<void>((resolve) => { startLink = resolve; });
+    let finishLink!: (response: UnifiedAuthHttpResponse) => void;
+    const linkResponse = new Promise<UnifiedAuthHttpResponse>((resolve) => { finishLink = resolve; });
+    const requestJsonMock = vi.fn(() => {
+      startLink();
+      return linkResponse;
+    });
+    const onMulticaIntegrationChanged = vi.fn();
+    const homeDir = await makeTempDir();
+    const manager = new UnifiedAuthManager({
+      serverUrl: SERVER,
+      profileName: "desk",
+      deviceName: "Desktop",
+      homeDir,
+      userDataDir: await makeTempDir(),
+      starDataDir: join(homeDir, "star-data"),
+      cliBinary: join(homeDir, "bin", "multica"),
+      allowSelfSignedCert: false,
+      getCookies: async () => sessionCookies,
+      requestJson: requestJsonMock,
+      onMulticaIntegrationChanged,
+    });
+    const startup = manager.ensureIntegrationBeforeStarStart({ timeoutMs: 25 });
+    await linkStarted;
+    const backgroundSync = manager.syncFromSession();
+    expect(manager.syncFromSession()).toBe(backgroundSync);
+    await vi.advanceTimersByTimeAsync(25);
+    await expect(startup).resolves.toBeUndefined();
+    expect(onMulticaIntegrationChanged).not.toHaveBeenCalled();
+    finishLink({ status: 200, body: jsonBody(linkPayload) });
+    await expect(backgroundSync).resolves.toMatchObject({ status: "signed_in" });
+    expect(requestJsonMock).toHaveBeenCalledExactlyOnceWith(`${SERVER}/api/desktop/session-link`, expect.any(Object));
+    expect(onMulticaIntegrationChanged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      changed: true, accountSwitched: false, userId: "user-1",
+    }));
+  });
+
+  it("does not block Star startup behind a slow /api/me check when cached integration is already ready", async () => {
+    const homeDir = await makeTempDir();
+    const userDataDir = await makeTempDir();
+    let finishMe!: (response: UnifiedAuthHttpResponse) => void;
+    let meStarted!: () => void;
+    const meRequestStarted = new Promise<void>((resolve) => { meStarted = resolve; });
+    const meResponse = new Promise<UnifiedAuthHttpResponse>((resolve) => { finishMe = resolve; });
+    const manager = new UnifiedAuthManager({
+      serverUrl: SERVER,
+      profileName: "desk",
+      deviceName: "Desktop",
+      homeDir,
+      userDataDir,
+      starDataDir: join(homeDir, "star-data"),
+      cliBinary: join(homeDir, "bin", "multica"),
+      allowSelfSignedCert: false,
+      getCookies: async () => sessionCookies,
+      requestJson: (url) => {
+        if (url.endsWith("/api/desktop/session-link")) {
+          return Promise.resolve({ status: 200, body: jsonBody(linkPayload) });
+        }
+        meStarted();
+        return meResponse;
+      },
+    });
+    await manager.syncFromSession();
+    // Simulate cold restart with cached state + existing integration file, followed by slow /api/me check.
+    const coldManager = new UnifiedAuthManager({
+      serverUrl: SERVER,
+      profileName: "desk",
+      deviceName: "Desktop",
+      homeDir,
+      userDataDir,
+      starDataDir: join(homeDir, "star-data"),
+      cliBinary: join(homeDir, "bin", "multica"),
+      allowSelfSignedCert: false,
+      getCookies: async () => sessionCookies,
+      requestJson: () => {
+        meStarted();
+        return meResponse;
+      },
+    });
+    await coldManager.initialize();
+    const slowSync = coldManager.syncFromSession();
+    await meRequestStarted;
+
+    // Must resolve immediately without waiting for the stalled /api/me request or a long timeout.
+    await expect(coldManager.ensureIntegrationBeforeStarStart({ timeoutMs: 60_000 })).resolves.toBeUndefined();
+    finishMe({ status: 200, body: jsonBody({ id: "user-1", name: "Ada", email: "ada@example.com" }) });
+    await expect(slowSync).resolves.toMatchObject({ status: "signed_in" });
   });
 
   it("coalesces rapid scheduleSync calls into one sync", async () => {
