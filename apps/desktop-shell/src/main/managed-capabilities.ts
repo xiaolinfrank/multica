@@ -1169,6 +1169,8 @@ export interface ManagedCapabilitiesProxyInfo {
   baseUrl: string | null;
 }
 
+type AuthChangeSource = "auth" | "auth_renew";
+
 export interface ManagedCapabilitiesControllerOptions {
   serverUrl: string;
   allowSelfSignedCert: boolean;
@@ -1180,12 +1182,13 @@ export interface ManagedCapabilitiesControllerOptions {
   getPat: () => Promise<string | null>;
   getLocalProxyInfo: () => ManagedCapabilitiesProxyInfo;
   onUpdateProxyUpstream?: (config: LocalAiProxyUpstreamConfig | null) => void;
-  onUpdateProxyAuthToken?: (pat: string | null) => void;
+  onUpdateProxyAuthToken?: (pat: string | null, options?: { abortInFlight?: boolean }) => void;
   requestJson: ManagedCapabilitiesRequestJson;
   persistModes?: (modes: StarCapabilitiesConfig) => Promise<void>;
   onOpenClawConfigChanged?: (info: {
     changed: boolean;
     embeddingChanged: boolean;
+    source: "refresh" | AuthChangeSource | "user_mode";
   }) => Promise<void> | void;
   onChanged?: (snapshot: ManagedCapabilitiesSnapshot) => void;
   fs?: Partial<ManagedCapabilitiesFs>;
@@ -1226,6 +1229,7 @@ export class ManagedCapabilitiesController {
   private chain: Promise<unknown> = Promise.resolve();
   private disposed = false;
   private cacheLoaded = false;
+  private authRevision = 0;
 
   constructor(options: ManagedCapabilitiesControllerOptions) {
     this.options = options;
@@ -1260,7 +1264,7 @@ export class ManagedCapabilitiesController {
   initialize(): Promise<ManagedCapabilitiesSnapshot> {
     return this.runExclusive(async () => {
       await this.loadCacheOnce();
-      return this.performRefresh({ notifyRestart: false });
+      return this.performRefresh();
     });
   }
 
@@ -1268,7 +1272,7 @@ export class ManagedCapabilitiesController {
   refresh(): Promise<ManagedCapabilitiesSnapshot> {
     return this.runExclusive(async () => {
       await this.loadCacheOnce();
-      return this.performRefresh({ notifyRestart: true });
+      return this.performRefresh("refresh");
     });
   }
 
@@ -1277,11 +1281,19 @@ export class ManagedCapabilitiesController {
    * proxy token immediately (even ahead of the async queue) so sign-out cuts
    * off in-flight access right away.
    */
-  handleAuthChanged(pat: string | null): Promise<ManagedCapabilitiesSnapshot> {
-    this.options.onUpdateProxyAuthToken?.(pat);
+  handleAuthChanged(
+    pat: string | null,
+    options?: { abortInFlight?: boolean; source?: AuthChangeSource },
+  ): Promise<ManagedCapabilitiesSnapshot> {
+    if (this.disposed) return Promise.resolve(this.getSnapshot());
+    const revision = ++this.authRevision;
+    const normalizedPat = typeof pat === "string" && pat.trim() ? pat.trim() : null;
+    this.options.onUpdateProxyAuthToken?.(normalizedPat, {
+      abortInFlight: normalizedPat === null || options?.abortInFlight !== false,
+    });
     return this.runExclusive(async () => {
       await this.loadCacheOnce();
-      return this.performRefresh({ notifyRestart: true, overridePat: pat });
+      return this.performRefresh(options?.source ?? "auth", { pat: normalizedPat, revision });
     });
   }
 
@@ -1329,6 +1341,7 @@ export class ManagedCapabilitiesController {
         await this.options.onOpenClawConfigChanged?.({
           changed: true,
           embeddingChanged: applyResult.embeddingChanged,
+          source: "user_mode",
         });
       }
 
@@ -1345,7 +1358,7 @@ export class ManagedCapabilitiesController {
     return this.runExclusive(async () => {
       if (this.disposed) return;
       await this.loadCacheOnce();
-      await this.performRefresh({ notifyRestart: false });
+      await this.performRefresh();
     });
   }
 
@@ -1442,20 +1455,40 @@ export class ManagedCapabilitiesController {
     });
   }
 
-  private async performRefresh(options: {
-    notifyRestart: boolean;
-    overridePat?: string | null;
-  }): Promise<ManagedCapabilitiesSnapshot> {
-    if (this.disposed) return this.getSnapshot();
+  private async performRefresh(
+    source?: "refresh" | AuthChangeSource,
+    authChange?: { pat: string | null; revision: number },
+  ): Promise<ManagedCapabilitiesSnapshot> {
+    const revision = authChange?.revision ?? this.authRevision;
+    const isCurrent = (): boolean => !this.disposed && revision === this.authRevision;
+    if (!isCurrent()) return this.getSnapshot();
 
-    const pat =
-      options.overridePat !== undefined
-        ? options.overridePat
-        : await this.options.getPat();
-
+    const pat = authChange ? authChange.pat : await this.options.getPat();
+    if (!isCurrent()) return this.getSnapshot();
     const normalizedPat = typeof pat === "string" && pat.trim() ? pat.trim() : null;
-    this.options.onUpdateProxyAuthToken?.(normalizedPat);
+    if (!authChange) this.options.onUpdateProxyAuthToken?.(normalizedPat);
     this.pushUpstreamToProxy(this.snapshot.server);
+
+    const finishRefresh = async (
+      patch: Partial<ManagedCapabilitiesSnapshot>,
+      result: ApplyManagedCapabilitiesResult | null,
+    ): Promise<ManagedCapabilitiesSnapshot> => {
+      if (isCurrent()) {
+        this.set({
+          ...patch,
+          ...(result?.embeddingReindexNotice ? { embeddingReindexNotice: result.embeddingReindexNotice } : {}),
+        });
+      }
+      // A config write can finish after a new auth event. Its changes still need an idle restart.
+      if (!this.disposed && source && result?.changed) {
+        await this.options.onOpenClawConfigChanged?.({
+          changed: true,
+          embeddingChanged: result.embeddingChanged,
+          source: isCurrent() ? source : "refresh",
+        });
+      }
+      return this.getSnapshot();
+    };
 
     if (!normalizedPat) {
       const applyResult = await this.applyToOpenClaw({
@@ -1463,20 +1496,7 @@ export class ManagedCapabilitiesController {
         server: this.snapshot.server,
         signedIn: false,
       }).catch(() => null);
-      this.set({
-        status: "signed_out",
-        error: undefined,
-        ...(applyResult?.embeddingReindexNotice
-          ? { embeddingReindexNotice: applyResult.embeddingReindexNotice }
-          : {}),
-      });
-      if (options.notifyRestart && applyResult?.changed) {
-        await this.options.onOpenClawConfigChanged?.({
-          changed: true,
-          embeddingChanged: applyResult.embeddingChanged,
-        });
-      }
-      return this.getSnapshot();
+      return finishRefresh({ status: "signed_out", error: undefined }, applyResult);
     }
 
     const fetched = await fetchManagedCapabilitiesConfig({
@@ -1489,7 +1509,7 @@ export class ManagedCapabilitiesController {
       requestJson: this.options.requestJson,
     });
 
-    if (this.disposed) return this.getSnapshot();
+    if (!isCurrent()) return this.getSnapshot();
 
     if (fetched.kind === "unauthorized") {
       this.options.onUpdateProxyAuthToken?.(null);
@@ -1498,20 +1518,7 @@ export class ManagedCapabilitiesController {
         server: this.snapshot.server,
         signedIn: false,
       }).catch(() => null);
-      this.set({
-        status: "signed_out",
-        error: undefined,
-        ...(applyResult?.embeddingReindexNotice
-          ? { embeddingReindexNotice: applyResult.embeddingReindexNotice }
-          : {}),
-      });
-      if (options.notifyRestart && applyResult?.changed) {
-        await this.options.onOpenClawConfigChanged?.({
-          changed: true,
-          embeddingChanged: applyResult.embeddingChanged,
-        });
-      }
-      return this.getSnapshot();
+      return finishRefresh({ status: "signed_out", error: undefined }, applyResult);
     }
 
     if (fetched.kind === "error") {
@@ -1523,14 +1530,7 @@ export class ManagedCapabilitiesController {
           server: cachedServer,
           signedIn: true,
         }).catch(() => null);
-        this.set({
-          status: "offline",
-          error: fetched.error,
-          ...(applyResult?.embeddingReindexNotice
-            ? { embeddingReindexNotice: applyResult.embeddingReindexNotice }
-            : {}),
-        });
-        return this.getSnapshot();
+        return finishRefresh({ status: "offline", error: fetched.error }, applyResult);
       }
       this.set({
         status: "error",
@@ -1551,6 +1551,7 @@ export class ManagedCapabilitiesController {
       },
       this.io,
     ).catch(() => undefined);
+    if (!isCurrent()) return this.getSnapshot();
 
     this.pushUpstreamToProxy(serverConfig);
 
@@ -1559,27 +1560,14 @@ export class ManagedCapabilitiesController {
       server: serverConfig,
       signedIn: true,
     });
-
     const nextStatus =
       serverConfig.enabled && serverConfig.userEnabled ? "ready" : "disabled";
 
-    this.set({
+    return finishRefresh({
       status: nextStatus,
       server: serverConfig,
       lastSyncedAt: syncedAt,
       error: undefined,
-      ...(applyResult?.embeddingReindexNotice
-        ? { embeddingReindexNotice: applyResult.embeddingReindexNotice }
-        : {}),
-    });
-
-    if (options.notifyRestart && applyResult?.changed) {
-      await this.options.onOpenClawConfigChanged?.({
-        changed: true,
-        embeddingChanged: applyResult.embeddingChanged,
-      });
-    }
-
-    return this.getSnapshot();
+    }, applyResult);
   }
 }

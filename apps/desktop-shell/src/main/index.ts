@@ -427,6 +427,7 @@ const starFloating = new StarFloatingController({
 });
 let lastNativeConsoleUrl: string | null = null;
 let unifiedAuth: UnifiedAuthManager | null = null;
+let lastAuthUserId: string | null = null;
 let unifiedAuthRenewTimer: ReturnType<typeof setInterval> | null = null;
 let localAiProxy: LocalAiProxy | null = null;
 let localAiProxyStartPromise: Promise<number | null> | null = null;
@@ -445,13 +446,17 @@ type PendingStarRuntimeRestart = {
 
 let deferredStarRestartProgress: StarRuntimeInstallProgress | null = null;
 
-const deferredStarRestart = new DeferredStarRestartController<PendingStarRuntimeRestart>({
-  probeActivity: (signal) => probeStarActivity({
+function probeLocalStarActivity(signal: AbortSignal) {
+  return probeStarActivity({
     workbenchPort: starStatus.state === "running" ? starStatus.workbenchPort : null,
     aiProxyInFlightCount: localAiProxy?.getInFlightCount() ?? 0,
     voiceSessionActive: starVoiceBridge.hasActiveSession(),
     signal,
-  }),
+  });
+}
+
+const deferredStarRestart = new DeferredStarRestartController<PendingStarRuntimeRestart>({
+  probeActivity: probeLocalStarActivity,
   canApply: (pending) => !isQuitting && isManagedStarRestartConfigCompatible(currentConfig, pending.config),
   isBlocked: () => starInstallInProgress || updateInProgress || starRuntimeUpdatePromptOpen ||
     starStatus.state === "starting" || starStatus.state === "stopping" ||
@@ -479,6 +484,18 @@ const deferredStarRestart = new DeferredStarRestartController<PendingStarRuntime
   applyRestart: async (pending) => {
     await applyAutoUpdatedStarRuntime(pending);
   },
+});
+
+const deferredStarConfigRestart = new DeferredStarRestartController<ShellConfig>({
+  probeActivity: probeLocalStarActivity,
+  canApply: (config) => !isQuitting && Boolean(starSupervisor) &&
+    starStatus.mode === "local" && starStatus.state === "running" &&
+    isManagedStarRestartConfigCompatible(currentConfig, config),
+  isBlocked: () => deferredStarRestart.hasPending() || starInstallInProgress || updateInProgress ||
+    starRuntimeUpdatePromptOpen ||
+    (localAiProxy?.getInFlightCount() ?? 0) > 0 || starVoiceBridge.hasActiveSession() ||
+    (currentConfig !== null && shouldGateDesktopOnBayClawLogin(currentConfig) && !bayclawAuthUnlocked),
+  applyRestart: () => restartStar(),
 });
 
 function openSystemSettingsUrl(url: string): Promise<void> {
@@ -1326,6 +1343,10 @@ function invalidateStarEntry(): void {
 function updateStarRuntimeStatus(status: StarRuntimeStatus): void {
   const previous = starStatus;
   starStatus = status;
+  if (previous.state === "running" && (status.state !== "running" || status.mode !== "local" ||
+      status.instanceId !== previous.instanceId)) {
+    deferredStarConfigRestart.cancel();
+  }
   if (previous.state === "running" && (status.state !== "running" || status.mode !== previous.mode ||
       status.workbenchPort !== previous.workbenchPort || status.instanceId !== previous.instanceId ||
       status.entryUrl !== previous.entryUrl)) {
@@ -1537,6 +1558,7 @@ function stopUnifiedAuth(): void {
   }
   unifiedAuth?.dispose();
   unifiedAuth = null;
+  lastAuthUserId = null;
   starVoiceBridge.setAuthToken(null);
 }
 
@@ -1586,10 +1608,17 @@ function createUnifiedAuthManager(): UnifiedAuthManager | null {
         setupWindow.webContents.send("shell:unified-auth-changed", snapshot);
       }
     },
-    onAuthTokenChanged: (pat) => {
-      if (unifiedAuth === manager) starVoiceBridge.setAuthToken(pat);
-      localAiProxy?.setAuthToken(pat);
-      void managedCapabilities?.handleAuthChanged(pat).catch(() => undefined);
+    onAuthTokenChanged: (pat, { userId }) => {
+      if (unifiedAuth !== manager) return;
+      const sameUser = pat !== null && userId !== null && userId === lastAuthUserId;
+      lastAuthUserId = pat ? userId : null;
+      const abortInFlight = !sameUser;
+      starVoiceBridge.setAuthToken(pat);
+      localAiProxy?.setAuthToken(pat, { abortInFlight });
+      void managedCapabilities?.handleAuthChanged(pat, {
+        abortInFlight,
+        source: sameUser ? "auth_renew" : "auth",
+      }).catch(() => undefined);
       if (pat) {
         void triggerAutoTunnelEnroll(pat).catch(() => undefined);
       }
@@ -1769,8 +1798,8 @@ function startManagedCapabilities(): void {
     onUpdateProxyUpstream: (upstream) => {
       applyManagedAiUpstream(upstream);
     },
-    onUpdateProxyAuthToken: (pat) => {
-      localAiProxy?.setAuthToken(pat);
+    onUpdateProxyAuthToken: (pat, options) => {
+      localAiProxy?.setAuthToken(pat, options);
       starVoiceBridge.setAuthToken(pat);
     },
     requestJson: (url, options) =>
@@ -1792,14 +1821,14 @@ function startManagedCapabilities(): void {
       });
       currentConfig = saved;
     },
-    onOpenClawConfigChanged: ({ changed }) => {
-      if (
-        changed &&
-        starSupervisor &&
-        starStatus.mode === "local" &&
-        starStatus.state === "running"
-      ) {
+    onOpenClawConfigChanged: ({ changed, source }) => {
+      const active = currentConfig;
+      if (!changed || managedCapabilities !== controller || !active || !starSupervisor ||
+        starStatus.mode !== "local" || starStatus.state !== "running") return;
+      if (source === "user_mode" || (source === "auth" && controller.getSnapshot().status === "signed_out")) {
         void restartStar().catch(() => undefined);
+      } else {
+        void deferredStarConfigRestart.schedule(active).catch(() => undefined);
       }
     },
     onChanged: (snapshot) => {
@@ -3927,6 +3956,7 @@ function publishStarRuntimeStatus(status: StarRuntimeStatus): void {
 
 async function startStar(config: ShellConfig): Promise<void> {
   if (isQuitting || config.star?.enabled !== true || !starView) return;
+  deferredStarConfigRestart.cancel();
   deferredStarRestart.cancel();
   invalidateStarEntry();
   const mode = config.star.mode ?? "local";
@@ -4141,6 +4171,7 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
 }
 
 async function restartStar(): Promise<void> {
+  deferredStarConfigRestart.cancel();
   const hadPendingRestart = deferredStarRestart.hasPending();
   deferredStarRestart.cancel();
   const config = currentConfig;
@@ -4594,6 +4625,7 @@ async function rollbackStarRuntimeFromStatus(): Promise<StarActionResult> {
     return { ok: false, error: "请先在设置中启用星舵个人助理。" };
   }
   if (starInstallInProgress) return { ok: false, error: "已有一个安装任务正在进行。" };
+  deferredStarConfigRestart.cancel();
   deferredStarRestart.cancel();
 
   const previousStatus = starStatus;
@@ -4828,6 +4860,7 @@ async function startLocalAgents(config: ShellConfig): Promise<void> {
 
 /** Stops the Star supervisor and Herdr bridge, bounded so quit never hangs. */
 async function stopStarAndHerdr(): Promise<void> {
+  deferredStarConfigRestart.cancel();
   deferredStarRestart.cancel();
   invalidateStarEntry();
   clearExecutionTimers();

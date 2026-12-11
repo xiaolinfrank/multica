@@ -2,10 +2,15 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import type { Socket } from "node:net";
+import { TLSSocket } from "node:tls";
+import { getSystemErrorMap } from "node:util";
 import { normalizeServerUrl } from "../shared/url-protocol";
 import { createAiUpstreamAgent, defaultAiUpstreamCaCertPath } from "./ai-upstream-agent";
 
 const CONTROL_CHARACTERS = /\p{Cc}/u;
+const SYSTEM_ERROR_CODES = new Set(
+  Array.from(getSystemErrorMap().values(), ([name]) => name),
+);
 
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",
@@ -43,6 +48,8 @@ export const DEFAULT_LOCAL_AI_ENDPOINTS: LocalAiProxyEndpoints = {
 };
 
 export const DEFAULT_IMAGE_TIMEOUT_MS = 180_000;
+export const DEFAULT_LLM_HEADER_TIMEOUT_MS = 300_000;
+export const DEFAULT_SEARCH_HEADER_TIMEOUT_MS = 30_000;
 
 export interface LocalAiProxyUpstreamConfig {
   serverUrl: string;
@@ -65,8 +72,10 @@ export interface LocalAiProxyOptions {
   agent?: http.Agent | https.Agent;
   /** Default socket factory for upstream connections (Phase 2 extension hook). */
   createConnection?: http.ClientRequestArgs["createConnection"];
-  /** Timeout for establishing the initial upstream connection/headers. */
+  /** Timeout for establishing the upstream connection, including TLS. */
   upstreamConnectTimeoutMs?: number;
+  /** Overrides the upstream response header timeout for routes other than image writes. */
+  upstreamResponseHeaderTimeoutMs?: number;
   /** Timeout for upstream response headers on image generation and edits. */
   upstreamImageTimeoutMs?: number;
 }
@@ -79,6 +88,23 @@ interface NormalizedUpstreamConfig {
   endpoints: LocalAiProxyEndpoints;
   externalAgent?: http.Agent | https.Agent;
   createConnection?: http.ClientRequestArgs["createConnection"];
+}
+
+function upstreamConfigsEqual(
+  previous: NormalizedUpstreamConfig | null,
+  next: NormalizedUpstreamConfig | null,
+): boolean {
+  if (!previous || !next) return previous === next;
+  return previous.serverUrl === next.serverUrl &&
+    previous.expectedHost === next.expectedHost &&
+    previous.allowSelfSignedCert === next.allowSelfSignedCert &&
+    previous.caCertPath === next.caCertPath &&
+    previous.endpoints.llmBasePath === next.endpoints.llmBasePath &&
+    previous.endpoints.embeddingBasePath === next.endpoints.embeddingBasePath &&
+    previous.endpoints.searchPath === next.endpoints.searchPath &&
+    previous.endpoints.imageBasePath === next.endpoints.imageBasePath &&
+    previous.externalAgent === next.externalAgent &&
+    previous.createConnection === next.createConnection;
 }
 
 function sanitizeEndpointPath(raw: unknown, fallback: string): string {
@@ -222,7 +248,7 @@ function resolveUpstreamTarget(
   rawUrl: string | undefined,
   serverUrl: string,
   endpoints: LocalAiProxyEndpoints,
-): { url: string; imageWrite: boolean } | null {
+): { url: string; pathname: string; timeoutKind: "llm" | "search" | "image" } | null {
   let pathname: string;
   try {
     const parsed = new URL(rawUrl || "/", "http://127.0.0.1");
@@ -233,7 +259,9 @@ function resolveUpstreamTarget(
 
   const upperMethod = method.toUpperCase();
   const base = serverUrl.replace(/\/+$/, "");
-  const target = (path: string, imageWrite = false) => ({ url: `${base}${path}`, imageWrite });
+  const target = (path: string, timeoutKind: "llm" | "search" | "image" = "llm") => ({
+    url: `${base}${path}`, pathname, timeoutKind,
+  });
 
   if (upperMethod === "GET" && pathname === "/v1/models") {
     return target(`${endpoints.llmBasePath}/models`);
@@ -257,19 +285,19 @@ function resolveUpstreamTarget(
     return target(`${endpoints.embeddingBasePath}/embeddings`);
   }
   if (upperMethod === "POST" && pathname === "/search") {
-    return target(endpoints.searchPath);
+    return target(endpoints.searchPath, "search");
   }
   if (upperMethod === "GET" && pathname === "/search/health") {
-    return target(`${endpoints.searchPath}/health`);
+    return target(`${endpoints.searchPath}/health`, "search");
   }
   if (upperMethod === "GET" && pathname === "/v1/images/health") {
-    return target(`${endpoints.imageBasePath}/images/health`);
+    return target(`${endpoints.imageBasePath}/images/health`, "search");
   }
   if (
     upperMethod === "POST" &&
     (pathname === "/v1/images/generations" || pathname === "/v1/images/edits")
   ) {
-    return target(`${endpoints.imageBasePath}${pathname.slice("/v1".length)}`, true);
+    return target(`${endpoints.imageBasePath}${pathname.slice("/v1".length)}`, "image");
   }
   return null;
 }
@@ -295,6 +323,7 @@ export class LocalAiProxy {
   private readonly defaultAgent?: http.Agent | https.Agent;
   private readonly defaultCreateConnection?: http.ClientRequestArgs["createConnection"];
   private readonly upstreamConnectTimeoutMs: number;
+  private readonly upstreamResponseHeaderTimeoutMs?: number;
   private readonly upstreamImageTimeoutMs: number;
 
   private server: http.Server | null = null;
@@ -303,6 +332,8 @@ export class LocalAiProxy {
   private upstream: NormalizedUpstreamConfig | null = null;
   private ownedHttpAgent: http.Agent | null = null;
   private ownedHttpsAgent: http.Agent | null = null;
+  private readonly retiredAgents = new Set<http.Agent>();
+  private readonly ownedAgentRequests = new WeakMap<http.Agent, number>();
   private readonly activeSockets = new Set<Socket>();
   private readonly inFlightUpstream = new Set<http.ClientRequest>();
 
@@ -324,6 +355,9 @@ export class LocalAiProxy {
       options.upstreamConnectTimeoutMs > 0
         ? options.upstreamConnectTimeoutMs
         : 15_000;
+    if (typeof options.upstreamResponseHeaderTimeoutMs === "number" && options.upstreamResponseHeaderTimeoutMs > 0) {
+      this.upstreamResponseHeaderTimeoutMs = options.upstreamResponseHeaderTimeoutMs;
+    }
     this.upstreamImageTimeoutMs =
       typeof options.upstreamImageTimeoutMs === "number" &&
       options.upstreamImageTimeoutMs > 0
@@ -340,7 +374,10 @@ export class LocalAiProxy {
     const server = http.createServer((req, res) => {
       this.handleRequest(req, res);
     });
+    server.requestTimeout = 0;
     server.on("connection", (socket) => {
+      socket.setKeepAlive(true, 30_000);
+      socket.setNoDelay(true);
       this.activeSockets.add(socket);
       socket.on("close", () => {
         this.activeSockets.delete(socket);
@@ -383,7 +420,9 @@ export class LocalAiProxy {
     this.server = null;
     this.port = null;
 
-    this.destroyOwnedAgents();
+    this.retireOwnedAgents();
+    for (const agent of this.retiredAgents) agent.destroy();
+    this.retiredAgents.clear();
 
     if (!server) return;
 
@@ -411,14 +450,14 @@ export class LocalAiProxy {
     return this.localToken;
   }
 
-  setAuthToken(pat: string | null): void {
+  setAuthToken(pat: string | null, options?: { abortInFlight?: boolean }): void {
     const normalized = typeof pat === "string" ? pat.trim() : "";
     const nextPat = normalized ? normalized : null;
     const prevPat = this.pat;
     this.pat = nextPat;
     // Immediately abort in-flight upstream streams on logout or account switch
     // so tokens cannot continue streaming after credentials are revoked.
-    if (prevPat !== null && prevPat !== nextPat) {
+    if (nextPat === null || (prevPat !== null && prevPat !== nextPat && options?.abortInFlight !== false)) {
       for (const upstreamReq of this.inFlightUpstream) {
         upstreamReq.destroy();
       }
@@ -427,32 +466,22 @@ export class LocalAiProxy {
   }
 
   setUpstreamConfig(config: LocalAiProxyUpstreamConfig | null): void {
-    this.destroyOwnedAgents();
-    if (!config) {
-      this.upstream = null;
-      return;
-    }
+    const next = config ? this.normalizeUpstreamConfig(config) : null;
+    if (upstreamConfigsEqual(this.upstream, next)) return;
+    this.upstream = next;
+    this.retireOwnedAgents();
+  }
 
+  private normalizeUpstreamConfig(config: LocalAiProxyUpstreamConfig): NormalizedUpstreamConfig | null {
     const serverUrl = normalizeServerUrl(config.serverUrl);
-    if (!serverUrl) {
-      this.upstream = null;
-      return;
-    }
-
-    let expectedHost = "";
-    try {
-      expectedHost = new URL(serverUrl).host;
-    } catch {
-      this.upstream = null;
-      return;
-    }
+    if (!serverUrl) return null;
 
     const caCertPath =
       config.caCertPath === undefined ? this.defaultCaCertPath : config.caCertPath;
 
-    this.upstream = {
+    return {
       serverUrl,
-      expectedHost,
+      expectedHost: new URL(serverUrl).host,
       allowSelfSignedCert: config.allowSelfSignedCert === true,
       caCertPath,
       endpoints: normalizeEndpoints(config.endpoints),
@@ -465,15 +494,34 @@ export class LocalAiProxy {
 
   /* ---------------------------------------------------------------------- */
 
-  private destroyOwnedAgents(): void {
-    if (this.ownedHttpAgent) {
-      this.ownedHttpAgent.destroy();
-      this.ownedHttpAgent = null;
+  private retireOwnedAgents(): void {
+    const agents = [this.ownedHttpAgent, this.ownedHttpsAgent];
+    this.ownedHttpAgent = null;
+    this.ownedHttpsAgent = null;
+    for (const agent of agents) {
+      if (!agent) continue;
+      this.retiredAgents.add(agent);
+      agent.on("free", (socket: Socket) => socket.destroy());
+      for (const sockets of Object.values(agent.freeSockets)) {
+        for (const socket of sockets ?? []) socket.destroy();
+      }
+      this.destroyDrainedAgent(agent);
     }
-    if (this.ownedHttpsAgent) {
-      this.ownedHttpsAgent.destroy();
-      this.ownedHttpsAgent = null;
-    }
+  }
+
+  private destroyDrainedAgent(agent: http.Agent): void {
+    if (!this.ownedAgentRequests.get(agent) && this.retiredAgents.delete(agent)) agent.destroy();
+  }
+
+  private trackOwnedAgentRequest(agent: http.Agent, request: http.ClientRequest): void {
+    if (agent !== this.ownedHttpAgent && agent !== this.ownedHttpsAgent) return;
+    this.ownedAgentRequests.set(agent, (this.ownedAgentRequests.get(agent) ?? 0) + 1);
+    request.once("close", () => {
+      const remaining = (this.ownedAgentRequests.get(agent) ?? 1) - 1;
+      if (remaining > 0) this.ownedAgentRequests.set(agent, remaining);
+      else this.ownedAgentRequests.delete(agent);
+      this.destroyDrainedAgent(agent);
+    });
   }
 
   private resolveAgent(
@@ -581,14 +629,44 @@ export class LocalAiProxy {
     };
 
     const upstreamReq = requestFn(requestOptions);
+    this.trackOwnedAgentRequest(agent, upstreamReq);
     this.inFlightUpstream.add(upstreamReq);
 
+    const startedAt = performance.now();
     let finished = false;
     let headersReceived = false;
+    let headerTimer: ReturnType<typeof setTimeout> | undefined;
+    const headerTimeoutMs = target.timeoutKind === "image"
+      ? this.upstreamImageTimeoutMs
+      : this.upstreamResponseHeaderTimeoutMs ??
+        (target.timeoutKind === "search" ? DEFAULT_SEARCH_HEADER_TIMEOUT_MS : DEFAULT_LLM_HEADER_TIMEOUT_MS);
+    let timeoutMessage: string | undefined;
+    const timeOut = (message: string): void => {
+      timeoutMessage = message;
+      upstreamReq.destroy(new Error(message));
+    };
+    const connectTimer = setTimeout(() => timeOut("Upstream connection timed out"), this.upstreamConnectTimeoutMs);
+    connectTimer.unref();
+
+    const clearTimers = (): void => {
+      clearTimeout(connectTimer);
+      clearTimeout(headerTimer);
+    };
+
+    const warnUpstream = (message: string, code?: string): void => {
+      console.warn("[desktop-shell] Local AI proxy upstream failure", {
+        pathname: target.pathname,
+        elapsedMs: Math.round(performance.now() - startedAt),
+        headersReceived,
+        code,
+        message,
+      });
+    };
 
     const cleanup = (): void => {
       if (finished) return;
       finished = true;
+      clearTimers();
       this.inFlightUpstream.delete(upstreamReq);
     };
 
@@ -598,35 +676,38 @@ export class LocalAiProxy {
       upstreamReq.destroy();
     };
 
-    const connectTimer = setTimeout(() => {
-      if (!headersReceived && !finished) {
-        upstreamReq.destroy(new Error("Upstream connection timed out"));
-      }
-    }, target.imageWrite ? this.upstreamImageTimeoutMs : this.upstreamConnectTimeoutMs);
-    connectTimer.unref?.();
-
-    const clearConnectTimer = (): void => {
+    const onConnected = (): void => {
+      if (upstreamReq.destroyed || finished || headersReceived) return;
       clearTimeout(connectTimer);
+      headerTimer = setTimeout(() => timeOut("Upstream response headers timed out"), headerTimeoutMs);
+      headerTimer.unref();
     };
+    upstreamReq.setTimeout(0);
+    upstreamReq.once("socket", (socket: Socket) => {
+      socket.setKeepAlive?.(true, 30_000);
+      socket.setNoDelay?.(true);
+      // A tunnel can hand off TLS after TCP connects but before the handshake completes.
+      if (socket instanceof TLSSocket && (socket.connecting || !socket.getCipher())) {
+        socket.once("secureConnect", onConnected);
+      } else if (socket.connecting) {
+        socket.once("connect", onConnected);
+      } else {
+        onConnected();
+      }
+    });
 
     // Abort upstream only if the local client drops before the response ends.
     // Note: in modern Node.js, `clientReq` emits "close" once the request body
     // is consumed, so premature disconnect is observed via `clientReq` "aborted"
     // and `clientRes` "close" while `!clientRes.writableEnded`.
-    clientReq.on("aborted", () => {
-      clearConnectTimer();
-      abortUpstream();
-    });
+    clientReq.on("aborted", abortUpstream);
     clientRes.on("close", () => {
-      if (!clientRes.writableEnded) {
-        clearConnectTimer();
-        abortUpstream();
-      }
+      if (!clientRes.writableEnded) abortUpstream();
     });
 
     upstreamReq.on("response", (upstreamRes) => {
       headersReceived = true;
-      clearConnectTimer();
+      clearTimers();
 
       if (clientRes.destroyed || clientRes.writableEnded) {
         upstreamRes.destroy();
@@ -638,33 +719,46 @@ export class LocalAiProxy {
       clientRes.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
       clientRes.flushHeaders();
 
-      upstreamRes.on("end", () => {
-        cleanup();
-      });
-      upstreamRes.on("close", () => {
-        cleanup();
-      });
-      upstreamRes.on("error", () => {
-        cleanup();
-        if (!clientRes.writableEnded) {
+      const onResponseClosed = (): void => {
+        if (!finished && !upstreamRes.complete) {
+          if (this.inFlightUpstream.has(upstreamReq)) {
+            warnUpstream("Upstream response closed before the stream completed");
+          }
           clientRes.destroy();
         }
-      });
+        cleanup();
+      };
+      upstreamRes.on("end", cleanup);
+      upstreamRes.on("close", onResponseClosed);
+      upstreamRes.on("error", onResponseClosed);
 
       upstreamRes.pipe(clientRes);
     });
 
     upstreamReq.on("error", (error) => {
-      clearConnectTimer();
+      const shouldWarn = this.inFlightUpstream.has(upstreamReq);
       const wasFinished = finished;
       cleanup();
       if (wasFinished || clientRes.destroyed) return;
+      if (shouldWarn) {
+        // Transport errors can include peer data. Use only fixed messages and system error codes.
+        const err = error as NodeJS.ErrnoException;
+        const code = typeof err.errno === "number"
+          ? getSystemErrorMap().get(err.errno)?.[0]
+          : typeof err.code === "string" && SYSTEM_ERROR_CODES.has(err.code)
+            ? err.code
+            : undefined;
+        warnUpstream(timeoutMessage ?? "Upstream request failed", code);
+      }
       writeJsonError(
         clientRes,
         502,
         "upstream_error",
         error.message || "Upstream AI gateway request failed",
       );
+    });
+    upstreamReq.once("close", () => {
+      if (!headersReceived) cleanup();
     });
 
     if (method.toUpperCase() === "GET" || method.toUpperCase() === "HEAD") {

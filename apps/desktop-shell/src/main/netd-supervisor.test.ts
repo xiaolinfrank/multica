@@ -533,6 +533,11 @@ describe("NetdSupervisor lifecycle, auto-enrollment, revocation, and zero preAut
     expect(started.state).toBe("lan");
     expect(started.enrolled).toBe(false);
 
+    const createConnection = supervisor.getCreateConnectionForServerUrl("https://bayclaw.example.com");
+    expect(createConnection).toBeTypeOf("function");
+    expect(supervisor.getCreateConnectionForServerUrl("https://bayclaw.example.com:443/path")).toBe(createConnection);
+    expect(supervisor.getCreateConnectionForServerUrl("https://bayclaw.example.com:8443")).not.toBe(createConnection);
+
     // Loopback proxy endpoint helper file is written with 0600 permissions for Star CLI consumers.
     const proxyEndpointPath = resolveNetdProxyEndpointPath(tempDir);
     const proxyEndpointRaw = JSON.parse(await readFile(proxyEndpointPath, "utf8")) as {
@@ -642,6 +647,22 @@ describe("NetdSupervisor lifecycle, auto-enrollment, revocation, and zero preAut
     queueMicrotask(() => activeChild?.exitWith(0));
     await stopPromise;
     expect(activeChild?.killedSignals).toContain("SIGTERM");
+
+    // Restarting netd on the same proxy port invalidates the cached socket factory
+    // so LocalAiProxy retires stale keep-alive sockets bound to the prior child.
+    await supervisor.start({
+      enabled: true,
+      canonicalHost: "bayclaw.example.com",
+      lanAddr: "10.0.0.10:13000",
+    });
+    const restartedCreateConnection = supervisor.getCreateConnectionForServerUrl("https://bayclaw.example.com");
+    expect(restartedCreateConnection).toBeTypeOf("function");
+    expect(restartedCreateConnection).not.toBe(createConnection);
+
+    const restartedChild = spawnedChildren[1];
+    const secondStopPromise = supervisor.stop();
+    queueMicrotask(() => restartedChild?.exitWith(0));
+    await secondStopPromise;
   });
 
   it("caps consecutive crash restarts at 5 and enters error state without an infinite loop", async () => {

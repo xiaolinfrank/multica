@@ -17,6 +17,7 @@ import {
   type SessionCookie,
   type UnifiedAuthHttpRequestOptions,
   type UnifiedAuthHttpResponse,
+  type UnifiedAuthManagerOptions,
 } from "./unified-auth";
 
 const SERVER = "https://bayclaw.example.com";
@@ -584,7 +585,7 @@ describe("UnifiedAuthManager", () => {
       identity: { userId: string; email: string; displayName: string },
     ) => Promise<{ ok: boolean; setCookies: string[] }>;
     onChanged?: (snapshot: unknown) => void;
-    onAuthTokenChanged?: (pat: string | null) => void;
+    onAuthTokenChanged?: UnifiedAuthManagerOptions["onAuthTokenChanged"];
     now?: () => Date;
   }) {
     const requestJsonMock = requestJson(overrides.route);
@@ -691,6 +692,7 @@ describe("UnifiedAuthManager", () => {
   it("rotates when the browser session switches accounts", async () => {
     const homeDir = await makeTempDir();
     const userDataDir = await makeTempDir();
+    const onAuthTokenChanged = vi.fn();
     let currentUser = { id: "user-1", name: "Ada", email: "ada@example.com" };
     const route = (url: string): UnifiedAuthHttpResponse => {
       if (url.endsWith("/api/me")) {
@@ -709,6 +711,7 @@ describe("UnifiedAuthManager", () => {
       userDataDir,
       cookies: async () => sessionCookies,
       route,
+      onAuthTokenChanged,
       now: () => new Date("2026-12-05T00:00:00Z"),
     });
 
@@ -716,6 +719,8 @@ describe("UnifiedAuthManager", () => {
     currentUser = { id: "user-2", name: "Grace", email: "grace@example.com" };
     const switched = await manager.syncFromSession();
     expect(switched.user).toMatchObject({ id: "user-2", email: "grace@example.com" });
+    expect(onAuthTokenChanged).toHaveBeenNthCalledWith(1, expect.any(String), { userId: "user-1" });
+    expect(onAuthTokenChanged).toHaveBeenNthCalledWith(2, expect.any(String), { userId: "user-2" });
     const state = await readUnifiedAuthState(userDataDir);
     expect(state?.user?.id).toBe("user-2");
   });
@@ -868,7 +873,7 @@ describe("UnifiedAuthManager", () => {
   it("exposes getActivePat internally and notifies onAuthTokenChanged on login, renewal, and unlink without leaking PAT into snapshots", async () => {
     const homeDir = await makeTempDir();
     const userDataDir = await makeTempDir();
-    const tokenEvents: Array<string | null> = [];
+    const onAuthTokenChanged = vi.fn();
     const snapshots: unknown[] = [];
 
     const route = (url: string): UnifiedAuthHttpResponse => {
@@ -893,28 +898,22 @@ describe("UnifiedAuthManager", () => {
       cookies: async () => sessionCookies,
       route,
       onChanged: (snap) => snapshots.push(snap),
-      onAuthTokenChanged: (pat) => tokenEvents.push(pat),
+      onAuthTokenChanged,
       now: () => new Date("2026-12-31T12:00:00Z"),
     });
 
     await manager.syncFromSession();
     expect(await manager.getActivePat()).toBe("mul_secret_token_value");
-    expect(tokenEvents).toEqual(["mul_secret_token_value"]);
+    expect(onAuthTokenChanged).toHaveBeenNthCalledWith(1, "mul_secret_token_value", { userId: linkPayload.user.id });
 
     await manager.renewIfNeeded();
     expect(await manager.getActivePat()).toBe("mul_secret_token_value");
-    expect(tokenEvents).toEqual([
-      "mul_secret_token_value",
-      "mul_secret_token_value",
-    ]);
+    expect(onAuthTokenChanged).toHaveBeenNthCalledWith(2, "mul_secret_token_value", { userId: linkPayload.user.id });
 
     await manager.unlinkDevice();
     expect(await manager.getActivePat()).toBeNull();
-    expect(tokenEvents).toEqual([
-      "mul_secret_token_value",
-      "mul_secret_token_value",
-      null,
-    ]);
+    expect(onAuthTokenChanged).toHaveBeenNthCalledWith(3, null, { userId: null });
+    expect(onAuthTokenChanged).toHaveBeenCalledTimes(3);
 
     for (const snap of [manager.getSnapshot(), ...snapshots]) {
       expect(JSON.stringify(snap)).not.toContain("mul_secret_token_value");
