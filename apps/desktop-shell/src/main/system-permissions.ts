@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type {
+  ComputerControlPermissionsHint,
   NetworkTransportSnapshot,
   StarMode,
   SystemPermissionActionResult,
@@ -57,8 +58,8 @@ const permissionInfo = {
   full_disk_access: { tier: "core", title: "完全磁盘访问权限", description: "用于星舵自动理解微信新增文件，并减少读取本地目录时的反复系统提示。" },
   automation: { tier: "core", title: "自动化", description: "用于通过 Finder 自动挂载 SMB 共享盘，以及按需通过 Safari 协助处理日程。" },
   notifications: { tier: "core", title: "系统通知", description: "用于团队收件箱、聊天回复、星舵回复完成、待办提醒与更新提示。" },
-  screen_recording: { tier: "advanced", title: "屏幕录制", description: "仅在通过本机 Agent（如 Codex）截屏或执行视觉界面自动化时需要；普通办公无需开启。" },
-  accessibility: { tier: "advanced", title: "辅助功能", description: "仅在通过本机 Agent（如 Codex）执行桌面键鼠控制或窗口自动化时需要；普通办公无需开启。" },
+  screen_recording: { tier: "advanced", title: "屏幕录制", description: "星舵内置的电脑控制和本机桌面自动化智能体需要此权限，才能截取屏幕并识别界面内容。" },
+  accessibility: { tier: "advanced", title: "辅助功能", description: "星舵内置的电脑控制和本机桌面自动化智能体需要此权限，才能操作键盘、鼠标和窗口。" },
 } satisfies Record<SystemPermissionId, Pick<SystemPermissionItemSnapshot, "tier" | "title" | "description">>;
 
 const macPrivacySettings = "x-apple.systempreferences:com.apple.preference.security?";
@@ -112,7 +113,7 @@ function networkItem(network: NetworkTransportSnapshot): SystemPermissionItemSna
   });
 }
 
-function screenStatus(status: string | undefined): SystemPermissionStatus {
+function screenStatus(status: string | undefined): "granted" | "denied" | "restricted" | "not-determined" | "manual" {
   switch (status) {
     case "granted":
     case "denied":
@@ -183,11 +184,52 @@ export function detectAdHocSignature(execPath: string): Promise<boolean | null> 
   });
 }
 
+type ComputerControlPermissionsDependencies = Partial<Pick<
+  SystemPermissionsDependencies, "platform" | "systemPreferences" | "detectIsAdHocSigned"
+>>;
+
+export async function checkComputerControlPermissions(
+  deps: ComputerControlPermissionsDependencies = {},
+): Promise<ComputerControlPermissionsHint> {
+  const platform = deps.platform ?? process.platform;
+  if (platform !== "darwin") {
+    const supported = platform === "win32" || platform === "linux";
+    return {
+      platform: supported ? platform : "unsupported",
+      supported,
+      ready: supported,
+      accessibility: "unsupported",
+      screenRecording: "unsupported",
+      adHocSigned: false,
+    };
+  }
+
+  const preferences = deps.systemPreferences ?? (await import("electron")).systemPreferences;
+  const trusted = preferences?.isTrustedAccessibilityClient?.(false);
+  const accessibility = trusted === undefined ? "manual" : trusted ? "granted" : "not-determined";
+  const status = screenStatus(preferences?.getMediaAccessStatus?.("screen"));
+  const screenRecording = status === "restricted" ? "denied" : status;
+  const detectSignature = deps.detectIsAdHocSigned ?? (() => detectAdHocSignature(process.execPath));
+  const adHocSigned = await Promise.resolve().then(detectSignature).catch(() => null);
+  return {
+    platform,
+    supported: true,
+    ready: accessibility === "granted" && screenRecording === "granted",
+    accessibility,
+    screenRecording,
+    adHocSigned: adHocSigned === true,
+  };
+}
+
 export function createSystemPermissionsController(deps: SystemPermissionsDependencies) {
   const { platform, homeDir, micPermission, systemPreferences } = deps;
   const isMac = platform === "darwin";
   const hasMicrophone = isMac || platform === "win32";
   let signatureCheck: Promise<boolean | null> | undefined;
+  const readSignature = (): Promise<boolean | null> => {
+    const detectSignature = deps.detectIsAdHocSigned;
+    return signatureCheck ??= detectSignature ? Promise.resolve().then(detectSignature).catch(() => null) : Promise.resolve(null);
+  };
 
   async function checkWechatDiskAccess(): Promise<WechatDiskAccessHint> {
     const hint = { platform, wechatInstalled: false, readable: !isMac, needsPermission: false, message: "" };
@@ -256,9 +298,7 @@ export function createSystemPermissionsController(deps: SystemPermissionsDepende
   }
 
   async function readSnapshot(network?: NetworkTransportSnapshot): Promise<SystemPermissionsSnapshot> {
-    if (isMac && deps.detectIsAdHocSigned) {
-      signatureCheck ??= Promise.resolve().then(deps.detectIsAdHocSigned).catch(() => null);
-    }
+    const signature = isMac ? readSignature() : null;
     const wechatDiskAccess = await checkWechatDiskAccess();
     const items: SystemPermissionItemSnapshot[] = [];
     if (isMac) items.push(networkItem(network ?? deps.getNetworkSnapshot()));
@@ -300,7 +340,7 @@ export function createSystemPermissionsController(deps: SystemPermissionsDepende
       checkedAt: (deps.now?.() ?? new Date()).toISOString(),
       starMode: deps.getStarMode(),
       herdrHostHint: deps.getHerdrHostHint(),
-      isAdHocSigned: signatureCheck ? await signatureCheck : null,
+      isAdHocSigned: await signature,
       wechatDiskAccess,
       attentionCount: items.filter(({ tier, status }) => tier === "core" && (status === "denied" || status === "needs-check" || status === "restricted")).length,
       items,
@@ -384,6 +424,7 @@ export function createSystemPermissionsController(deps: SystemPermissionsDepende
   return {
     getSnapshot: () => readSnapshot(),
     checkWechatDiskAccess,
+    checkComputerControlPermissions: () => checkComputerControlPermissions({ platform, systemPreferences, detectIsAdHocSigned: readSignature }),
     requestPermission,
     testPermission,
     openPermissionSettings,

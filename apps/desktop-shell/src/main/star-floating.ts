@@ -1,12 +1,13 @@
 import { BrowserWindow, Menu, screen } from "electron";
 import type { IpcMainEvent, IpcMainInvokeEvent, Point, Rectangle, Size, WebContents } from "electron";
+import { installContextMenu } from "./context-menu";
 import { buildSecureWebPreferences, isSafeExternalUrl } from "./window-security";
 
 export const FLOATING_MARGIN = 16;
 export const ORB_SIZE = { width: 108, height: 108 };
-export const CHAT_DEFAULT_SIZE = { width: 420, height: 620 };
+export const CHAT_DEFAULT_SIZE = { width: 440, height: 680 };
 export const CHAT_MIN_SIZE = { width: 360, height: 460 };
-export const CHAT_MAX_SIZE = { width: 680, height: 860 };
+export const CHAT_MAX_SIZE = { width: 720, height: 940 };
 const CHAT_MARGIN = 12;
 const CHAT_LOAD_TIMEOUT_MS = 10_000;
 const ORB_FAILURE = "无法显示星舵光球。请确认本地星舵已登录并支持浮窗 v2，再重试。";
@@ -216,6 +217,7 @@ export interface StarFloatingOptions {
   onOpenLocalPath?: (rawPath: string) => Promise<{ ok: boolean; reason?: string }>;
   onOpenExternal?: (url: string) => void;
   onOpenBayClawLink?: (url: string) => boolean;
+  isInspectEnabled?: (contents: WebContents) => boolean;
   autoShow?: boolean;
   onUserVisibilityChange?: (enabled: boolean) => void;
 }
@@ -440,6 +442,13 @@ export class StarFloatingController {
 
   private bindChat(chat: BrowserWindow, url: string): void {
     const contents = chat.webContents;
+    installContextMenu(chat, {
+      webContents: contents,
+      getServerUrl: () => null,
+      openNewWindow: (targetUrl) => this.handleChatLink(targetUrl),
+      isInspectEnabled: () => this.options.isInspectEnabled?.(contents) ?? false,
+      includeNavigation: false,
+    });
     const trusted = (event: IpcMainEvent | IpcMainInvokeEvent): boolean =>
       this.chat === chat && this.chatReady && chat.isVisible() && isTrustedFloatingSender(event, contents, url);
     contents.ipc.on("star-floating:chat-collapse", (event) => {

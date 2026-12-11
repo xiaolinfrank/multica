@@ -2,6 +2,7 @@
 import { EventEmitter } from "node:events";
 import type { BrowserWindowConstructorOptions, IpcMainEvent, MenuItemConstructorOptions, Point, Rectangle, WebContents } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installContextMenu } from "./context-menu";
 import {
   CHAT_DEFAULT_SIZE,
   ORB_SIZE,
@@ -23,6 +24,8 @@ const controllers: StarFloatingController[] = [];
 let loadPage: (win: FakeWindow, url: string) => Promise<void>;
 const popup = vi.fn();
 const buildMenu = vi.fn((_template: MenuItemConstructorOptions[]) => ({ popup }));
+
+vi.mock("./context-menu", () => ({ installContextMenu: vi.fn() }));
 
 class FakeContents extends EventEmitter {
   ipc = Object.assign(new EventEmitter(), { handle: vi.fn() });
@@ -160,9 +163,9 @@ describe("floating window inputs", () => {
 
   it.each([
     [{ x: 100, y: 120 }, { x: 100, y: 120 }],
-    [{ x: 100, y: 820 }, { x: 100, y: 308 }],
-    [{ x: 1000, y: 120 }, { x: 688, y: 120 }],
-    [{ x: 1000, y: 820 }, { x: 688, y: 308 }],
+    [{ x: 100, y: 820 }, { x: 100, y: 248 }],
+    [{ x: 1000, y: 120 }, { x: 668, y: 120 }],
+    [{ x: 1000, y: 820 }, { x: 668, y: 248 }],
   ])("anchors to the corresponding orb edges at %j", (orb, position) => {
     expect(resolveAnchoredChatBounds(right, { ...orb, ...ORB_SIZE }, CHAT_DEFAULT_SIZE))
       .toEqual({ ...position, ...CHAT_DEFAULT_SIZE });
@@ -297,12 +300,12 @@ describe("StarFloatingController", () => {
     await expect.poll(() => chat.visible).toBe(true);
     expect(orb.visible).toBe(false);
     expect(chat.options).toMatchObject({
-      ...CHAT_DEFAULT_SIZE, resizable: true, ...floatingOptions("chat"),
-      minWidth: 360, minHeight: 460, maxWidth: 680, maxHeight: 860,
+      width: 440, height: 676, resizable: true, ...floatingOptions("chat"),
+      minWidth: 360, minHeight: 460, maxWidth: 720, maxHeight: 940,
     });
     expect(chat.loadURL).toHaveBeenCalledExactlyOnceWith(urls.chatUrl);
     expect(chat.webContents.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining(">= 2"));
-    expect(chat.bounds).toEqual({ x: -436, y: 88, ...CHAT_DEFAULT_SIZE });
+    expect(chat.bounds).toEqual({ x: -456, y: 36, width: 440, height: 676 });
     expect(chat.setMinimumSize).toHaveBeenLastCalledWith(360, 460);
     expect(controller.isChatWebContents(chat.webContents as unknown as WebContents)).toBe(true);
     expect(controller.isChatWebContents(orb.webContents as unknown as WebContents)).toBe(false);
@@ -333,6 +336,23 @@ describe("StarFloatingController", () => {
     expect(orb.destroy).toHaveBeenCalledOnce();
     expect(sharedSession.listenerCount("will-download")).toBe(0);
     expect(controller.state).toEqual({ enabled: false, available: false });
+  });
+
+  it("installs the native menu on chat only and routes its window action through the chat link handler", async () => {
+    const { orb, onOpenBayClawLink, onOpenExternal } = await startOrb();
+    expect(installContextMenu).not.toHaveBeenCalled();
+    const chat = await clickOrb(orb);
+    expect(installContextMenu).toHaveBeenCalledExactlyOnceWith(chat, expect.objectContaining({
+      webContents: chat.webContents,
+      includeNavigation: false,
+    }));
+    const [, options] = vi.mocked(installContextMenu).mock.calls[0];
+    expect(options.getServerUrl()).toBeNull();
+    expect(options.isInspectEnabled(chat.webContents as unknown as WebContents)).toBe(false);
+    const link = "https://bayclaw.example.com/issues/TEAM-1";
+    options.openNewWindow(link);
+    expect(onOpenBayClawLink).toHaveBeenCalledExactlyOnceWith(link);
+    expect(onOpenExternal).toHaveBeenCalledExactlyOnceWith(link);
   });
 
   it("offers native orb menu actions and accepts main-window and hide IPC only from their owners", async () => {

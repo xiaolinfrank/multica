@@ -148,6 +148,8 @@ const starDesktopAPI = {
   permissions: {
     openSystemPermissions: () => ipcRenderer.invoke("star:open-system-permissions"),
     getWechatDiskAccessHint: () => ipcRenderer.invoke("star:get-wechat-disk-access-hint"),
+    getComputerControlPermissions: () => ipcRenderer.invoke("star:get-computer-control-permissions"),
+    openSystemPermission: (id) => ipcRenderer.invoke("star:open-system-permission", id),
   } satisfies StarDesktopPermissionsAPI,
   openTeamUrl: (url: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke("star:open-team-url", url),

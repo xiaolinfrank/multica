@@ -35,6 +35,7 @@ export interface ContextMenuContext {
   canGoBack: boolean;
   canGoForward: boolean;
   includeInspect: boolean;
+  includeNavigation?: boolean;
   supportsTabs?: boolean;
 }
 
@@ -173,8 +174,10 @@ export function buildContextMenuEntries(
   const isPlainCanvas =
     !params.isEditable && !hasSafeLink && !hasImage && !(hasSelection && flags.canCopy);
   if (isPlainCanvas) {
-    entries.push(menuItem("Back", ctx.canGoBack, { type: "back" }));
-    entries.push(menuItem("Forward", ctx.canGoForward, { type: "forward" }));
+    if (ctx.includeNavigation !== false) {
+      entries.push(menuItem("Back", ctx.canGoBack, { type: "back" }));
+      entries.push(menuItem("Forward", ctx.canGoForward, { type: "forward" }));
+    }
     entries.push(menuItem("Reload", true, { type: "reload" }));
     if (ctx.serverUrl && isTrustedWebOrigin(ctx.currentUrl, ctx.serverUrl)) {
       entries.push(SEPARATOR);
@@ -291,6 +294,7 @@ export interface InstallContextMenuOptions {
   openNewTab?: (url: string) => void;
   openNewWindow: (url: string) => void;
   isInspectEnabled: (webContents: WebContents) => boolean;
+  includeNavigation?: boolean;
   /**
    * The content to attach to. Defaults to `win.webContents`; pass a
    * `WebContentsView`'s contents so the menu still pops up on the window.
@@ -422,6 +426,7 @@ export function installContextMenu(
         canGoBack: webContents.navigationHistory.canGoBack(),
         canGoForward: webContents.navigationHistory.canGoForward(),
         includeInspect: options.isInspectEnabled(webContents),
+        includeNavigation: options.includeNavigation,
         supportsTabs: typeof options.openNewTab === "function",
       },
     );

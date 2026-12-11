@@ -75,6 +75,16 @@ function expectWellFormed(entries: readonly ContextMenuEntry[]): void {
 }
 
 describe("buildContextMenuEntries", () => {
+  it("keeps Reload and allowed Inspect on floating chat canvas without Back or Forward", () => {
+    const entries = buildContextMenuEntries(makeInput(), makeContext({
+      serverUrl: null,
+      includeNavigation: false,
+      includeInspect: true,
+    }));
+    expect(labels(entries)).toEqual(["Reload", "Inspect Element"]);
+    expectWellFormed(entries);
+  });
+
   it("builds a spelling and editing menu for a misspelled editable field", () => {
     const entries = buildContextMenuEntries(
       makeInput({

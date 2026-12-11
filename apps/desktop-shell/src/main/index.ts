@@ -189,6 +189,7 @@ import {
 import { defaultAiUpstreamCaCertPath } from "./ai-upstream-agent";
 import { LocalAiProxy, type LocalAiProxyUpstreamConfig } from "./local-ai-proxy";
 import { getStarVoiceAvailability, ManagedCapabilitiesController } from "./managed-capabilities";
+import { syncStarComputerControlConfig } from "./star-computer-control-sync";
 import { StarVoiceBridge } from "./star-voice-bridge";
 import { createMicPermission } from "./mic-permission";
 import {
@@ -402,6 +403,7 @@ let floatingStarEntry: FloatingEntryUrls | null = null;
 const starFloating = new StarFloatingController({
   orbPreload: preloadPath("star-floating-orb.js"),
   chatPreload: preloadPath("star-floating-chat.js"),
+  isInspectEnabled: isDevToolsAllowed,
   onChange: () => {
     refreshTray();
     refreshAppMenu();
@@ -2569,6 +2571,10 @@ function showNativeNotification(
   }
 }
 
+function isDevToolsAllowed(contents: WebContents): boolean {
+  return !app.isPackaged || contents.isDevToolsOpened();
+}
+
 function configureContentWindow(
   win: BrowserWindow,
   contents: WebContents = win.webContents,
@@ -2592,8 +2598,7 @@ function configureContentWindow(
     openNewWindow: (url) => {
       createChildWindow(url);
     },
-    isInspectEnabled: (webContents) =>
-      !app.isPackaged || webContents.isDevToolsOpened(),
+    isInspectEnabled: isDevToolsAllowed,
   });
   if (isWindowContents) {
     installWindowForegroundEvents(win);
@@ -3889,13 +3894,21 @@ async function startStar(config: ShellConfig): Promise<void> {
   if (!starSupervisor) {
     starSupervisor = new StarSupervisor({
       bayclawProxyFile: resolveNetdProxyEndpointPath(app.getPath("userData")),
-      beforeStartManagedRuntime: async () => {
+      beforeStartManagedRuntime: async (dataDir) => {
         await ensureLocalAiProxyStarted();
         await managedCapabilities?.syncOpenClawBeforeStarStart().catch(() => undefined);
         if (currentConfig) {
           await syncStarMemoryBeforeStarStart(currentConfig).catch(() => {
             console.warn("[desktop-shell] Could not configure Star Memory before startup.");
           });
+        }
+        try {
+          const permissions = await systemPermissions.checkComputerControlPermissions();
+          if (permissions.supported) {
+            await syncStarComputerControlConfig({ dataDir, permissionsReady: permissions.ready });
+          }
+        } catch {
+          console.warn("[desktop-shell] Could not configure Star Computer Control before startup.");
         }
       },
     });
@@ -4007,6 +4020,12 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
   win.contentView.addChildView(starView);
   starView.setVisible(false);
   const contents = starView.webContents;
+  installContextMenu(win, {
+    webContents: contents,
+    getServerUrl: resolveStarUiEntryUrl,
+    openNewWindow: (url) => { handleStarNavigation(url); },
+    isInspectEnabled: isDevToolsAllowed,
+  });
   const attention = installStarWindowAttentionEvents(win, contents, () => activeView === "star");
   starWindowAttention = attention;
   const disposeAttention = (): void => {
@@ -6393,6 +6412,19 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle("star:open-system-permissions", async (event) => {
     if (!isTrustedStarSender(event)) return { ok: false };
+    await showSetupWindow({ section: "permissions" });
+    return { ok: true };
+  });
+  ipcMain.handle("star:get-computer-control-permissions", (event) => {
+    if (!isTrustedStarSender(event)) throw new Error("Untrusted Star sender.");
+    return systemPermissions.checkComputerControlPermissions();
+  });
+  ipcMain.handle("star:open-system-permission", async (event, id: unknown) => {
+    if (!isTrustedStarSender(event) || (id !== "accessibility" && id !== "screen_recording")) {
+      return { ok: false };
+    }
+    const { ok } = await systemPermissions.openPermissionSettings(id).catch(() => ({ ok: false }));
+    if (ok) return { ok: true };
     await showSetupWindow({ section: "permissions" });
     return { ok: true };
   });

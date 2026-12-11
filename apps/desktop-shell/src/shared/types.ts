@@ -76,6 +76,19 @@ export interface SystemPermissionsSnapshot {
 export interface StarDesktopPermissionsAPI {
   openSystemPermissions(): Promise<{ ok: boolean }>;
   getWechatDiskAccessHint(): Promise<WechatDiskAccessHint>;
+  getComputerControlPermissions(): Promise<ComputerControlPermissionsHint>;
+  openSystemPermission(id: "accessibility" | "screen_recording"): Promise<{ ok: boolean }>;
+}
+
+export type ComputerControlPermissionState = "granted" | "denied" | "not-determined" | "manual" | "unsupported";
+
+export interface ComputerControlPermissionsHint {
+  platform: "darwin" | "win32" | "linux" | "unsupported";
+  supported: boolean;
+  ready: boolean;
+  accessibility: ComputerControlPermissionState;
+  screenRecording: ComputerControlPermissionState;
+  adHocSigned: boolean;
 }
 
 /** Which view the shell shows after launch when Star is enabled. */
