@@ -4023,7 +4023,6 @@ function createStarView(win: BrowserWindow, config: ShellConfig): void {
   installContextMenu(win, {
     webContents: contents,
     getServerUrl: resolveStarUiEntryUrl,
-    openNewWindow: (url) => { handleStarNavigation(url); },
     isInspectEnabled: isDevToolsAllowed,
   });
   const attention = installStarWindowAttentionEvents(win, contents, () => activeView === "star");

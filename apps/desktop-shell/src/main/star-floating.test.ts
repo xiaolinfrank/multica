@@ -338,8 +338,8 @@ describe("StarFloatingController", () => {
     expect(controller.state).toEqual({ enabled: false, available: false });
   });
 
-  it("installs the native menu on chat only and routes its window action through the chat link handler", async () => {
-    const { orb, onOpenBayClawLink, onOpenExternal } = await startOrb();
+  it("installs the native menu on chat only without navigation or new-window actions", async () => {
+    const { orb } = await startOrb();
     expect(installContextMenu).not.toHaveBeenCalled();
     const chat = await clickOrb(orb);
     expect(installContextMenu).toHaveBeenCalledExactlyOnceWith(chat, expect.objectContaining({
@@ -348,11 +348,8 @@ describe("StarFloatingController", () => {
     }));
     const [, options] = vi.mocked(installContextMenu).mock.calls[0];
     expect(options.getServerUrl()).toBeNull();
+    expect(options.openNewWindow).toBeUndefined();
     expect(options.isInspectEnabled(chat.webContents as unknown as WebContents)).toBe(false);
-    const link = "https://bayclaw.example.com/issues/TEAM-1";
-    options.openNewWindow(link);
-    expect(onOpenBayClawLink).toHaveBeenCalledExactlyOnceWith(link);
-    expect(onOpenExternal).toHaveBeenCalledExactlyOnceWith(link);
   });
 
   it("offers native orb menu actions and accepts main-window and hide IPC only from their owners", async () => {

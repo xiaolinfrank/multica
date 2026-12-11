@@ -445,7 +445,6 @@ export class StarFloatingController {
     installContextMenu(chat, {
       webContents: contents,
       getServerUrl: () => null,
-      openNewWindow: (targetUrl) => this.handleChatLink(targetUrl),
       isInspectEnabled: () => this.options.isInspectEnabled?.(contents) ?? false,
       includeNavigation: false,
     });

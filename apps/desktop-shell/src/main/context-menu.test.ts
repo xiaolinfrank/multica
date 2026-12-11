@@ -133,6 +133,19 @@ describe("buildContextMenuEntries", () => {
     expectWellFormed(entries);
   });
 
+  it("omits Open Link in New Window for same-origin links when supportsNewWindow is false", () => {
+    const entries = buildContextMenuEntries(
+      makeInput({ linkURL: "https://bayclaw.example.com/issues/MUL-2" }),
+      makeContext({ supportsNewWindow: false }),
+    );
+
+    expect(labels(entries)).toEqual([
+      "Open Link in Browser",
+      "Copy Link Address",
+    ]);
+    expectWellFormed(entries);
+  });
+
   it("includes new-window, browser, and copy actions for a same-origin link", () => {
     const entries = buildContextMenuEntries(
       makeInput({ linkURL: "https://bayclaw.example.com/issues/MUL-2" }),

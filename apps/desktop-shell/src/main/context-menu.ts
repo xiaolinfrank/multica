@@ -37,6 +37,7 @@ export interface ContextMenuContext {
   includeInspect: boolean;
   includeNavigation?: boolean;
   supportsTabs?: boolean;
+  supportsNewWindow?: boolean;
 }
 
 export type ContextMenuAction =
@@ -131,12 +132,14 @@ export function buildContextMenuEntries(
           }),
         );
       }
-      entries.push(
-        menuItem("Open Link in New Window", true, {
-          type: "openLinkNewWindow",
-          url: params.linkURL,
-        }),
-      );
+      if (ctx.supportsNewWindow !== false) {
+        entries.push(
+          menuItem("Open Link in New Window", true, {
+            type: "openLinkNewWindow",
+            url: params.linkURL,
+          }),
+        );
+      }
     }
     entries.push(
       menuItem("Open Link in Browser", true, {
@@ -209,7 +212,7 @@ export interface ContextMenuActionHost {
   copyImageAt: (x: number, y: number) => void;
   inspectElement: (x: number, y: number) => void;
   openNewTab?: (url: string) => void;
-  openWindow: (url: string) => void;
+  openWindow?: (url: string) => void;
   goBack: () => void;
   goForward: () => void;
   reload: () => void;
@@ -261,7 +264,7 @@ export function executeContextMenuAction(
       host.openNewTab?.(action.url);
       return;
     case "openLinkNewWindow":
-      host.openWindow(action.url);
+      host.openWindow?.(action.url);
       return;
     case "openLinkExternal":
     case "openPageExternal":
@@ -292,7 +295,7 @@ export function executeContextMenuAction(
 export interface InstallContextMenuOptions {
   getServerUrl: () => string | null;
   openNewTab?: (url: string) => void;
-  openNewWindow: (url: string) => void;
+  openNewWindow?: (url: string) => void;
   isInspectEnabled: (webContents: WebContents) => boolean;
   includeNavigation?: boolean;
   /**
@@ -328,7 +331,7 @@ function createActionHost(
       webContents.inspectElement(x, y);
     },
     ...(options.openNewTab ? { openNewTab: options.openNewTab } : {}),
-    openWindow: options.openNewWindow,
+    ...(options.openNewWindow ? { openWindow: options.openNewWindow } : {}),
     goBack: () => {
       webContents.navigationHistory.goBack();
     },
@@ -428,6 +431,7 @@ export function installContextMenu(
         includeInspect: options.isInspectEnabled(webContents),
         includeNavigation: options.includeNavigation,
         supportsTabs: typeof options.openNewTab === "function",
+        supportsNewWindow: typeof options.openNewWindow === "function",
       },
     );
     if (entries.length === 0) return;
