@@ -126,6 +126,7 @@ describe("shouldRunBackgroundStarRuntimeSync", () => {
   it.each<Partial<SyncInput>>([
     {},
     { autoUpdate: true },
+    { hasPendingRestart: false },
     { networkState: "lan" },
     { networkState: "tsnet_p2p" },
     { networkState: "disabled" },
@@ -145,6 +146,7 @@ describe("shouldRunBackgroundStarRuntimeSync", () => {
     { currentlyInstalled: false },
     { installInProgress: true },
     { checkInProgress: true },
+    { hasPendingRestart: true },
     { networkState: "tsnet_derp" },
   ])("skips an ineligible background check (%j)", (overrides) => {
     expect(shouldRunBackgroundStarRuntimeSync({ ...eligible, ...overrides })).toBe(false);

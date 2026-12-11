@@ -83,6 +83,7 @@ export function shouldRunBackgroundStarRuntimeSync(input: {
   currentlyInstalled: boolean;
   installInProgress: boolean;
   checkInProgress: boolean;
+  hasPendingRestart?: boolean;
   networkState?: NetworkTransportState;
 }): boolean {
   return (
@@ -93,6 +94,7 @@ export function shouldRunBackgroundStarRuntimeSync(input: {
     input.currentlyInstalled === true &&
     !input.installInProgress &&
     !input.checkInProgress &&
+    input.hasPendingRestart !== true &&
     !shouldSkipBackgroundLargeDownload(input.networkState)
   );
 }

@@ -92,7 +92,9 @@ describe("StarVoiceBridge", () => {
     const other = new Sender(2);
     const hotwords = [{ word: "星舵", weight: 10 }, { word: " server validates this ", weight: 100 }];
     const resolved = vi.fn();
+    expect(bridge.hasActiveSession()).toBe(false);
     const starting = bridge.start(owner, { hotwords }).then(resolved);
+    expect(bridge.hasActiveSession()).toBe(true);
     await vi.waitFor(() => expect(control).toHaveLength(1));
     expect(requests[0].url).toBe("/base/api/ai/v1/asr/stream");
     expect(requests[0].headers.authorization).toBe(`Bearer ${PAT}`);
@@ -103,6 +105,7 @@ describe("StarVoiceBridge", () => {
     const socket = sockets[0];
     send(socket, ready);
     await starting;
+    expect(bridge.hasActiveSession()).toBe(true);
     expect(resolved).toHaveBeenCalledWith({ ok: true, sessionId: SESSION_ID, maxSessionMs: 60_000 });
     send(socket, { type: "partial", index: 0, text: "星" });
     send(socket, { type: "segment", index: 0, text: "星舵", startMs: 0, endMs: 40 });
@@ -113,8 +116,10 @@ describe("StarVoiceBridge", () => {
     await vi.waitFor(() => expect(control).toHaveLength(2));
     expect(control[1]).toEqual({ type: "stop" });
     expect(stopped).not.toHaveBeenCalled();
+    expect(bridge.hasActiveSession()).toBe(true);
     send(socket, { type: "end", audioMs: 40 });
     await stopping;
+    expect(bridge.hasActiveSession()).toBe(false);
     expect(stopped).toHaveBeenCalledWith({ ok: true });
     expect(owner.send.mock.calls).toEqual([
       ["star:voice-event", { sessionId: SESSION_ID, type: "partial", index: 0, text: "星" }],
@@ -167,6 +172,7 @@ describe("StarVoiceBridge", () => {
     await vi.waitFor(() => expect(sender.send).toHaveBeenCalledExactlyOnceWith(
       "star:voice-event", expect.objectContaining({ sessionId: SESSION_ID, type: "error", code: "network", retryable: true }),
     ));
+    expect(bridge.hasActiveSession()).toBe(false);
   });
 
   it("resolves stop with false after forwarding a terminal server error", async () => {

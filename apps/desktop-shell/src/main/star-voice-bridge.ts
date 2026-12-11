@@ -102,6 +102,10 @@ export class StarVoiceBridge {
     return this.pat !== null;
   }
 
+  hasActiveSession(): boolean {
+    return this.sessions.size > 0;
+  }
+
   async start(sender: VoiceSender, options?: unknown): Promise<StarVoiceStartResult> {
     const { pat, upstream } = this;
     if (!pat) return SIGNED_OUT;

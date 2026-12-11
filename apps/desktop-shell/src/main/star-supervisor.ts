@@ -136,6 +136,7 @@ export type StarFetch = (
     headers?: Record<string, string>;
     body?: string;
     signal?: AbortSignal;
+    redirect?: RequestRedirect;
   },
 ) => Promise<StarFetchResponse>;
 
