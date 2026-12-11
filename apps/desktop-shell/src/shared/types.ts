@@ -288,6 +288,8 @@ export interface StarConfig {
    * a newer release is published. Defaults to `true` when omitted.
    */
   autoUpdate?: boolean;
+  /** Show the Star floating orb by default. Defaults to `true` when omitted. */
+  floatingEnabled?: boolean;
   /** Per-capability managed vs. BYOK routing preferences. */
   capabilities?: StarCapabilitiesConfig;
 }

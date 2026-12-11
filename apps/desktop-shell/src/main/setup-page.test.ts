@@ -44,6 +44,14 @@ describe("renderSetupPageHtml", () => {
     ]);
   });
 
+  it("defaults the Star floating orb checkbox to on and includes it in config saves", () => {
+    expect(panel("star")).toContain('<input id="star-floating-enabled" name="starFloatingEnabled" type="checkbox" checked />');
+    expect(panel("star")).toContain('<label for="star-floating-enabled">');
+    expect(html).toMatch(/var configInputs = \[[^\]]*\bstarFloatingEnabledInput\b/);
+    expect(html).toContain('starFloatingEnabledInput.checked = star.floatingEnabled !== false;');
+    expect(html).toContain('floatingEnabled: starFloatingEnabledInput.checked,');
+  });
+
   it("recommends local management first and defaults to it when the mode is missing", () => {
     const modeOptions = panel("star").match(/<select id="star-mode"[^>]*>([\s\S]*?)<\/select>/)?.[1] ?? "";
     expect([...modeOptions.matchAll(/<option value="([^"]+)"/g)].map((option) => option[1]))

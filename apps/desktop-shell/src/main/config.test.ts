@@ -514,6 +514,32 @@ describe("ShellConfig v2 — star and herdr", () => {
     ).toBe(false);
   });
 
+  it("leaves the Star floating orb preference unset in older configs", () => {
+    expect(coerceStarConfig({ enabled: true })).not.toHaveProperty("floatingEnabled");
+  });
+
+  it.each([true, false])("preserves floatingEnabled: %s through validation, save and load", async (floatingEnabled) => {
+    const validated = validateShellConfigPayload({
+      serverUrl: "https://bayclaw.example.com",
+      star: { enabled: true, floatingEnabled },
+    });
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(validated.config.star?.floatingEnabled).toBe(floatingEnabled);
+    const filePath = userConfigPath();
+    await saveShellConfig(filePath, validated.config);
+    const loaded = await loadShellConfig({ userConfigPath: filePath, env: {}, argv: [] });
+    expect(loaded.config?.star?.floatingEnabled).toBe(floatingEnabled);
+  });
+
+  it.each(["false", 0, null])("rejects a non-boolean floatingEnabled: %j in settings", (floatingEnabled) => {
+    expect(coerceStarConfig({ enabled: true, floatingEnabled })).not.toHaveProperty("floatingEnabled");
+    expect(validateShellConfigPayload({
+      serverUrl: "https://bayclaw.example.com",
+      star: { enabled: true, floatingEnabled },
+    })).toEqual({ ok: false, error: "Invalid Star configuration: floatingEnabled must be a boolean." });
+  });
+
   it("parses and persists the optional star.autoUpdate flag", async () => {
     expect(coerceStarConfig({ enabled: true, autoUpdate: true })?.autoUpdate).toBe(true);
     expect(coerceStarConfig({ enabled: true, autoUpdate: false })?.autoUpdate).toBe(
