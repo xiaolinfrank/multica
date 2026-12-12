@@ -161,17 +161,20 @@ export async function prepareOpenClawUpgrade(dataDir: string, release: string): 
   if (stores.some(({ family, version }) => version > schemas[family])) {
     throw new Error("The installed Star runtime is too old to read the OpenClaw databases.");
   }
-  if (!stores.some(({ family, version }) => version < schemas[family])) return null;
+  if (stores.length && !stores.some(({ family, version }) => version < schemas[family])) return null;
+
+  const paths = ["openclaw.json", "openclaw.json.last-good", "config-journal-fingerprint.key", "gateway-token"];
+  if (await directoryExists(join(root, "client"))) {
+    paths.push(join("client", "credentials.sqlite"), join("client", "credentials.sqlite-wal"));
+  }
+  // OpenClaw can migrate an existing configuration before it creates its first database.
+  if (!stores.length && !(await Promise.all(paths.map(path => regularFile(join(root, path))))).some(Boolean)) return null;
 
   const backups = join(dataDir, "openclaw-backups");
   await mkdir(backups, { recursive: true, mode: 0o700 });
   await directoryExists(backups);
   const stage = await mkdtemp(join(backups, ".preparing-"));
   try {
-    const paths = ["openclaw.json", "openclaw.json.last-good", "config-journal-fingerprint.key", "gateway-token"];
-    if (await directoryExists(join(root, "client"))) {
-      paths.push(join("client", "credentials.sqlite"), join("client", "credentials.sqlite-wal"));
-    }
     for (const store of stores) {
       paths.push(store.path, store.path + "-wal", store.path + ".seal");
     }

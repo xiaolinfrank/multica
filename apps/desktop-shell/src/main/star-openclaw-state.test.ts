@@ -69,6 +69,21 @@ describe("managed OpenClaw upgrades", () => {
     expect(await readdir(dataDir)).toEqual(["openclaw"]);
   });
 
+  it.each(["openclaw.json", "client/credentials.sqlite"])("backs up an existing %s before the first database appears", async (name) => {
+    const { current, state, dataDir } = await fixture();
+    const source = join(state, name);
+    if (name.endsWith(".sqlite")) await database(source, 1);
+    else await put(source, JSON.stringify({ skills: { workshop: { autonomous: { mode: "off" } } } }));
+    const original = await readFile(source);
+    const dir = await prepareOpenClawUpgrade(dataDir, current);
+    if (!dir) throw Error("Missing profile backup");
+    const receipt = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8"));
+    expect(receipt.stores).toEqual([]);
+    expect(receipt.files[join(...name.split("/"))]).toBe(createHash("sha256").update(original).digest("hex"));
+    expect(await readFile(join(dir, name))).toEqual(original);
+    expect(await readFile(source)).toEqual(original);
+  });
+
   it("preserves the old config, seals, multiple agents and uncheckpointed messages before migration", async () => {
     const { current, state, dataDir } = await fixture();
     const main = "agents/main/agent/openclaw-agent.sqlite";

@@ -9,6 +9,7 @@ import {
   DEFAULT_GATEWAY_PORT,
   DEFAULT_HANDSHAKE_TIMEOUT_MS,
   DEFAULT_HEALTH_TIMEOUT_MS,
+  DEFAULT_WIN32_GATEWAY_TIMEOUT_MS,
   DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS,
   DEFAULT_WIN32_HEALTH_TIMEOUT_MS,
   DEFAULT_WORKBENCH_PORT,
@@ -679,6 +680,7 @@ describe("waitForStarHealth", () => {
     expect(DEFAULT_HEALTH_TIMEOUT_MS).toBe(90_000);
     expect(DEFAULT_HANDSHAKE_TIMEOUT_MS).toBe(15_000);
     expect(DEFAULT_WIN32_HEALTH_TIMEOUT_MS).toBe(300_000);
+    expect(DEFAULT_WIN32_GATEWAY_TIMEOUT_MS).toBe(420_000);
     expect(DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS).toBe(65_000);
   });
 
@@ -1339,10 +1341,11 @@ describe("StarSupervisor", () => {
       paths: runtimePaths(instanceDir),
     });
     let nowMs = 0;
-    const gatewayReadyAt = 240_000;
+    const gatewayReadyAt = 330_000;
     const fetchImpl = vi.fn(async (url: string) => {
       if (url.includes(":19889") && nowMs < gatewayReadyAt) {
-        throw new Error("ECONNREFUSED");
+        if (nowMs < 120_000) throw new Error("ECONNREFUSED");
+        return { status: 503, ok: false, json: async () => ({ ready: false }) };
       }
       return {
         ok: true,
