@@ -1,4 +1,10 @@
 import * as inputSchemas from "./cockpit-input-schemas";
+import {
+  ManagedUsageOperationsSchema,
+  ManagedUsageSummarySchema,
+  type ManagedUsageOperationsPage,
+  type ManagedUsageSummaryRow,
+} from "./managed-usage-schemas";
 import type * as inputTypes from "../types/cockpit-input";
 import { cockpitInputBody, cockpitInputSearch } from "./cockpit-input-transport";
 import type * as MeetingDirectory from "../types/cockpit-meeting-directory";
@@ -1217,7 +1223,7 @@ function subscriberTarget(
 type WorkspaceScope = string | { workspaceId: string };
 
 /** `readOnly` marks a POST that changes nothing on the server. */
-type ApiRequestInit = RequestInit & { readOnly?: boolean; retryCsrf?: boolean };
+type ApiRequestInit = RequestInit & { readOnly?: boolean; retryCsrf?: boolean; accountScoped?: boolean };
 
 function workspaceHeader(
   scope?: WorkspaceScope,
@@ -1537,12 +1543,12 @@ export class ApiClient {
     return match ? match.slice(prefix.length) || null : null;
   }
 
-  private authHeaders(): Record<string, string> {
+  private authHeaders(accountScoped = false): Record<string, string> {
     const headers: Record<string, string> = {};
     const token = this.getToken();
     if (token) headers["Authorization"] = `Bearer ${token}`;
     const slug = getCurrentSlug();
-    if (slug) headers["X-Workspace-Slug"] = slug;
+    if (slug && !accountScoped) headers["X-Workspace-Slug"] = slug;
     const csrf = this.readCsrfValue();
     if (csrf) headers[CSRF_HEADER] = csrf;
     const id = this.options.identity;
@@ -1626,7 +1632,7 @@ export class ApiClient {
     // that cookie may have just been replaced.
     const buildHeaders = (): Record<string, string> => ({
       "X-Request-ID": rid,
-      ...this.authHeaders(),
+      ...this.authHeaders(init?.accountScoped),
       ...(init?.extraHeaders ?? {}),
       ...((init?.headers as Record<string, string>) ?? {}),
     });
@@ -1645,7 +1651,7 @@ export class ApiClient {
       body: typeof init?.body === "string" ? init.body : null,
     });
 
-    const { readOnly: _readOnly, ...requestInit } = init ?? {};
+    const { readOnly: _readOnly, accountScoped: _accountScoped, ...requestInit } = init ?? {};
     const send = async () => {
       try {
         return await fetch(`${this.baseUrl}${path}`, {
@@ -5719,6 +5725,36 @@ export class ApiClient {
       [],
       { endpoint: "GET /api/runtimes/:id/usage/by-hour" },
     );
+  }
+
+  async getManagedUsageSummary(
+    range: { from: string; to: string },
+    signal?: AbortSignal,
+  ): Promise<ManagedUsageSummaryRow[]> {
+    const path = "/api/ai/usage/me/summary";
+    const query = new URLSearchParams({ grain: "total", group_by: "service_type", ...range });
+    const data = await this.fetch<unknown>(`${path}?${query}`, { signal, accountScoped: true });
+    const rows = parseWithFallback<ManagedUsageSummaryRow[] | null>(
+      data, ManagedUsageSummarySchema, null, { endpoint: `GET ${path}` },
+    );
+    if (!rows) throw new Error(`Malformed response from ${path}`);
+    return rows;
+  }
+
+  async getManagedUsageOperations(
+    range: { from: string; to: string },
+    cursor: string | null,
+    signal?: AbortSignal,
+  ): Promise<ManagedUsageOperationsPage> {
+    const path = "/api/ai/usage/me/operations";
+    const query = new URLSearchParams({ ...range, limit: "20" });
+    if (cursor) query.set("cursor", cursor);
+    const data = await this.fetch<unknown>(`${path}?${query}`, { signal, accountScoped: true });
+    const page = parseWithFallback<ManagedUsageOperationsPage | null>(
+      data, ManagedUsageOperationsSchema, null, { endpoint: `GET ${path}` },
+    );
+    if (!page) throw new Error(`Malformed response from ${path}`);
+    return page;
   }
 
   // Workspace dashboard — six rollups for `/{slug}/usage`. Each accepts an

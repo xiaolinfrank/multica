@@ -16,6 +16,7 @@ interface ConfigState {
   googleClientId: string;
   starLoginEnabled: boolean;
   localDashboardEnabled: boolean;
+  aiGatewayMetering: boolean;
   singleOwner: boolean;
   // Explicit self-host opt-in for RFC 1918 IPv4 CLI callback hosts. Defaults
   // to false so only loopback hosts (localhost, 127.0.0.1, [::1]) are accepted.
@@ -87,6 +88,7 @@ interface ConfigState {
     googleClientId?: string;
     starLoginEnabled?: boolean;
     localDashboardEnabled?: boolean;
+    aiGatewayMetering?: boolean;
     singleOwner?: boolean;
     allowPrivateCliCallback?: boolean;
     workspaceCreationDisabled?: boolean;
@@ -120,6 +122,7 @@ export const configStore = createStore<ConfigState>((set) => ({
   googleClientId: "",
   starLoginEnabled: false,
   localDashboardEnabled: false,
+  aiGatewayMetering: false,
   singleOwner: false,
   allowPrivateCliCallback: false,
   daemonServerUrl: "",
@@ -146,6 +149,7 @@ export const configStore = createStore<ConfigState>((set) => ({
     googleClientId = "",
     starLoginEnabled = false,
     localDashboardEnabled = false,
+    aiGatewayMetering = false,
     singleOwner = false,
     allowPrivateCliCallback = false,
     workspaceCreationDisabled = false,
@@ -156,6 +160,7 @@ export const configStore = createStore<ConfigState>((set) => ({
       googleClientId,
       starLoginEnabled: starLoginEnabled === true,
       localDashboardEnabled: localDashboardEnabled === true,
+      aiGatewayMetering: aiGatewayMetering === true,
       singleOwner: singleOwner === true,
       allowPrivateCliCallback,
       workspaceCreationDisabled,

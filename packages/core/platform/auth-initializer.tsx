@@ -80,6 +80,7 @@ export function AuthInitializer({
           googleClientId: cfg.google_client_id,
           starLoginEnabled: cfg.star_login_enabled,
           localDashboardEnabled: cfg.local_dashboard_enabled,
+          aiGatewayMetering: cfg.ai_gateway_metering,
           singleOwner: cfg.single_owner,
           // Explicit self-host opt-in; absent/false keeps CLI callbacks loopback-only.
           allowPrivateCliCallback: cfg.allow_private_cli_callback === true,

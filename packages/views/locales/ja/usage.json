@@ -1,6 +1,53 @@
 {
   "title": "分析",
   "tab_usage": "使用量",
+  "managed": {
+    "labels": {
+      "tab": "マネージドサービスの使用量",
+      "scope_note": "マネージドサービスの個人別利用記録です。1 日は 00:00 UTC に始まります。",
+      "pending_note": "使用量の確認が済むまで、同じリクエストが確認待ちと他のステータスの両方に含まれる場合があります。",
+      "total_tokens": "合計トークン",
+      "input_tokens": "入力トークン",
+      "output_tokens": "出力トークン",
+      "successful_search_calls": "成功した検索呼び出し",
+      "image_calls": "画像呼び出し",
+      "requested_images": "リクエスト枚数",
+      "cache_read": "キャッシュ読み取り",
+      "cache_write": "キャッシュ書き込み",
+      "reasoning": "推論トークン",
+      "returned_images": "返された画像",
+      "results": "結果",
+      "unknown": "不明",
+      "unknown_time": "時刻不明",
+      "recent_requests": "最近のリクエスト",
+      "operation_id": "操作 ID",
+      "load_more": "さらに読み込む"
+    },
+    "state": {
+      "loading_summary": "使用量の概要を読み込んでいます...",
+      "summary_error": "使用量の概要を読み込めませんでした。更新して再試行してください。",
+      "empty_summary": "この期間にマネージドサービスの利用はありません。",
+      "loading_requests": "リクエストを読み込んでいます...",
+      "requests_error": "リクエストを読み込めませんでした。更新して再試行してください。",
+      "empty_requests": "この期間にリクエストはありません。",
+      "archived_requests": "この期間の一部の日付ではリクエストの詳細を確認できません。"
+    },
+    "status": {
+      "completed": "完了",
+      "failed": "失敗",
+      "interrupted": "中断",
+      "in_progress": "処理中",
+      "pending": "確認待ち",
+      "unknown": "ステータス不明"
+    },
+    "service": {
+      "llm": "言語モデル",
+      "embedding": "埋め込み",
+      "search": "検索",
+      "image": "画像",
+      "unknown": "サービス不明"
+    }
+  },
   "header": {
     "timezone_and_updated": "{{tz}} · {{time}} 更新",
     "refresh": "更新"

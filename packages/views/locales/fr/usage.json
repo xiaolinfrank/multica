@@ -1,6 +1,53 @@
 {
   "title": "Statistiques",
   "tab_usage": "Consommation",
+  "managed": {
+    "labels": {
+      "tab": "Usage des services gérés",
+      "scope_note": "Historique personnel des services gérés. Chaque jour commence à 00:00 UTC.",
+      "pending_note": "Une demande peut figurer dans plusieurs catégories tant que son usage reste à confirmer.",
+      "total_tokens": "Total de tokens",
+      "input_tokens": "Tokens en entrée",
+      "output_tokens": "Tokens en sortie",
+      "successful_search_calls": "Recherches réussies",
+      "image_calls": "Appels d’image",
+      "requested_images": "Images demandées",
+      "cache_read": "Lecture du cache",
+      "cache_write": "Écriture en cache",
+      "reasoning": "Tokens de raisonnement",
+      "returned_images": "Images renvoyées",
+      "results": "Résultats",
+      "unknown": "Inconnu",
+      "unknown_time": "Heure inconnue",
+      "recent_requests": "Demandes récentes",
+      "operation_id": "ID de l’opération",
+      "load_more": "Charger plus"
+    },
+    "state": {
+      "loading_summary": "Chargement du récapitulatif...",
+      "summary_error": "Impossible de charger le récapitulatif. Actualisez pour réessayer.",
+      "empty_summary": "Aucun usage de services gérés sur cette période.",
+      "loading_requests": "Chargement des demandes...",
+      "requests_error": "Impossible de charger les demandes. Actualisez pour réessayer.",
+      "empty_requests": "Aucune demande sur cette période.",
+      "archived_requests": "Les détails des demandes sont indisponibles pour certaines dates de cette période."
+    },
+    "status": {
+      "completed": "Terminé",
+      "failed": "Échec",
+      "interrupted": "Interrompu",
+      "in_progress": "En cours",
+      "pending": "En attente",
+      "unknown": "Statut inconnu"
+    },
+    "service": {
+      "llm": "Modèle de langage",
+      "embedding": "Vectorisation",
+      "search": "Recherche",
+      "image": "Image",
+      "unknown": "Service inconnu"
+    }
+  },
   "header": {
     "timezone_and_updated": "{{tz}} · mis à jour {{time}}",
     "refresh": "Actualiser"

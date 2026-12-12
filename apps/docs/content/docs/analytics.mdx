@@ -10,7 +10,7 @@ The **Analytics** page in the sidebar rolls up agent usage across the whole work
 
 ## Page layout
 
-The page has two tabs, **Usage** and **Errors**, which share the filters at the top right:
+The **Usage** and **Errors** tabs share the filters at the top right:
 
 - **Time range**: `1d`, `7d`, `30d` (default), `90d`, `180d`, `365d`. `1d` means today, starting at midnight in your time zone, not the last 24 hours.
 - **Project**: **All projects** by default. With a project selected, only runs on that project's issues count; runs that belong to no issue, such as chat runs, drop out.
@@ -19,6 +19,10 @@ The page has two tabs, **Usage** and **Errors**, which share the filters at the 
 Days are cut in your time zone: the one set under **Settings → Preferences → Time zone**, or the browser's if you have not set one. The header shows that time zone and when the data was last updated. The server rolls the figures up every 5 minutes and an open page refreshes on the same interval, so a run that just finished can take a few minutes to appear; the refresh button pulls the latest figures immediately.
 
 Switching to the Errors tab adds `?tab=errors` to the address, so a link you send a teammate opens straight on that tab.
+
+## Managed usage tab
+
+When available, **Managed usage** lists your personal managed service requests and recorded usage across workspaces. Choose 1, 7, or 30 days, with 30 days selected by default. Days start at 00:00 UTC. The workspace filters apply only to **Usage** and **Errors**.
 
 ## Usage tab
 
