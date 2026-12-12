@@ -55,6 +55,11 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"agent_builder_draft":                workspaceDelete,
 	"agent_invocation_target":            workspaceDelete,
 	"agent_runtime":                      workspaceDelete,
+	"ai_gateway_operation":               workspaceDeleteDetach,
+	"ai_gateway_attempt":                 workspaceDeleteKeep,
+	"ai_gateway_measurement":             workspaceDeleteKeep,
+	"ai_gateway_usage_rollup":            workspaceDeleteDetach,
+	"ai_gateway_usage_day":               workspaceDeleteKeep,
 	"ai_gateway_usage_log":               workspaceDeleteKeep, // Account-scoped AI gateway usage ledger, not workspace-owned.
 	"ai_gateway_user_policy":             workspaceDeleteKeep, // Account-scoped AI gateway user policy, not workspace-owned.
 	"desktop_tunnel_node":                workspaceDeleteKeep, // Account-scoped desktop tunnel node binding, not workspace-owned.

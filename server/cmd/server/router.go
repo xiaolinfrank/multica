@@ -83,6 +83,7 @@ var corsAllowedHeaders = []string{
 	"Authorization",
 	"Content-Type",
 	"Idempotency-Key",
+	"X-BayClaw-Usage-Context",
 	"If-Match",
 	"X-Workspace-ID",
 	"X-Input-Transfer-Revision",
@@ -109,6 +110,7 @@ var corsAllowedHeaders = []string{
 // rename from quietly switching the signal off (MUL-5492).
 var corsExposedHeaders = []string{
 	"ETag",
+	"X-BayClaw-Operation-ID",
 	"X-Request-ID",
 	handler.HeaderCommentsTruncated,
 	handler.HeaderTimelineTruncated,
@@ -2142,6 +2144,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					// profiles decide what every agent runs, so only a human
 					// changes them: a run of an admin's own agent may be
 					// steered by the content it works on.
+					r.With(handler.RequireHumanActor).Get("/ai-usage/summary", h.GetWorkspaceGatewaySummary)
 					r.With(handler.RequireHumanActor).Put("/", h.UpdateWorkspace)
 					r.With(handler.RequireHumanActor).Patch("/", h.UpdateWorkspace)
 					// Who belongs to the workspace, and with what role, is decided by a
@@ -2416,6 +2419,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Route("/api/ai", func(r chi.Router) {
 			r.Use(handler.RequireHumanActor)
 			r.Get("/usage/me", h.GetMyAIGatewayUsage)
+			r.Get("/usage/me/summary", h.GetMyGatewaySummary)
+			r.Get("/usage/me/operations", h.GetMyGatewayOperations)
+			r.Get("/usage/me/operations/{usageOperationId}", h.GetMyGatewayOperations)
 			r.Post("/search", h.AIGatewaySearch)
 			r.Get("/search/health", h.AIGatewaySearchHealth)
 			r.Route("/v1", func(r chi.Router) {
@@ -2439,6 +2445,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Get("/policies", h.AdminListAIGatewayPolicies)
 			r.Put("/policies/{userId}", h.AdminUpsertAIGatewayPolicy)
 			r.Get("/usage", h.AdminGetAIGatewayUsage)
+			r.Get("/usage/summary", h.GetAdminGatewaySummary)
+			r.Get("/usage/operations", h.GetAdminGatewayOperations)
+			r.Get("/usage/operations/{usageOperationId}", h.GetAdminGatewayOperations)
+			r.Post("/usage/operations/{usageOperationId}/corrections", h.CorrectGatewayUsage)
 		})
 
 		// Desktop tunnel operator controls. Reuses RequireHumanActor plus
@@ -2652,6 +2662,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 			// Task details and messages (user-facing, not daemon auth)
 			r.Get("/api/tasks/{taskId}", h.GetTaskByUser)
+			r.With(handler.RequireHumanActor).Post("/api/tasks/{taskId}/ai-usage-context", h.TaskGatewayUsageContext)
 			r.Get("/api/tasks/{taskId}/messages", h.ListTaskMessagesByUser)
 			r.With(handler.RequireHumanActor).Delete("/api/tasks/{taskId}/messages", h.PurgeTaskTranscript)
 			r.Get("/api/tasks/{taskId}/context-receipt", h.GetTaskContextReceipt)

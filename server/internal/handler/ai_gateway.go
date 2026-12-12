@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/service/aigateway"
+	"github.com/multica-ai/multica/server/internal/service/aimeter"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -218,6 +219,7 @@ type desktopManagedQuotaSummary struct {
 }
 
 type desktopManagedConfigResponse struct {
+	UsageMetering  *desktopUsageMetering         `json:"usageMetering,omitempty"`
 	SchemaVersion  int                           `json:"schemaVersion"`
 	Enabled        bool                          `json:"enabled"`
 	UserEnabled    bool                          `json:"userEnabled"`
@@ -250,6 +252,7 @@ func (c desktopManagedImageGenConfig) forRevision() desktopManagedImageGenConfig
 }
 
 type desktopManagedPolicyRevisionInput struct {
+	UsageMetering    *desktopUsageMetering         `json:"usageMetering,omitempty"`
 	SchemaVersion    int                           `json:"schemaVersion"`
 	Enabled          bool                          `json:"enabled"`
 	UserEnabled      bool                          `json:"userEnabled"`
@@ -400,6 +403,7 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 	resp := desktopManagedConfigResponse{
 		SchemaVersion: 1,
 		Enabled:       true,
+		UsageMetering: usageMeteringCapability(svc.Config.Metering, eff.UserEnabled),
 		UserEnabled:   eff.UserEnabled,
 		Endpoints:     endpoints,
 		LLM: desktopManagedLLMConfig{
@@ -436,6 +440,7 @@ func (h *Handler) GetDesktopManagedConfig(w http.ResponseWriter, r *http.Request
 		ImageGen:         resp.ImageGen.forRevision(),
 		ASR:              resp.ASR.forRevision(),
 		TTS:              resp.TTS.forRevision(),
+		UsageMetering:    resp.UsageMetering,
 		DailyTokenLimit:  eff.DailyTokenLimit,
 		DailySearchLimit: eff.DailySearchLimit,
 	})
@@ -543,17 +548,6 @@ func (h *Handler) proxyAIGatewayLLM(w http.ResponseWriter, r *http.Request, upst
 		return
 	}
 
-	today, err := h.loadUserTodayUsage(r.Context(), svc, userID)
-	if err != nil {
-		slog.Error("ai_gateway: load today usage failed", "error", err)
-		writeAIGatewayError(w, http.StatusInternalServerError, "usage_lookup_failed", "failed to check daily quota")
-		return
-	}
-	if eff.DailyTokenLimit > 0 && today.TotalTokens >= eff.DailyTokenLimit {
-		writeAIGatewayError(w, http.StatusTooManyRequests, "quota_exceeded", "daily token quota exceeded")
-		return
-	}
-
 	rawBody, ok := readBoundedBody(w, r, aiGatewayMaxLLMBodyBytes)
 	if !ok {
 		return
@@ -581,10 +575,14 @@ func (h *Handler) proxyAIGatewayLLM(w http.ResponseWriter, r *http.Request, upst
 		forwardBody = rewritten
 	}
 
+	if upstreamSuffix == "/chat/completions" && resolvedModel.SupportsStreamUsage && svc.Config.Metering.Active() {
+		forwardBody = aigateway.RequestStreamUsage(forwardBody)
+	}
 	upstreamURL := strings.TrimRight(svc.Config.LLMBaseURL, "/") + upstreamSuffix
 	h.forwardAndTrackUpstream(w, r, svc, upstreamForwardSpec{
 		UserID:      userID,
 		ServiceType: "llm",
+		Action:      strings.ReplaceAll(strings.TrimLeft(upstreamSuffix, "/"), "/", "_"), TokenLimit: eff.DailyTokenLimit, OriginalBody: rawBody,
 		Model:       resolvedModel.ID,
 		UpstreamURL: upstreamURL,
 		APIKey:      svc.Config.LLMAPIKey,
@@ -615,17 +613,6 @@ func (h *Handler) AIGatewayEmbeddings(w http.ResponseWriter, r *http.Request) {
 	}
 	if !eff.UserEnabled {
 		writeAIGatewayError(w, http.StatusForbidden, "user_disabled", "AI gateway access is disabled for this account")
-		return
-	}
-
-	today, err := h.loadUserTodayUsage(r.Context(), svc, userID)
-	if err != nil {
-		slog.Error("ai_gateway: load today usage failed", "error", err)
-		writeAIGatewayError(w, http.StatusInternalServerError, "usage_lookup_failed", "failed to check daily quota")
-		return
-	}
-	if eff.DailyTokenLimit > 0 && today.TotalTokens >= eff.DailyTokenLimit {
-		writeAIGatewayError(w, http.StatusTooManyRequests, "quota_exceeded", "daily token quota exceeded")
 		return
 	}
 
@@ -662,6 +649,7 @@ func (h *Handler) AIGatewayEmbeddings(w http.ResponseWriter, r *http.Request) {
 	h.forwardAndTrackUpstream(w, r, svc, upstreamForwardSpec{
 		UserID:      userID,
 		ServiceType: "embedding",
+		Action:      "embeddings", TokenLimit: eff.DailyTokenLimit, OriginalBody: rawBody,
 		Model:       configuredModel,
 		UpstreamURL: upstreamURL,
 		APIKey:      svc.Config.EffectiveEmbeddingAPIKey(),
@@ -671,21 +659,49 @@ func (h *Handler) AIGatewayEmbeddings(w http.ResponseWriter, r *http.Request) {
 }
 
 type upstreamForwardSpec struct {
-	UserID      pgtype.UUID
-	ServiceType string
-	Model       string
-	UpstreamURL string
-	APIKey      string
-	IsAnthropic bool
-	Body        []byte
+	Action       string
+	TokenLimit   int64
+	OriginalBody []byte
+	UserID       pgtype.UUID
+	ServiceType  string
+	Model        string
+	UpstreamURL  string
+	APIKey       string
+	IsAnthropic  bool
+	Body         []byte
 }
 
 func (h *Handler) forwardAndTrackUpstream(w http.ResponseWriter, r *http.Request, svc *aigateway.Service, spec upstreamForwardSpec) {
+	req, ok := h.prepareMeter(w, r, svc, spec.UserID, spec.ServiceType, spec.Action, spec.Model, spec.OriginalBody, nil)
+	if !ok {
+		return
+	}
+	today, err := h.loadUserTodayUsage(r.Context(), svc, spec.UserID)
+	if err != nil {
+		slog.Error("ai_gateway: load today usage failed", "error", err)
+		writeAIGatewayError(w, http.StatusInternalServerError, "usage_lookup_failed", "failed to check daily quota")
+		return
+	}
+	if spec.TokenLimit > 0 && today.TotalTokens >= spec.TokenLimit {
+		if !h.meterMayProceed(w, r, req) {
+			return
+		}
+		writeAIGatewayError(w, http.StatusTooManyRequests, "quota_exceeded", "daily token quota exceeded")
+		return
+	}
+
+	op, ok := h.claimMeter(w, r, req)
+	if !ok {
+		return
+	}
+	outcome := aimeter.Outcome{Result: aimeter.Result{Status: "failed", Model: spec.Model, Code: http.StatusBadGateway, Values: aimeter.Values{Quality: "unavailable"}}, Delivery: "not_started"}
+	defer func() { op.Finish(outcome) }()
+
 	start := time.Now()
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Time{})
 
-	ctx, cancel := context.WithTimeout(r.Context(), aigateway.DefaultLLMTotalTimeout)
+	ctx, cancel := context.WithTimeout(op.Context(r.Context()), aigateway.DefaultLLMTotalTimeout)
 	defer cancel()
 
 	upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, spec.UpstreamURL, bytes.NewReader(spec.Body))
@@ -700,6 +716,16 @@ func (h *Handler) forwardAndTrackUpstream(w http.ResponseWriter, r *http.Request
 	if client == nil {
 		client = aigateway.NewService(svc.Config).LLMHTTPClient
 	}
+	provider := "managed"
+	if prefix, _, ok := strings.Cut(spec.Model, "/"); ok && prefix != "" {
+		provider = prefix
+	}
+	attempt, err := aimeter.BeginAttempt(ctx, aimeter.Route{Number: 1, Model: spec.Model, Provider: provider, Protocol: spec.Action})
+	if err != nil {
+		outcome.Code = http.StatusServiceUnavailable
+		meterUnavailable(w)
+		return
+	}
 	resp, err := client.Do(upstreamReq)
 	if err != nil {
 		latency := clampLatencyMs(time.Since(start))
@@ -711,7 +737,13 @@ func (h *Handler) forwardAndTrackUpstream(w http.ResponseWriter, r *http.Request
 			code = "upstream_timeout"
 			msg = "upstream AI service timed out"
 		}
-		h.recordAIGatewayUsage(spec.UserID, spec.ServiceType, spec.Model, aigateway.Usage{}, 0, status, latency)
+		outcome.LegacyID = h.recordAIGatewayUsage(spec.UserID, spec.ServiceType, spec.Model, aigateway.Usage{}, 0, status, latency)
+		outcome.Code = status
+		outcome.Values.Quality = "missing"
+		if ctx.Err() != nil {
+			outcome.Status = "interrupted"
+		}
+		attempt.Finish(aimeter.Result{Status: outcome.Status, Values: outcome.Values})
 		writeAIGatewayError(w, status, code, msg)
 		return
 	}
@@ -724,7 +756,9 @@ func (h *Handler) forwardAndTrackUpstream(w http.ResponseWriter, r *http.Request
 		w.Header().Set("X-Accel-Buffering", "no")
 	}
 	w.WriteHeader(resp.StatusCode)
-	_ = rc.Flush()
+	flush := func() bool { err := rc.Flush(); return err == nil || errors.Is(err, http.ErrNotSupported) }
+	writeFailed := !flush()
+	readFailed := false
 
 	var tracker aigateway.UsageTracker
 	if isSSE {
@@ -734,18 +768,19 @@ func (h *Handler) forwardAndTrackUpstream(w http.ResponseWriter, r *http.Request
 	}
 
 	buf := make([]byte, 32*1024)
-	for {
+	for !writeFailed {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
 			_, _ = tracker.Write(chunk)
-			if _, writeErr := w.Write(chunk); writeErr != nil {
+			if written, writeErr := w.Write(chunk); writeErr != nil || written != n || !flush() {
+				writeFailed = true
 				break
 			}
-			_ = rc.Flush()
 		}
 		if readErr != nil {
-			if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, context.Canceled) {
+			readFailed = !errors.Is(readErr, io.EOF)
+			if readFailed && !errors.Is(readErr, context.Canceled) {
 				slog.Warn("ai_gateway: upstream stream read ended early", "service_type", spec.ServiceType, "model", spec.Model, "error", readErr)
 			}
 			break
@@ -754,7 +789,41 @@ func (h *Handler) forwardAndTrackUpstream(w http.ResponseWriter, r *http.Request
 
 	usage := tracker.Finish()
 	latency := clampLatencyMs(time.Since(start))
-	h.recordAIGatewayUsage(spec.UserID, spec.ServiceType, spec.Model, usage, 0, resp.StatusCode, latency)
+	outcome.LegacyID = h.recordAIGatewayUsage(spec.UserID, spec.ServiceType, spec.Model, usage, 0, resp.StatusCode, latency)
+	if op == nil {
+		return
+	}
+	report := tracker.Report()
+	status := report.Outcome
+	values := aigateway.MeterValues(report)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		status = "failed"
+		if values.Quality == "missing" && resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			values.Quality = "unavailable"
+		}
+	} else if readFailed || (writeFailed && status != "completed") {
+		status = "interrupted"
+	}
+	if report.Model != "" {
+		outcome.Model = report.Model
+	}
+	attempt.Finish(aimeter.Result{Status: status, Model: report.Model, Code: resp.StatusCode, Values: values, ReceiptDigest: aimeter.ReceiptDigest(resp.Header.Get("X-Request-ID"))})
+	outcome.Status = status
+	outcome.Code = resp.StatusCode
+	outcome.Delivery = "complete"
+	outcome.Values = values
+	if writeFailed || readFailed || status == "interrupted" {
+		outcome.Status = "interrupted"
+		outcome.Delivery = "interrupted"
+	}
+	if outcome.Status == "completed" {
+		outcome.SelectedRoute = 1
+	}
+	// Keep provisional and discarded provider counts on the attempt only.
+	if outcome.Status != "completed" {
+		outcome.Values = aimeter.Values{Quality: "unavailable"}
+	}
+
 }
 
 // --- POST /api/ai/search ---
@@ -784,17 +853,6 @@ func (h *Handler) AIGatewaySearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	today, err := h.loadUserTodayUsage(r.Context(), svc, userID)
-	if err != nil {
-		slog.Error("ai_gateway: load today usage failed", "error", err)
-		writeAIGatewayError(w, http.StatusInternalServerError, "usage_lookup_failed", "failed to check daily search quota")
-		return
-	}
-	if eff.DailySearchLimit > 0 && today.SearchCount >= int64(eff.DailySearchLimit) {
-		writeAIGatewayError(w, http.StatusTooManyRequests, "quota_exceeded", "daily search quota exceeded")
-		return
-	}
-
 	rawBody, ok := readBoundedBody(w, r, aiGatewayMaxSearchBodyBytes)
 	if !ok {
 		return
@@ -814,8 +872,30 @@ func (h *Handler) AIGatewaySearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	meterReq, ok := h.prepareMeter(w, r, svc, userID, "search", "web_search", svc.Config.EffectiveSearchModel(), rawBody, nil)
+	if !ok {
+		return
+	}
+	today, err := h.loadUserTodayUsage(r.Context(), svc, userID)
+	if err != nil {
+		slog.Error("ai_gateway: load today usage failed", "error", err)
+		writeAIGatewayError(w, http.StatusInternalServerError, "usage_lookup_failed", "failed to check daily search quota")
+		return
+	}
+	if eff.DailySearchLimit > 0 && today.SearchCount >= int64(eff.DailySearchLimit) {
+		if !h.meterMayProceed(w, r, meterReq) {
+			return
+		}
+		writeAIGatewayError(w, http.StatusTooManyRequests, "quota_exceeded", "daily search quota exceeded")
+		return
+	}
+
+	op, ok := h.claimMeter(w, r, meterReq)
+	if !ok {
+		return
+	}
 	start := time.Now()
-	resp, err := svc.SearchClient.Search(r.Context(), req)
+	resp, err := svc.SearchClient.Search(op.Context(r.Context()), req)
 	latency := clampLatencyMs(time.Since(start))
 	if err != nil {
 		status := http.StatusBadGateway
@@ -827,13 +907,29 @@ func (h *Handler) AIGatewaySearch(w http.ResponseWriter, r *http.Request) {
 			code = searchErr.Code
 			msg = searchErr.Message
 		}
-		h.recordAIGatewayUsage(userID, "search", svc.Config.SearchProvider, aigateway.Usage{}, 0, status, latency)
+		legacyID := h.recordAIGatewayUsage(userID, "search", svc.Config.SearchProvider, aigateway.Usage{}, 0, status, latency)
+		state := "failed"
+		if r.Context().Err() != nil {
+			state = "interrupted"
+		}
+		op.Finish(aimeter.Outcome{LegacyID: legacyID, Delivery: "not_started", Result: aimeter.Result{Status: state, Code: status, Values: aimeter.Values{Quality: "reported", SearchCalls: aimeter.Count(0)}}})
 		writeAIGatewayError(w, status, code, msg)
 		return
 	}
 
-	h.recordAIGatewayUsage(userID, "search", resp.UpstreamProvider, aigateway.Usage{}, 1, http.StatusOK, latency)
-	writeJSON(w, http.StatusOK, resp)
+	legacyID := h.recordAIGatewayUsage(userID, "search", resp.UpstreamProvider, aigateway.Usage{}, 1, http.StatusOK, latency)
+	result := aimeter.Outcome{LegacyID: legacyID, Delivery: "complete", SelectedRoute: 1, Result: aimeter.Result{Status: "completed", Code: http.StatusOK, Model: resp.UpstreamModel, Values: aimeter.Values{Quality: "reported", SearchCalls: aimeter.Count(1), ResultCount: aimeter.Count(resp.Count)}}}
+	if resp.FallbackUsed {
+		result.SelectedRoute = 2
+	}
+	dst := &meterResponseWriter{ResponseWriter: w}
+	writeJSON(dst, http.StatusOK, resp)
+	if dst.failed {
+		result.Status, result.Delivery = "interrupted", "interrupted"
+		result.Values = aimeter.Values{Quality: "reported", SearchCalls: aimeter.Count(0)}
+		result.SelectedRoute = 0
+	}
+	op.Finish(result)
 }
 
 func (h *Handler) AIGatewaySearchHealth(w http.ResponseWriter, r *http.Request) {
@@ -1298,11 +1394,11 @@ func (h *Handler) AdminGetAIGatewayUsage(w http.ResponseWriter, r *http.Request)
 
 // --- Helpers ---
 
-func (h *Handler) recordAIGatewayUsage(userID pgtype.UUID, serviceType, model string, usage aigateway.Usage, searchCount int32, statusCode int, latencyMs int32) {
+func (h *Handler) recordAIGatewayUsage(userID pgtype.UUID, serviceType, model string, usage aigateway.Usage, searchCount int32, statusCode int, latencyMs int32) pgtype.UUID {
 	ctx, cancel := context.WithTimeout(context.Background(), aiGatewayUsageWriteTimeout)
 	defer cancel()
 
-	if _, err := h.Queries.InsertAIGatewayUsageLog(ctx, db.InsertAIGatewayUsageLogParams{
+	row, err := h.Queries.InsertAIGatewayUsageLog(ctx, db.InsertAIGatewayUsageLogParams{
 		UserID:           userID,
 		ServiceType:      serviceType,
 		Model:            model,
@@ -1312,9 +1408,11 @@ func (h *Handler) recordAIGatewayUsage(userID pgtype.UUID, serviceType, model st
 		SearchCount:      searchCount,
 		StatusCode:       int32(statusCode),
 		LatencyMs:        latencyMs,
-	}); err != nil {
+	})
+	if err != nil {
 		slog.Warn("ai_gateway: failed to record usage log", "service_type", serviceType, "model", model, "error", err)
 	}
+	return row.ID
 }
 
 func readBoundedBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, bool) {
@@ -1415,7 +1513,7 @@ func copyResponseHeaders(src, dst http.Header) {
 		"Set-Cookie":          {},
 	}
 	for k, vals := range src {
-		if _, skip := hopByHop[http.CanonicalHeaderKey(k)]; skip {
+		if _, skip := hopByHop[http.CanonicalHeaderKey(k)]; skip || strings.EqualFold(k, gatewayOperationHeader) || strings.EqualFold(k, "X-BayClaw-Usage-Context") || strings.EqualFold(k, idempotencyKeyHeader) {
 			continue
 		}
 		for _, v := range vals {

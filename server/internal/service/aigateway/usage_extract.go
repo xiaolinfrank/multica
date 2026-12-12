@@ -29,6 +29,8 @@ type Usage struct {
 type UsageTracker interface {
 	Write(p []byte) (int, error)
 	Finish() Usage
+	// Report returns metering evidence after Finish.
+	Report() UsageReport
 }
 
 type usageFields struct {
@@ -40,9 +42,9 @@ type usageFields struct {
 }
 
 type usageEnvelope struct {
-	Type     string       `json:"type"`
-	Usage    *usageFields `json:"usage"`
-	Message  *struct {
+	Type    string       `json:"type"`
+	Usage   *usageFields `json:"usage"`
+	Message *struct {
 		Usage *usageFields `json:"usage"`
 	} `json:"message"`
 	Response *struct {
@@ -110,9 +112,16 @@ func applyUsageJSON(u *Usage, payload []byte) {
 // SSEUsageTracker scans Server-Sent Events lines on the fly to extract token
 // usage across OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages.
 type SSEUsageTracker struct {
-	lineBuf  []byte
-	overflow bool
-	usage    Usage
+	lineBuf   []byte
+	overflow  bool
+	usage     Usage
+	event     []byte
+	eventName string
+	hasData   bool
+	dropEvent bool
+	metering  streamUsageReport
+	report    UsageReport
+	finished  bool
 }
 
 // NewSSEUsageTracker creates a bounded-memory SSE usage tracker.
@@ -122,6 +131,9 @@ func NewSSEUsageTracker() *SSEUsageTracker {
 
 // Write consumes a chunk of SSE bytes. It never returns an error.
 func (t *SSEUsageTracker) Write(p []byte) (int, error) {
+	if t.finished {
+		return len(p), nil
+	}
 	rest := p
 	for len(rest) > 0 {
 		idx := bytes.IndexByte(rest, '\n')
@@ -152,27 +164,73 @@ func (t *SSEUsageTracker) processLine() {
 	if t.overflow {
 		t.overflow = false
 		t.lineBuf = t.lineBuf[:0]
+		t.dropEvent = true
 		return
 	}
-	line := bytes.TrimSpace(t.lineBuf)
+	line := bytes.TrimSuffix(t.lineBuf, []byte("\r"))
 	t.lineBuf = t.lineBuf[:0]
-	if len(line) == 0 || !bytes.HasPrefix(line, []byte("data:")) {
+	// Legacy quota extraction accepts usage on each individual data line.
+	if legacyLine := bytes.TrimSpace(line); bytes.HasPrefix(legacyLine, []byte("data:")) {
+		applyUsageJSON(&t.usage, bytes.TrimSpace(legacyLine[len("data:"):]))
+	}
+	if len(line) == 0 {
+		t.processEvent()
 		return
 	}
-	payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
-	if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
+	if t.dropEvent {
 		return
 	}
-	applyUsageJSON(&t.usage, payload)
+	field, value, _ := bytes.Cut(line, []byte(":"))
+	value = bytes.TrimPrefix(value, []byte(" "))
+	switch string(field) {
+	case "event":
+		if len(value) > maxUsageIdentifierBytes {
+			t.dropEvent = true
+			return
+		}
+		t.eventName = string(value)
+	case "data":
+		if len(t.event)+len(value)+1 > maxSSELineBytes {
+			t.dropEvent = true
+			return
+		}
+		if t.hasData {
+			t.event = append(t.event, '\n')
+		}
+		t.event = append(t.event, value...)
+		t.hasData = true
+	}
+}
+
+func (t *SSEUsageTracker) processEvent() {
+	if t.dropEvent {
+		t.metering.uncertain = true
+	} else if len(bytes.TrimSpace(t.event)) > 0 {
+		t.metering.observe(t.eventName, t.event)
+	}
+	t.event = t.event[:0]
+	t.hasData = false
+	t.eventName = ""
+	t.dropEvent = false
 }
 
 // Finish flushes any trailing unterminated line and returns the extracted usage.
 func (t *SSEUsageTracker) Finish() Usage {
-	if len(t.lineBuf) > 0 || t.overflow {
-		t.processLine()
+	if !t.finished {
+		if len(t.lineBuf) > 0 || t.overflow {
+			t.processLine()
+		}
+		t.processEvent()
+		t.report = t.metering.finish()
+		t.lineBuf, t.event = nil, nil
+		t.metering = streamUsageReport{}
+		t.finished = true
 	}
 	return t.usage.finalize()
 }
+
+// Report returns the metering evidence collected by Finish.
+func (t *SSEUsageTracker) Report() UsageReport { return t.report.clone() }
 
 // JSONUsageTracker extracts usage from non-streaming JSON responses with
 // bounded memory.
@@ -180,6 +238,9 @@ type JSONUsageTracker struct {
 	buf        []byte
 	exceeded   bool
 	tailWindow []byte
+	usage      Usage
+	report     UsageReport
+	finished   bool
 }
 
 // NewJSONUsageTracker creates a bounded-memory JSON usage tracker.
@@ -189,6 +250,9 @@ func NewJSONUsageTracker() *JSONUsageTracker {
 
 // Write consumes a chunk of response bytes. It never returns an error.
 func (t *JSONUsageTracker) Write(p []byte) (int, error) {
+	if t.finished {
+		return len(p), nil
+	}
 	if !t.exceeded {
 		if len(t.buf)+len(p) <= maxFullJSONUsageBytes {
 			t.buf = append(t.buf, p...)
@@ -221,15 +285,22 @@ func (t *JSONUsageTracker) Write(p []byte) (int, error) {
 
 // Finish extracts token usage and clears any buffered bytes.
 func (t *JSONUsageTracker) Finish() Usage {
-	if !t.exceeded {
-		u := ExtractUsageFromJSON(t.buf)
-		t.buf = nil
-		return u
+	if !t.finished {
+		if t.exceeded {
+			t.usage = extractUsageFromTail(t.tailWindow)
+			t.report = UsageReport{Outcome: "interrupted", Quality: "missing"}
+		} else {
+			t.usage = ExtractUsageFromJSON(t.buf)
+			t.report = ExtractUsageReport(t.buf)
+		}
+		t.buf, t.tailWindow = nil, nil
+		t.finished = true
 	}
-	u := extractUsageFromTail(t.tailWindow)
-	t.tailWindow = nil
-	return u
+	return t.usage
 }
+
+// Report returns the metering evidence collected by Finish.
+func (t *JSONUsageTracker) Report() UsageReport { return t.report.clone() }
 
 // ExtractUsageFromJSON parses token usage from a single JSON response document.
 func ExtractUsageFromJSON(data []byte) Usage {

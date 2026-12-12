@@ -37,14 +37,15 @@ const (
 
 // ModelDescriptor defines an upstream model exposed through the managed gateway.
 type ModelDescriptor struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	API           string   `json:"api,omitempty"`
-	ContextWindow int      `json:"contextWindow,omitempty"`
-	ContextTokens int      `json:"contextTokens,omitempty"`
-	Reasoning     bool     `json:"reasoning,omitempty"`
-	Input         []string `json:"input,omitempty"`
-	Default       bool     `json:"default,omitempty"`
+	SupportsStreamUsage bool     `json:"supportsStreamUsage,omitempty"`
+	ID                  string   `json:"id"`
+	Name                string   `json:"name"`
+	API                 string   `json:"api,omitempty"`
+	ContextWindow       int      `json:"contextWindow,omitempty"`
+	ContextTokens       int      `json:"contextTokens,omitempty"`
+	Reasoning           bool     `json:"reasoning,omitempty"`
+	Input               []string `json:"input,omitempty"`
+	Default             bool     `json:"default,omitempty"`
 }
 
 // ManagedModel is the client-facing model metadata returned in managed-config.
@@ -60,6 +61,7 @@ type ManagedModel struct {
 
 // Config is the immutable server-side configuration for the managed AI gateway.
 type Config struct {
+	Metering               MeteringConfig
 	Enabled                bool
 	LLMBaseURL             string
 	LLMAPIKey              string
@@ -109,7 +111,12 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	metering, err := loadMeteringConfig(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
+		Metering:               metering,
 		ASR:                    asr,
 		TTS:                    tts,
 		Image:                  image,
@@ -517,37 +524,41 @@ func normalizeModelDescriptors(in []ModelDescriptor) []ModelDescriptor {
 			contextTokens = contextWindow
 		}
 		out = append(out, ModelDescriptor{
-			ID:            id,
-			Name:          name,
-			API:           strings.TrimSpace(item.API),
-			ContextWindow: contextWindow,
-			ContextTokens: contextTokens,
-			Reasoning:     item.Reasoning,
-			Input:         inputs,
-			Default:       item.Default,
+			ID:                  id,
+			Name:                name,
+			API:                 strings.TrimSpace(item.API),
+			ContextWindow:       contextWindow,
+			ContextTokens:       contextTokens,
+			Reasoning:           item.Reasoning,
+			Input:               inputs,
+			Default:             item.Default,
+			SupportsStreamUsage: item.SupportsStreamUsage,
 		})
 	}
 	return out
 }
 
 var reservedUpstreamHeaders = map[string]struct{}{
-	"authorization":       {},
-	"connection":          {},
-	"content-length":      {},
-	"cookie":              {},
-	"host":                {},
-	"keep-alive":          {},
-	"proxy-authenticate":  {},
-	"proxy-authorization": {},
-	"te":                  {},
-	"trailer":             {},
-	"transfer-encoding":   {},
-	"upgrade":             {},
-	"x-actor-source":      {},
-	"x-agent-id":          {},
-	"x-api-key":           {},
-	"x-user-id":           {},
-	"x-workspace-id":      {},
+	"idempotency-key":         {},
+	"x-bayclaw-operation-id":  {},
+	"x-bayclaw-usage-context": {},
+	"authorization":           {},
+	"connection":              {},
+	"content-length":          {},
+	"cookie":                  {},
+	"host":                    {},
+	"keep-alive":              {},
+	"proxy-authenticate":      {},
+	"proxy-authorization":     {},
+	"te":                      {},
+	"trailer":                 {},
+	"transfer-encoding":       {},
+	"upgrade":                 {},
+	"x-actor-source":          {},
+	"x-agent-id":              {},
+	"x-api-key":               {},
+	"x-user-id":               {},
+	"x-workspace-id":          {},
 }
 
 func hasHeaderValueControlChars(s string) bool {

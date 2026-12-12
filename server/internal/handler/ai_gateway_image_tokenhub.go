@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/service/aigateway"
+	"github.com/multica-ai/multica/server/internal/service/aimeter"
 )
 
 const tokenHubMaxImageBytes = 48 << 20
@@ -37,7 +38,7 @@ func sendTokenHubSIImage(ctx context.Context, svc *aigateway.Service, request ga
 		if len(value) == 0 || (json.Unmarshal(value, &responseFormat) == nil && strings.TrimSpace(responseFormat) == "") {
 			payload["response_format"] = json.RawMessage(`"b64_json"`)
 		}
-		return postTokenHubImage(ctx, svc, target, path, payload)
+		return postTokenHubImage(ctx, svc, request, target, path, payload, request.spec, nil)
 	}
 	fields, images, err := tokenHubMultipartFields(request)
 	if err != nil || len(images) == 0 {
@@ -61,7 +62,9 @@ func sendTokenHubSIImage(ctx context.Context, svc *aigateway.Service, request ga
 		responseFormat = "b64_json"
 	}
 	payload["response_format"] = responseFormat
-	return postTokenHubImage(ctx, svc, target, path, payload)
+	spec := request.spec
+	spec.AspectRatio, spec.Resolution = "", ""
+	return postTokenHubImage(ctx, svc, request, target, path, payload, spec, nil)
 }
 
 func sendTokenHubHunyuanV35Image(ctx context.Context, svc *aigateway.Service, request gatewayImageRequest, target aigateway.ImageTarget) gatewayImageResult {
@@ -107,11 +110,10 @@ func sendTokenHubHunyuanV35Image(ctx context.Context, svc *aigateway.Service, re
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	result := postTokenHubImage(ctx, svc, target, "/wand/hunyuan-image/v35-generation", payload)
-	if result.failure.Code != "" {
-		return result
-	}
-	return normalizeTokenHubHunyuanImages(ctx, svc, target.BaseURL, result.body)
+	return postTokenHubImage(ctx, svc, request, target, "/wand/hunyuan-image/v35-generation", payload, aimeter.ImageSpec{Size: safeImageSize(size)}, func(result *gatewayImageResult) imageOutputEvidence {
+		*result = normalizeTokenHubHunyuanImages(ctx, svc, target.BaseURL, result.body)
+		return result.generated
+	})
 }
 
 func invalidGatewayImageFields() gatewayImageResult {
@@ -174,7 +176,7 @@ func parseGatewayImageMultipart(request gatewayImageRequest, maxImages int) (map
 	}
 }
 
-func postTokenHubImage(ctx context.Context, svc *aigateway.Service, target aigateway.ImageTarget, path string, payload any) gatewayImageResult {
+func postTokenHubImage(ctx context.Context, svc *aigateway.Service, request gatewayImageRequest, target aigateway.ImageTarget, path string, payload any, spec aimeter.ImageSpec, interpret func(*gatewayImageResult) imageOutputEvidence) gatewayImageResult {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return invalidGatewayImageFields()
@@ -188,10 +190,10 @@ func postTokenHubImage(ctx context.Context, svc *aigateway.Service, target aigat
 	if target.APIKey != "" {
 		upstream.Header.Set("Authorization", "Bearer "+target.APIKey)
 	}
-	return doGatewayImageRequest(svc, upstream)
+	return dispatchGatewayImage(svc, upstream, request, target, 0, spec, interpret)
 }
 
-func normalizeTokenHubHunyuanImages(ctx context.Context, svc *aigateway.Service, baseURL string, body []byte) gatewayImageResult {
+func normalizeTokenHubHunyuanImages(ctx context.Context, svc *aigateway.Service, baseURL string, body []byte) (result gatewayImageResult) {
 	type imageURL struct {
 		URL string `json:"url"`
 	}
@@ -204,12 +206,19 @@ func normalizeTokenHubHunyuanImages(ctx context.Context, svc *aigateway.Service,
 			Delta   choiceContent `json:"delta"`
 			Message choiceContent `json:"message"`
 		} `json:"choices"`
-		Data []imageURL `json:"data"`
+		Data  []imageURL        `json:"data"`
+		Usage boundedImageUsage `json:"usage"`
+		Error imageErrorPresent `json:"error"`
 	}
 	invalidResponse := imageFailure(http.StatusBadGateway, "image_upstream_error", "upstream image service returned an invalid image response", true)
 	if json.Unmarshal(body, &reply) != nil {
 		return invalidResponse
 	}
+	var generated imageOutputEvidence
+	defer func() {
+		result.usage = reply.Usage.report()
+		result.generated = generated
+	}()
 	urls := make([]string, 0, 4)
 	for _, choice := range reply.Choices {
 		if len(urls) == 4 {
@@ -232,11 +241,26 @@ func normalizeTokenHubHunyuanImages(ctx context.Context, svc *aigateway.Service,
 		}
 	}
 	if len(urls) == 0 {
+		if bool(reply.Error) || reply.Data != nil || reply.Choices != nil {
+			generated.quality = "unavailable"
+		}
 		return invalidResponse
+	}
+	for _, rawURL := range urls {
+		if validImageURL(rawURL, false) {
+			generated.count++
+		}
+	}
+	if generated.count != 0 {
+		generated.quality = "derived"
+		if generated.count != len(urls) {
+			generated.quality = "partial"
+		}
 	}
 	base, _ := url.Parse(baseURL)
 	items := make([]map[string]string, 0, len(urls))
 	remaining := int64(tokenHubMaxImageBytes)
+	var validDownloads int
 	for _, rawURL := range urls {
 		data, format, err := fetchTokenHubImage(ctx, base, rawURL, remaining)
 		if err != nil {
@@ -246,6 +270,9 @@ func normalizeTokenHubHunyuanImages(ctx context.Context, svc *aigateway.Service,
 			return invalidResponse
 		}
 		remaining -= int64(len(data))
+		if _, _, valid := tokenHubImageMediaType("", data); valid {
+			validDownloads++
+		}
 		items = append(items, map[string]string{"b64_json": base64.StdEncoding.EncodeToString(data), "output_format": format})
 	}
 	if reply.Created == 0 {
@@ -255,7 +282,11 @@ func normalizeTokenHubHunyuanImages(ctx context.Context, svc *aigateway.Service,
 	if err != nil {
 		return invalidResponse
 	}
-	return gatewayImageResult{status: http.StatusOK, contentType: "application/json", body: encoded}
+	images := imageOutputEvidence{count: validDownloads, quality: "derived"}
+	if validDownloads != len(items) {
+		images.quality = "partial"
+	}
+	return gatewayImageResult{status: http.StatusOK, contentType: "application/json", body: encoded, images: images}
 }
 
 func isImageLoopbackURL(u *url.URL) bool {

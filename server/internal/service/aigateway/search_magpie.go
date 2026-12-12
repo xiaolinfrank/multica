@@ -25,7 +25,7 @@ type magpieSearchReply struct {
 	} `json:"result"`
 }
 
-func (c *SearchClient) searchMagpie(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
+func (c *searchRoute) searchMagpie(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
 	payload := map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{
@@ -36,10 +36,10 @@ func (c *SearchClient) searchMagpie(ctx context.Context, query string, count int
 	if key := c.cfg.EffectiveSearchAPIKey(); key != "" {
 		headers["Authorization"] = "Bearer " + key
 	}
-	body, err := c.postSearch(ctx, c.cfg.EffectiveSearchEndpoint(), payload, headers, readMagpieReply)
-	if err != nil {
-		return nil, err
-	}
+	return c.postSearch(ctx, c.cfg.EffectiveSearchEndpoint(), payload, headers, readMagpieReply, decodeMagpieSearch)
+}
+
+func decodeMagpieSearch(body []byte) ([]rawSearchItem, error) {
 	var reply magpieSearchReply
 	if err := json.Unmarshal(body, &reply); err != nil {
 		return nil, invalidSearchReply()
@@ -104,7 +104,7 @@ func readMagpieReply(resp *http.Response) ([]byte, error) {
 		return nil, &SearchError{http.StatusBadGateway, "search_upstream_too_large", "upstream search response exceeded maximum allowed size"}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, searchTransportError(err)
+		return nil, err
 	}
 	if isMagpieReply(event.Bytes()) {
 		return event.Bytes(), nil

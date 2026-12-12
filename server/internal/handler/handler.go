@@ -48,6 +48,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/seatcapacity"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/service/aigateway"
+	"github.com/multica-ai/multica/server/internal/service/aimeter"
 	"github.com/multica-ai/multica/server/internal/service/tunnel"
 	"github.com/multica-ai/multica/server/internal/storage"
 	"github.com/multica-ai/multica/server/internal/themestore"
@@ -300,7 +301,7 @@ type Handler struct {
 	ModelListStore        ModelListStore
 	LocalSkillListStore   LocalSkillListStore
 	LocalSkillImportStore LocalSkillImportStore
-	FeatureFlags            *featureflag.Service
+	FeatureFlags          *featureflag.Service
 	// Collab is the live co-editing service for docs. Nil turns live editing
 	// off: docs save through the REST autosave path.
 	Collab *collab.Client
@@ -534,12 +535,13 @@ type Handler struct {
 	// AIGateway backs the optional managed AI control plane (LLM/embedding proxy,
 	// managed web search, per-user quotas, and managed desktop config). Nil or
 	// disabled keeps upstream deployments untouched.
-	AIGateway *aigateway.Service
+	AIGateway       *aigateway.Service
+	AIGatewayPolicy aimeter.Policy
 	// DesktopTunnel backs the optional desktop tailnet tunnel discovery,
 	// enrollment, and revocation endpoints. Nil or disabled keeps upstream
 	// deployments untouched.
 	DesktopTunnel *tunnel.Service
-	cfg       Config
+	cfg           Config
 }
 
 func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *events.Bus, emailService *service.EmailService, store storage.Storage, cfSigner *auth.CloudFrontSigner, analyticsClient analytics.Client, cfg Config, daemonHubs ...*daemonws.Hub) *Handler {

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/multica-ai/multica/server/internal/service/aimeter"
 )
 
 const (
@@ -26,6 +28,7 @@ const (
 	maxSearchResponseBytes    = 4 * 1024 * 1024
 	defaultTavilyEndpoint     = "https://api.tavily.com/search"
 	managedSearchProviderName = "managed"
+	searchMeteringUnavailable = "metering_unavailable"
 )
 
 // SearchRequest is the normalized input to POST /api/ai/search.
@@ -52,6 +55,7 @@ type SearchResponse struct {
 	Route            string             `json:"route,omitempty"`
 	FallbackUsed     bool               `json:"fallbackUsed,omitempty"`
 	UpstreamProvider string             `json:"-"`
+	UpstreamModel    string             `json:"-"`
 }
 
 // SearchError describes a structured failure from validation or upstream search.
@@ -118,17 +122,19 @@ func (c *SearchClient) Search(ctx context.Context, req SearchRequest) (SearchRes
 	}
 	start := time.Now()
 
-	route := "primary"
-	provider := c.cfg.SearchProvider
-	rawItems, err := c.searchProvider(ctx, query, count)
+	selected := &searchRoute{SearchClient: c, number: 1}
+	rawItems, err := selected.searchProvider(ctx, query, count)
 	var primaryErr *SearchError
 	if errors.As(err, &primaryErr) && (strings.HasPrefix(primaryErr.Code, "search_upstream_") || primaryErr.Code == "search_not_configured") && ctx.Err() == nil && c.cfg.HasSearchFallback() {
-		fallback := SearchClient{cfg: c.cfg.searchFallbackConfig(), httpClient: c.httpClient}
-		route, provider = "fallback", fallback.cfg.SearchProvider
-		rawItems, err = fallback.searchProvider(ctx, query, count)
+		fallback := &SearchClient{cfg: c.cfg.searchFallbackConfig(), httpClient: c.httpClient}
+		selected = &searchRoute{SearchClient: fallback, number: 2}
+		rawItems, err = selected.searchProvider(ctx, query, count)
 		if err != nil {
 			var fallbackErr *SearchError
 			if errors.As(err, &fallbackErr) {
+				if fallbackErr.Code == searchMeteringUnavailable {
+					return SearchResponse{}, err
+				}
 				return SearchResponse{}, &SearchError{fallbackErr.StatusCode, "search_fallback_failed",
 					fmt.Sprintf("primary and fallback search failed (%s, %s)", primaryErr.Code, fallbackErr.Code)}
 			}
@@ -140,6 +146,10 @@ func (c *SearchClient) Search(ctx context.Context, req SearchRequest) (SearchRes
 	}
 
 	results := normalizeSearchResults(rawItems, count)
+	route := "primary"
+	if selected.number == 2 {
+		route = "fallback"
+	}
 	return SearchResponse{
 		Provider:         managedSearchProviderName,
 		Count:            len(results),
@@ -147,11 +157,18 @@ func (c *SearchClient) Search(ctx context.Context, req SearchRequest) (SearchRes
 		Results:          results,
 		Route:            route,
 		FallbackUsed:     route == "fallback",
-		UpstreamProvider: provider,
+		UpstreamProvider: selected.cfg.SearchProvider,
+		UpstreamModel:    firstNonEmpty(selected.actualModel, selected.cfg.EffectiveSearchModel()),
 	}, nil
 }
 
-func (c *SearchClient) searchProvider(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
+type searchRoute struct {
+	*SearchClient
+	number      int
+	actualModel string
+}
+
+func (c *searchRoute) searchProvider(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
 	if c.cfg.searchConfigured() {
 		switch c.cfg.SearchProvider {
 		case SearchProviderMagpie:
@@ -177,7 +194,7 @@ type rawSearchItem struct {
 	SiteName  string
 }
 
-func (c *SearchClient) searchAliyunOpenSearch(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
+func (c *searchRoute) searchAliyunOpenSearch(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
 	if c.cfg.SearchEndpoint == "" || c.cfg.SearchAPIKey == "" {
 		return nil, &SearchError{
 			StatusCode: http.StatusServiceUnavailable,
@@ -196,13 +213,12 @@ func (c *SearchClient) searchAliyunOpenSearch(ctx context.Context, query string,
 		"way":          defaultIfEmpty(c.cfg.SearchWay, DefaultSearchWay),
 		"content_type": defaultIfEmpty(c.cfg.SearchContentType, DefaultSearchContent),
 	}
-	body, err := c.postJSON(ctx, endpoint, payload, map[string]string{
+	return c.postJSON(ctx, endpoint, payload, map[string]string{
 		"Authorization": "Bearer " + c.cfg.SearchAPIKey,
-	})
-	if err != nil {
-		return nil, err
-	}
+	}, c.decodeAliyunSearch)
+}
 
+func (c *searchRoute) decodeAliyunSearch(body []byte) ([]rawSearchItem, error) {
 	var parsed struct {
 		Code    any    `json:"code"`
 		Message string `json:"message"`
@@ -262,7 +278,7 @@ func (c *SearchClient) searchAliyunOpenSearch(ctx context.Context, query string,
 	return items, nil
 }
 
-func (c *SearchClient) searchTavily(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
+func (c *searchRoute) searchTavily(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
 	endpoint := c.cfg.EffectiveSearchEndpoint()
 	payload := map[string]any{
 		"query":        query,
@@ -274,11 +290,10 @@ func (c *SearchClient) searchTavily(ctx context.Context, query string, count int
 		payload["api_key"] = c.cfg.SearchAPIKey
 		headers["Authorization"] = "Bearer " + c.cfg.SearchAPIKey
 	}
-	body, err := c.postJSON(ctx, endpoint, payload, headers)
-	if err != nil {
-		return nil, err
-	}
+	return c.postJSON(ctx, endpoint, payload, headers, decodeTavilySearch)
+}
 
+func decodeTavilySearch(body []byte) ([]rawSearchItem, error) {
 	var parsed struct {
 		Results []struct {
 			Title         string `json:"title"`
@@ -307,7 +322,7 @@ func (c *SearchClient) searchTavily(ctx context.Context, query string, count int
 	return items, nil
 }
 
-func (c *SearchClient) searchGenericHTTP(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
+func (c *searchRoute) searchGenericHTTP(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
 	if c.cfg.SearchEndpoint == "" {
 		return nil, &SearchError{
 			StatusCode: http.StatusServiceUnavailable,
@@ -323,11 +338,10 @@ func (c *SearchClient) searchGenericHTTP(ctx context.Context, query string, coun
 	if c.cfg.SearchAPIKey != "" {
 		headers["Authorization"] = "Bearer " + c.cfg.SearchAPIKey
 	}
-	body, err := c.postJSON(ctx, c.cfg.SearchEndpoint, payload, headers)
-	if err != nil {
-		return nil, err
-	}
+	return c.postJSON(ctx, c.cfg.SearchEndpoint, payload, headers, decodeGenericSearch)
+}
 
+func decodeGenericSearch(body []byte) ([]rawSearchItem, error) {
 	items, ok := decodeSearchItems(bytes.TrimSpace(body))
 	if !ok {
 		return nil, invalidSearchReply()
@@ -335,11 +349,11 @@ func (c *SearchClient) searchGenericHTTP(ctx context.Context, query string, coun
 	return items, nil
 }
 
-func (c *SearchClient) postJSON(ctx context.Context, endpoint string, payload any, headers map[string]string) ([]byte, error) {
-	return c.postSearch(ctx, endpoint, payload, headers, readSearchBody)
+func (c *searchRoute) postJSON(ctx context.Context, endpoint string, payload any, headers map[string]string, decode func([]byte) ([]rawSearchItem, error)) ([]rawSearchItem, error) {
+	return c.postSearch(ctx, endpoint, payload, headers, readSearchBody, decode)
 }
 
-func (c *SearchClient) postSearch(ctx context.Context, endpoint string, payload any, headers map[string]string, readBody func(*http.Response) ([]byte, error)) ([]byte, error) {
+func (c *searchRoute) postSearch(ctx context.Context, endpoint string, payload any, headers map[string]string, readBody func(*http.Response) ([]byte, error), decode func([]byte) ([]rawSearchItem, error)) ([]rawSearchItem, error) {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return nil, &SearchError{
@@ -364,32 +378,81 @@ func (c *SearchClient) postSearch(ctx context.Context, endpoint string, payload 
 	if c.cfg.UpstreamUserAgent != "" {
 		req.Header.Set("User-Agent", c.cfg.UpstreamUserAgent)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, searchTransportError(err)
+	}
 
-	resp, err := c.httpClient.Do(req)
+	route := c.meteringRoute()
+	attempt, err := aimeter.BeginAttempt(ctx, route)
 	if err != nil {
+		return nil, &SearchError{http.StatusServiceUnavailable, searchMeteringUnavailable, "usage metering is unavailable"}
+	}
+	resp, err := c.httpClient.Do(req)
+	var result aimeter.Result
+	if attempt != nil {
+		result.Status = "failed"
+		result.Values.Quality = searchEvidenceQuality(route.Provider)
+		result.Values.SearchCalls = aimeter.Count(1)
+		defer func() {
+			result.Model = c.actualModel
+			attempt.Finish(result)
+		}()
+	}
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			result.Status = "interrupted"
+		}
 		return nil, searchTransportError(err)
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, searchUpstreamAuthError()
-	case http.StatusTooManyRequests:
-		return nil, searchUpstreamQuotaError()
+	result.Code = resp.StatusCode
+	var providerOutcome string
+	if attempt != nil {
+		result.ReceiptDigest = aimeter.ReceiptDigest(firstNonEmpty(resp.Header.Get("X-Request-ID"), resp.Header.Get("X-Acs-Request-ID")))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if attempt != nil && searchHasBodyMetadata(route.Provider) {
+			if body, readErr := readSearchBody(resp); readErr == nil {
+				c.captureSearchEvidence(body, &result)
+			}
+		}
+		switch resp.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return nil, searchUpstreamAuthError()
+		case http.StatusTooManyRequests:
+			return nil, searchUpstreamQuotaError()
+		}
 		return nil, &SearchError{
 			StatusCode: http.StatusBadGateway,
 			Code:       "search_upstream_status",
 			Message:    fmt.Sprintf("upstream search provider returned HTTP %d", resp.StatusCode),
 		}
 	}
-	return readBody(resp)
+	body, err := readBody(resp)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			result.Status = "interrupted"
+		}
+		var searchErr *SearchError
+		if errors.As(err, &searchErr) {
+			return nil, err
+		}
+		return nil, searchTransportError(err)
+	}
+	if attempt != nil {
+		providerOutcome = c.captureSearchEvidence(body, &result)
+	}
+	items, err := decode(body)
+	if err == nil || providerOutcome == "interrupted" {
+		result.Status = firstNonEmpty(providerOutcome, "completed")
+	}
+	return items, err
 }
 
 func readSearchBody(resp *http.Response) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSearchResponseBytes+1))
 	if err != nil {
-		return nil, searchTransportError(err)
+		return nil, err
 	}
 	if len(body) > maxSearchResponseBytes {
 		return nil, &SearchError{
