@@ -132,7 +132,9 @@ Before a managed OpenClaw schema upgrade the shell waits for the old gateway
 to stop. It copies the local state and agent SQLite stores, write-ahead logs,
 seals, configuration and available client credentials to a private directory
 under `star-data/openclaw-backups/`. The shell checks file digests and opens the
-copied stores read-only before starting the new gateway. Treat these files as
+copied stores read-only before starting the new gateway. On Windows, a failed
+SQLite read or open during inspection can be retried twice. If verification
+still fails, the new gateway stays stopped. Treat these files as
 credentials. Keep a separate, verified backup of the complete profile, including
 workspaces and any external stores.
 

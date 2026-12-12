@@ -1,16 +1,19 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { prepareOpenClawUpgrade, readOpenClawHost } from "./star-openclaw-state";
 import { canRollbackStarRuntime, readStarRuntimeCurrent, rollbackStarRuntime } from "./star-runtime-installer";
 
 const roots: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 
@@ -59,6 +62,61 @@ async function database(path: string, version: number) {
 }
 
 describe("managed OpenClaw upgrades", () => {
+  it.each([266, 14])("reopens a Windows store after a transient read error (%i)", async (errcode) => {
+    const { state, dataDir, current } = await fixture();
+    const file = join(state, "state/openclaw.sqlite");
+    await database(file, 22);
+    const original = await readFile(file);
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    const read = vi.spyOn(DatabaseSync.prototype, "prepare");
+    const fail = () => { throw Object.assign(new Error("Read failed"), { code: "ERR_SQLITE_ERROR", errcode }); };
+    read.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    const backup = await prepareOpenClawUpgrade(dataDir, current);
+    expect(backup).toBeTruthy();
+    expect(await readFile(file)).toEqual(original);
+    expect(await readFile(join(backup!, "state/openclaw.sqlite"))).toEqual(original);
+    expect(await readdir(join(dataDir, "openclaw-backups"))).toHaveLength(1);
+  });
+
+  it.each([
+    { platform: "win32", errcode: 266, attempts: 3 },
+    { platform: "win32", errcode: 11, attempts: 1 },
+    { platform: "darwin", errcode: 266, attempts: 1 },
+  ])("keeps an unreadable store blocked on $platform ($errcode)", async ({ platform, errcode, attempts }) => {
+    const { state, dataDir, current } = await fixture();
+    const file = join(state, "state/openclaw.sqlite");
+    await database(file, 22);
+    const original = await readFile(file);
+    vi.stubGlobal("process", Object.create(process, { platform: { value: platform } }));
+    const failure = Object.assign(new Error("Read failed"), { code: "ERR_SQLITE_ERROR", errcode });
+    const read = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(() => { throw failure; });
+    await expect(prepareOpenClawUpgrade(dataDir, current)).rejects.toBe(failure);
+    expect(read).toHaveBeenCalledTimes(attempts);
+    expect(await readFile(file)).toEqual(original);
+    expect(await readdir(dataDir)).toEqual(["openclaw"]);
+  });
+
+  it("rejects a source change during a retried Windows backup verification", async () => {
+    const { state, dataDir, current } = await fixture();
+    const config = join(state, "openclaw.json");
+    await database(join(state, "state/openclaw.sqlite"), 22);
+    await put(config, "{}");
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    let checks = 0;
+    const prepare = DatabaseSync.prototype.prepare;
+    vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql) {
+      if (sql === "PRAGMA user_version" && ++checks === 2) {
+        writeFileSync(config, '{"changed":true}');
+        throw Object.assign(new Error("Read failed"), { code: "ERR_SQLITE_ERROR", errcode: 266 });
+      }
+      return prepare.call(this, sql);
+    });
+    await expect(prepareOpenClawUpgrade(dataDir, current)).rejects.toThrow("state changed");
+    expect(checks).toBe(3);
+    expect(await readdir(join(dataDir, "openclaw-backups"))).toEqual([]);
+    expect(await readFile(config, "utf8")).toBe('{"changed":true}');
+  });
+
   it("reads the nested host, skips fresh installs and does not snapshot unchanged stores", async () => {
     const { current, state, dataDir } = await fixture();
     expect(await readOpenClawHost(current)).toEqual({ version: "2026.12.10", schemas: { state: 42, agent: 47 } });
