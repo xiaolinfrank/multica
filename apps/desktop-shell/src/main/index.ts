@@ -63,9 +63,6 @@ import type {
   StarOwnerIdentity,
   StarRuntimeStatus,
   StarStatusSnapshot,
-  StarMicPermission,
-  StarVoiceAvailability,
-  StarVoiceStartResult,
   StarWindowAttention,
   StartInteractiveSessionRequest,
   StartInteractiveSessionResult,
@@ -198,6 +195,7 @@ import { LocalAiProxy, type LocalAiProxyUpstreamConfig } from "./local-ai-proxy"
 import { getStarVoiceAvailability, ManagedCapabilitiesController } from "./managed-capabilities";
 import { syncStarComputerControlConfig } from "./star-computer-control-sync";
 import { StarVoiceBridge } from "./star-voice-bridge";
+import { installStarVoiceIpc } from "./star-voice-ipc";
 import { createMicPermission } from "./mic-permission";
 import {
   createSystemPermissionsController,
@@ -420,6 +418,7 @@ const starFloating = new StarFloatingController({
   },
   onUserVisibilityChange: persistStarFloatingPreference,
   onOpenMainStar: openStarFromTray,
+  onChatHidden: (contents) => starVoiceBridge.cancelForSender(contents),
   onOpenLocalPath: (rawPath) => openNasPathSafely(rawPath, { source: "ipc", trustedHost: "" }),
   onOpenBayClawLink: (url) => handleStarAppNavigation(url, { focusLocalRun: true }) === "handled",
   onOpenExternal: (url) => {
@@ -6653,40 +6652,16 @@ function registerIpcHandlers(): void {
   ipcMain.handle("star:window-attention-get", (event): StarWindowAttention => ({
     attended: isTrustedStarSender(event) && activeView === "star" && windowForeground(mainWindow),
   }));
-  ipcMain.handle("star:voice-get-availability", (event): StarVoiceAvailability => {
-    if (!isTrustedStarSender(event)) return { enabled: false, reason: "unknown" };
-    return getStarVoiceAvailability(
+  installStarVoiceIpc({
+    bridge: starVoiceBridge,
+    micPermission,
+    isTrustedStarSender,
+    floating: starFloating,
+    getAvailability: () => getStarVoiceAvailability(
       managedCapabilitiesSnapshot(),
       starVoiceBridge.hasAuthToken(),
       currentNetworkTransportState() === "offline" || !net.isOnline(),
-    );
-  });
-  ipcMain.handle("star:voice-get-mic-permission", (event): StarMicPermission =>
-    isTrustedStarSender(event) ? micPermission.getMicPermission() : "unsupported",
-  );
-  ipcMain.handle("star:voice-request-mic-permission", (event) =>
-    isTrustedStarSender(event) ? micPermission.requestMicPermission() : "unsupported",
-  );
-  ipcMain.handle("star:voice-open-mic-settings", (event) =>
-    isTrustedStarSender(event) ? micPermission.openMicSettings() : { ok: false },
-  );
-  ipcMain.handle("star:voice-start", (event, options: unknown): Promise<StarVoiceStartResult> | StarVoiceStartResult => {
-    if (!isTrustedStarSender(event)) {
-      return { ok: false, code: "internal", message: "Voice input is unavailable here", retryable: false };
-    }
-    return starVoiceBridge.start(event.sender, options);
-  });
-  ipcMain.on("star:voice-audio", (event, sessionId: unknown, pcm: unknown) => {
-    if (!isTrustedStarSender(event) || typeof sessionId !== "string") return;
-    starVoiceBridge.sendAudio(event.sender, sessionId, pcm);
-  });
-  ipcMain.handle("star:voice-stop", (event, sessionId: unknown) => {
-    if (!isTrustedStarSender(event) || typeof sessionId !== "string") return { ok: false };
-    return starVoiceBridge.stop(event.sender, sessionId);
-  });
-  ipcMain.on("star:voice-cancel", (event, sessionId: unknown) => {
-    if (!isTrustedStarSender(event) || typeof sessionId !== "string") return;
-    starVoiceBridge.cancel(event.sender, sessionId);
+    ),
   });
 
   ipcMain.handle(
@@ -8810,6 +8785,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on("activate", () => {
+    if (starFloating.ownsWindow(BrowserWindow.getFocusedWindow())) return;
     if (mainWindow && !mainWindow.isDestroyed()) {
       focusMainWindow();
       return;

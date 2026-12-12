@@ -5,7 +5,7 @@ import { buildSecureWebPreferences, isSafeExternalUrl } from "./window-security"
 
 export const FLOATING_MARGIN = 16;
 export const ORB_SIZE = { width: 108, height: 108 };
-export const CHAT_DEFAULT_SIZE = { width: 440, height: 680 };
+export const CHAT_DEFAULT_SIZE = { width: 520, height: 760 };
 export const CHAT_MIN_SIZE = { width: 360, height: 460 };
 export const CHAT_MAX_SIZE = { width: 720, height: 940 };
 const CHAT_MARGIN = 12;
@@ -92,16 +92,21 @@ export function isTrustedFloatingSender(
   return event.sender === contents && frame !== null && frame === contents.mainFrame && frame.url === expectedUrl;
 }
 
-function createFloatingWindow(bounds: Rectangle, preload: string, resizable: boolean): BrowserWindow {
+function createFloatingWindow(bounds: Rectangle, preload: string, kind: "orb" | "chat"): BrowserWindow {
+  const isChat = kind === "chat";
   return new BrowserWindow({
     ...bounds,
     show: false,
+    // A macOS non-activating panel can take keyboard input without bringing
+    // the app's regular windows forward. The orb only needs pointer events.
+    ...(process.platform === "darwin" ? { type: "panel", acceptFirstMouse: true } : {}),
+    focusable: isChat,
     transparent: true,
     backgroundColor: "#00000000",
     frame: false,
     hasShadow: false,
-    resizable,
-    ...(resizable ? {
+    resizable: isChat,
+    ...(isChat ? {
       minWidth: Math.min(CHAT_MIN_SIZE.width, bounds.width),
       minHeight: Math.min(CHAT_MIN_SIZE.height, bounds.height),
       maxWidth: CHAT_MAX_SIZE.width,
@@ -214,6 +219,7 @@ export interface StarFloatingOptions {
   onChange: () => void;
   onFailure: (message: string) => void;
   onOpenMainStar: () => void;
+  onChatHidden: (contents: WebContents) => void;
   onOpenLocalPath?: (rawPath: string) => Promise<{ ok: boolean; reason?: string }>;
   onOpenExternal?: (url: string) => void;
   onOpenBayClawLink?: (url: string) => boolean;
@@ -242,7 +248,17 @@ export class StarFloatingController {
   }
 
   isChatWebContents(contents: WebContents | null): boolean {
-    return this.chat !== null && this.chat.webContents === contents;
+    return this.chatReady && this.chat !== null && this.chat.isVisible() &&
+      this.chat.webContents === contents && contents.getURL() === this.urls?.chatUrl;
+  }
+
+  isTrustedChatSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+    return this.isChatWebContents(event.sender) && event.senderFrame === event.sender.mainFrame &&
+      event.senderFrame.url === this.urls?.chatUrl;
+  }
+
+  ownsWindow(win: BrowserWindow | null): boolean {
+    return win !== null && (this.orb === win || this.chat === win);
   }
 
   setAutoShow(enabled: boolean): void {
@@ -326,7 +342,7 @@ export class StarFloatingController {
     };
     try {
       const display = screen.getDisplayNearestPoint(this.orbPosition ?? screen.getCursorScreenPoint());
-      const win = createFloatingWindow(resolveFloatingBounds(display.workArea, ORB_SIZE, this.orbPosition), this.options.orbPreload, false);
+      const win = createFloatingWindow(resolveFloatingBounds(display.workArea, ORB_SIZE, this.orbPosition), this.options.orbPreload, "orb");
       orb = this.orb = win;
       win.once("closed", () => {
         if (this.orb !== win) return;
@@ -406,7 +422,7 @@ export class StarFloatingController {
         if (this.chatReady) this.showChat(orb, chat, getBounds());
         return;
       }
-      const win = createFloatingWindow(getBounds(), this.options.chatPreload, true);
+      const win = createFloatingWindow(getBounds(), this.options.chatPreload, "chat");
       chat = this.chat = win;
       win.once("closed", () => {
         if (this.chat !== win) return;
@@ -415,7 +431,7 @@ export class StarFloatingController {
         this.showOrb(orb);
       });
       configureFloatingWindow(win, chatUrl, fail, (targetUrl) => this.handleChatLink(targetUrl));
-      this.bindChat(win, chatUrl);
+      this.bindChat(win);
       const supported = await loadFloatingPage(win, chatUrl);
       if (this.chat !== win) return;
       if (!supported) {
@@ -437,10 +453,9 @@ export class StarFloatingController {
     this.drag = null;
     orb.hide();
     chat.show();
-    chat.focus();
   }
 
-  private bindChat(chat: BrowserWindow, url: string): void {
+  private bindChat(chat: BrowserWindow): void {
     const contents = chat.webContents;
     installContextMenu(chat, {
       webContents: contents,
@@ -449,7 +464,10 @@ export class StarFloatingController {
       includeNavigation: false,
     });
     const trusted = (event: IpcMainEvent | IpcMainInvokeEvent): boolean =>
-      this.chat === chat && this.chatReady && chat.isVisible() && isTrustedFloatingSender(event, contents, url);
+      this.chat === chat && this.isTrustedChatSender(event);
+    // Native close and in-app links can hide the cached renderer without
+    // going through its collapse button or unmounting the voice hook.
+    chat.on("hide", () => this.options.onChatHidden(contents));
     contents.ipc.on("star-floating:chat-collapse", (event) => {
       if (trusted(event)) this.collapseChatToOrb();
     });

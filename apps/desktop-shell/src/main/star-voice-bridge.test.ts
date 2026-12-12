@@ -143,6 +143,27 @@ describe("StarVoiceBridge", () => {
     await expect(bridge.start(new Sender())).resolves.toMatchObject({ ok: false, code });
   });
 
+  it("cancels pending and live voice for a hidden chat without ending another window's session", async () => {
+    const { sender: main, control, sockets } = await readySession();
+    const chat = new Sender(2);
+    const pending = bridge.start(chat);
+    await vi.waitFor(() => expect(control).toHaveLength(2));
+    bridge.cancelForSender(chat);
+    await expect(pending).resolves.toMatchObject({ ok: false });
+    await vi.waitFor(() => expect(control[2]).toEqual({ type: "cancel" }));
+
+    const starting = bridge.start(chat);
+    await vi.waitFor(() => expect(control).toHaveLength(4));
+    send(sockets[2], { ...ready, sessionId: "popup" });
+    await expect(starting).resolves.toMatchObject({ ok: true });
+    bridge.cancelForSender(chat);
+    await vi.waitFor(() => expect(control[4]).toEqual({ type: "cancel" }));
+    expect(chat.listenerCount("destroyed")).toBe(0);
+    expect(bridge.hasActiveSession()).toBe(true);
+    bridge.cancel(main, SESSION_ID);
+    expect(bridge.hasActiveSession()).toBe(false);
+  });
+
   it("reports signed_out when there is no device PAT", async () => {
     bridge.setAuthToken(null);
     expect(bridge.hasAuthToken()).toBe(false);
