@@ -138,6 +138,7 @@ export interface StarRuntimeEntryPaths {
 /* -------------------------------------------------------------------------- */
 
 export interface StarInstallerStat {
+  nlink?: number;
   isFile(): boolean;
   isDirectory(): boolean;
   isSymbolicLink(): boolean;
@@ -1478,13 +1479,52 @@ async function releaseDirIsValid(
   releaseDir: string,
 ): Promise<boolean> {
   try {
-    const stats = await io.lstat(releaseDir);
-    if (!stats.isDirectory()) return false;
+    if (!(await isRealDirectory(io, releaseDir))) return false;
     await readReleaseManifest(io, releaseDir);
     return true;
   } catch {
     return false;
   }
+}
+
+async function assertChannelPluginManifestsSafe(io: StarInstallerFs, releaseDir: string): Promise<void> {
+  async function channelEntry(path: string) {
+    const stats = await io.lstat(path).catch((error: unknown) => {
+      if (errorCode(error) === "ENOENT") return null;
+      throw error;
+    });
+    if (stats?.isSymbolicLink()) throw new Error("The previous Star runtime has a symlink in its channel plugin paths.");
+    return stats;
+  }
+
+  async function inspectPackage(path: string) {
+    if (!(await channelEntry(path))?.isDirectory()) return;
+    const manifest = await channelEntry(join(path, "openclaw.plugin.json"));
+    if (manifest?.isFile() && (manifest.nlink ?? 1) > 1) {
+      throw new Error("The previous Star runtime has a hard-linked OpenClaw channel plugin manifest and cannot be restored.");
+    }
+  }
+
+  const channels = join(releaseDir, "channels");
+  if (!(await channelEntry(channels))?.isDirectory()) return;
+  const modules = join(channels, "node_modules");
+  if (!(await channelEntry(modules))?.isDirectory()) return;
+  // Check only direct packages and scoped packages, without walking dependencies.
+  for (const name of await io.readdir(modules)) {
+    const path = join(modules, name);
+    if (!name.startsWith("@")) {
+      await inspectPackage(path);
+    } else if ((await channelEntry(path))?.isDirectory()) {
+      for (const member of await io.readdir(path)) await inspectPackage(join(path, member));
+    }
+  }
+}
+
+async function assertStarRuntimeRollbackSafe(
+  io: StarInstallerFs, dataDir: string, currentDir: string, previousDir: string,
+): Promise<void> {
+  await assertChannelPluginManifestsSafe(io, previousDir);
+  await assertOpenClawRollbackSafe(dataDir, currentDir, previousDir, io);
 }
 
 interface StarRollbackOptions {
@@ -1493,16 +1533,16 @@ interface StarRollbackOptions {
   now?: () => Date;
 }
 
-/** Only offer a rollback if the previous runtime can still open the managed stores. */
+/** Only offer a rollback if the previous runtime can open the managed stores and load its channel plugins. */
 export async function canRollbackStarRuntime(
   runtimeRoot: string,
   { dataDir = join(dirname(runtimeRoot), "star-data"), fs: ioOverride }: StarRollbackOptions = {},
 ): Promise<boolean> {
   const io = resolveFs(ioOverride);
   const current = await readStarRuntimeCurrent(runtimeRoot, ioOverride);
-  if (!current?.previousRuntimeDir || !(await releaseDirIsValid(io, current.previousRuntimeDir))) return false;
+  if (!current?.previousVersion || !current.previousRuntimeDir || !(await releaseDirIsValid(io, current.previousRuntimeDir))) return false;
   try {
-    await assertOpenClawRollbackSafe(dataDir, current.runtimeDir, current.previousRuntimeDir, io);
+    await assertStarRuntimeRollbackSafe(io, dataDir, current.runtimeDir, current.previousRuntimeDir);
     return true;
   } catch {
     return false;
@@ -1543,7 +1583,7 @@ export async function rollbackStarRuntime(
     previousSha256: current.sha256,
   };
   try {
-    await assertOpenClawRollbackSafe(dataDir, current.runtimeDir, previousDir, io);
+    await assertStarRuntimeRollbackSafe(io, dataDir, current.runtimeDir, previousDir);
     await writeCurrentPointer(io, runtimeRoot, pointer);
   } catch (error) {
     return { ok: false, error: errorMessage(error) };

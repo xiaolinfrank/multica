@@ -3,6 +3,7 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import {
   copyFile,
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -833,6 +834,50 @@ describe("installStarRuntime and rollback", () => {
       previousVersion: "1.1.0",
     });
     expect(await canRollbackStarRuntime(runtimeRoot)).toBe(true);
+  });
+
+  it.each(["sample-plugin", "@example/sample-plugin"])("refuses rollback with a hard-linked manifest in %s", async (plugin) => {
+    const runtimeRoot = await makeTempDir();
+    const options = { dataDir: join(runtimeRoot, "profile") };
+    expect((await install(runtimeRoot, "1.0.0")).ok).toBe(true);
+    expect((await install(runtimeRoot, "1.1.0")).ok).toBe(true);
+    const previous = join(runtimeRoot, "releases", "1.0.0");
+    const current = join(runtimeRoot, "releases", "1.1.0");
+    const pluginDir = join("channels", "node_modules", plugin);
+    const manifest = join(previous, pluginDir, "openclaw.plugin.json");
+    await mkdir(join(previous, pluginDir), { recursive: true });
+    await mkdir(join(current, pluginDir), { recursive: true });
+    await writeFile(manifest, "{}");
+    await link(join(previous, "node", "license"), join(previous, "node", "license-copy"));
+    expect(await canRollbackStarRuntime(runtimeRoot, options)).toBe(true);
+
+    const pointer = join(runtimeRoot, "current.json");
+    const before = await readFile(pointer, "utf8");
+    const sharedManifest = join(current, pluginDir, "openclaw.plugin.json");
+    await link(manifest, sharedManifest);
+    expect((await lstat(manifest)).nlink).toBe(2);
+    expect(await canRollbackStarRuntime(runtimeRoot, options)).toBe(false);
+    expect(await rollbackStarRuntime(runtimeRoot, options)).toMatchObject({ ok: false, error: expect.stringContaining("hard-linked") });
+    expect(await readFile(pointer, "utf8")).toBe(before);
+    expect((await lstat(manifest)).nlink).toBe(2);
+
+    await rm(sharedManifest);
+    expect(await rollbackStarRuntime(runtimeRoot, options)).toMatchObject({ ok: true, pointer: { runtimeDir: previous } });
+  });
+
+  it("refuses a redirected channel tree without inspecting its target", async () => {
+    const runtimeRoot = await makeTempDir();
+    expect((await install(runtimeRoot, "1.0.0")).ok).toBe(true);
+    expect((await install(runtimeRoot, "1.1.0")).ok).toBe(true);
+    const target = join(runtimeRoot, "redirected");
+    const channels = join(runtimeRoot, "releases", "1.0.0", "channels");
+    await mkdir(join(target, "node_modules"), { recursive: true });
+    await symlink(target, channels, "junction");
+    const stat = vi.fn((path: string) => lstat(path));
+    const options = { dataDir: join(runtimeRoot, "profile"), fs: { lstat: stat } };
+    expect(await canRollbackStarRuntime(runtimeRoot, options)).toBe(false);
+    expect(await rollbackStarRuntime(runtimeRoot, options)).toMatchObject({ ok: false });
+    expect(stat).not.toHaveBeenCalledWith(join(channels, "node_modules"));
   });
 
   it("reports a clear error when there is nothing to roll back to", async () => {

@@ -33,13 +33,13 @@ async function host(root: string, version: string, openclawVersion: string, stat
   return dir;
 }
 
-async function fixture() {
+async function fixture(previousState = 22, previousAgent = 27) {
   const root = await mkdtemp(join(tmpdir(), "star-upgrade-"));
   roots.push(root);
   const dataDir = join(root, "profile");
   const state = join(dataDir, "openclaw");
   const runtime = join(root, "custom-runtime");
-  const previous = await host(runtime, "1.0.0", "2026.11.1", 22, 27);
+  const previous = await host(runtime, "1.0.0", "2026.11.1", previousState, previousAgent);
   const current = await host(runtime, "1.1.0", "2026.12.10", 42, 47);
   await put(join(runtime, "current.json"), JSON.stringify({
     schemaVersion: 1, version: "1.1.0", runtimeDir: current, previousVersion: "1.0.0", previousRuntimeDir: previous,
@@ -143,6 +143,68 @@ describe("managed OpenClaw upgrades", () => {
     await database(join(state, "state/openclaw.sqlite"), 22);
     expect(await rollbackStarRuntime(runtime, { dataDir })).toMatchObject({ ok: true, pointer: { runtimeDir: previous } });
     expect(await rollbackStarRuntime(runtime, { dataDir })).toMatchObject({ ok: true, pointer: { runtimeDir: current } });
+  });
+
+  it.each([
+    { path: "state/openclaw.sqlite", previousState: 42, previousAgent: 47, supported: 42 },
+    { path: "agents/another/agent/openclaw-agent.sqlite", previousState: 42, previousAgent: 47, supported: 47 },
+    { path: "state/openclaw.sqlite", previousState: 43, previousAgent: 48, supported: 43 },
+  ])("checks the live schema of $path against $supported, including WAL commits", async ({
+    path, previousState, previousAgent, supported,
+  }) => {
+    const { runtime, previous, state, dataDir } = await fixture(previousState, previousAgent);
+    const file = join(state, path);
+    await database(file, supported);
+    const live = new DatabaseSync(file);
+    try {
+      live.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+      expect(await canRollbackStarRuntime(runtime, { dataDir })).toBe(true);
+      const pointer = join(runtime, "current.json");
+      const before = await readFile(pointer, "utf8");
+      live.exec(`PRAGMA user_version = ${supported + 1}`);
+      expect((await readFile(file)).readUInt32BE(60)).toBe(supported);
+      expect(await canRollbackStarRuntime(runtime, { dataDir })).toBe(false);
+      expect(await rollbackStarRuntime(runtime, { dataDir })).toMatchObject({ ok: false, error: expect.stringContaining("cannot read") });
+      expect(await readFile(pointer, "utf8")).toBe(before);
+      live.exec(`PRAGMA user_version = ${supported}`);
+      expect(await rollbackStarRuntime(runtime, { dataDir })).toMatchObject({ ok: true, pointer: { runtimeDir: previous } });
+    } finally {
+      live.close();
+    }
+  });
+
+  it("allows a legacy host with no stores and refuses it once a known store exists", async () => {
+    const { runtime, previous, state, dataDir } = await fixture();
+    await put(join(previous, "openclaw/node_modules/openclaw/package.json"), JSON.stringify({ name: "openclaw", version: "1.0.0" }));
+    expect(await canRollbackStarRuntime(runtime, { dataDir })).toBe(true);
+    await database(join(state, "state/openclaw.sqlite"), 42);
+    expect(await canRollbackStarRuntime(runtime, { dataDir })).toBe(false);
+    expect(await rollbackStarRuntime(runtime, { dataDir })).toMatchObject({ ok: false, error: expect.stringContaining("cannot read") });
+  });
+
+  it("requires separate verification of external registrations before lowering agent schema support", async () => {
+    const { runtime, current, previous, state, dataDir } = await fixture(42, 27);
+    const shared = join(state, "state/openclaw.sqlite");
+    const foreign = join(dataDir, "foreign", "openclaw-agent.sqlite");
+    await database(shared, 42);
+    await put(foreign, "outside the managed profile");
+    const registry = new DatabaseSync(shared);
+    try {
+      registry.exec("CREATE TABLE agent_databases (path TEXT)");
+      registry.prepare("INSERT INTO agent_databases VALUES (?)").run(foreign);
+    } finally {
+      registry.close();
+    }
+    const pointer = join(runtime, "current.json");
+    const before = await readFile(pointer, "utf8");
+    expect(await canRollbackStarRuntime(runtime, { dataDir })).toBe(false);
+    expect(await rollbackStarRuntime(runtime, { dataDir })).toMatchObject({ ok: false, error: expect.stringContaining("external OpenClaw agent databases separately") });
+    expect(await readFile(pointer, "utf8")).toBe(before);
+    expect(await prepareOpenClawUpgrade(dataDir, current)).toBeNull();
+    await host(runtime, "1.0.0", "2026.11.1", 42, 47);
+    expect(await canRollbackStarRuntime(runtime, { dataDir })).toBe(true);
+    expect(await rollbackStarRuntime(runtime, { dataDir })).toMatchObject({ ok: true, pointer: { runtimeDir: previous } });
+    expect(await readFile(foreign, "utf8")).toBe("outside the managed profile");
   });
 
   it("refuses an unreadable database or a redirected backup without starting a migration", async () => {
