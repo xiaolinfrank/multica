@@ -1,0 +1,160 @@
+// @vitest-environment node
+import { createHash } from "node:crypto";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { prepareOpenClawUpgrade, readOpenClawHost } from "./star-openclaw-state";
+import { canRollbackStarRuntime, readStarRuntimeCurrent, rollbackStarRuntime } from "./star-runtime-installer";
+
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+});
+
+async function put(path: string, value = "") {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, value);
+}
+
+async function host(root: string, version: string, openclawVersion: string, state: number, agent: number) {
+  const dir = join(root, "releases", version);
+  const entry = { node: "node/bin/node", gateway: "bin/gateway.mjs", workbench: "bin/workbench.mjs" };
+  await put(join(dir, "runtime-manifest.json"), JSON.stringify({ schemaVersion: 1, version, openclawVersion, entry }));
+  for (const path of Object.values(entry)) await put(join(dir, path));
+  await put(join(dir, "openclaw/package.json"), JSON.stringify({ version: "1.0.0" }));
+  const pkg = join(dir, "openclaw/node_modules/openclaw");
+  await put(join(pkg, "openclaw.mjs"));
+  await put(join(pkg, "package.json"), JSON.stringify({
+    name: "openclaw", version: openclawVersion, openclaw: { schemaVersions: { state, agent } },
+  }));
+  return dir;
+}
+
+async function fixture() {
+  const root = await mkdtemp(join(tmpdir(), "star-upgrade-"));
+  roots.push(root);
+  const dataDir = join(root, "profile");
+  const state = join(dataDir, "openclaw");
+  const runtime = join(root, "custom-runtime");
+  const previous = await host(runtime, "1.0.0", "2026.11.1", 22, 27);
+  const current = await host(runtime, "1.1.0", "2026.12.10", 42, 47);
+  await put(join(runtime, "current.json"), JSON.stringify({
+    schemaVersion: 1, version: "1.1.0", runtimeDir: current, previousVersion: "1.0.0", previousRuntimeDir: previous,
+    sha256: "b".repeat(64), previousSha256: "a".repeat(64), installedAt: new Date().toISOString(),
+  }));
+  return { state, runtime, current, previous, dataDir };
+}
+
+async function database(path: string, version: number) {
+  await mkdir(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(`PRAGMA user_version = ${version}; CREATE TABLE IF NOT EXISTS messages (body TEXT);`);
+  } finally {
+    db.close();
+  }
+}
+
+describe("managed OpenClaw upgrades", () => {
+  it("reads the nested host, skips fresh installs and does not snapshot unchanged stores", async () => {
+    const { current, state, dataDir } = await fixture();
+    expect(await readOpenClawHost(current)).toEqual({ version: "2026.12.10", schemas: { state: 42, agent: 47 } });
+    expect(await prepareOpenClawUpgrade(dataDir, current)).toBeNull();
+    await database(join(state, "state/openclaw.sqlite"), 42);
+    await database(join(state, "agents/main/agent/openclaw-agent.sqlite"), 47);
+    expect(await prepareOpenClawUpgrade(dataDir, current)).toBeNull();
+    expect(await readdir(dataDir)).toEqual(["openclaw"]);
+  });
+
+  it("preserves the old config, seals, multiple agents and uncheckpointed messages before migration", async () => {
+    const { current, state, dataDir } = await fixture();
+    const main = "agents/main/agent/openclaw-agent.sqlite";
+    const second = "agents/research/agent/openclaw-agent.sqlite";
+    await database(join(state, "state/openclaw.sqlite"), 22);
+    await database(join(state, main), 27);
+    await database(join(state, second), 27);
+    await put(join(state, "openclaw.json"), '{"ui":{"prefs":{"custom":true}}}');
+    await put(join(state, main + ".seal"), "native seal");
+    const live = new DatabaseSync(join(state, main));
+    try {
+      live.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; INSERT INTO messages VALUES ('before upgrade');");
+      const dir = await prepareOpenClawUpgrade(dataDir, current);
+      if (!dir) throw Error("Missing migration backup");
+      const receipt = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8"));
+      expect(receipt.stores).toHaveLength(3);
+      for (const path of ["openclaw.json", "state/openclaw.sqlite", main, main + ".seal", main + "-wal", second]) {
+        const bytes = await readFile(join(dir, path));
+        expect(createHash("sha256").update(bytes).digest("hex")).toBe(receipt.files[path]);
+        if (process.platform !== "win32") expect((await lstat(join(dir, path))).mode & 0o077).toBe(0);
+      }
+      live.exec("INSERT INTO messages VALUES ('after upgrade');");
+      const copy = new DatabaseSync(join(dir, main), { readOnly: true });
+      try {
+        expect(copy.prepare("SELECT body FROM messages").all()).toEqual([{ body: "before upgrade" }]);
+      } finally {
+        copy.close();
+      }
+      expect(live.prepare("SELECT count(*) AS n FROM messages").get()?.n).toBe(2);
+    } finally {
+      live.close();
+    }
+  });
+
+  it("includes registered custom agent directories and leaves paths outside this profile alone", async () => {
+    const { current, dataDir, state } = await fixture();
+    const shared = join(state, "state/openclaw.sqlite");
+    const agent = join("custom", "agent-data", "openclaw-agent.sqlite");
+    await database(shared, 22);
+    await database(join(state, agent), 27);
+    await put(join(dataDir, "foreign", "openclaw-agent.sqlite"), "not a managed database");
+    const registry = new DatabaseSync(shared);
+    try {
+      registry.exec("CREATE TABLE agent_databases (path TEXT)");
+      const register = registry.prepare("INSERT INTO agent_databases VALUES (?)");
+      register.run(join(state, agent));
+      register.run(join(dataDir, "foreign", "openclaw-agent.sqlite"));
+    } finally {
+      registry.close();
+    }
+    const dir = await prepareOpenClawUpgrade(dataDir, current);
+    if (!dir) throw Error("Missing backup");
+    expect(await readFile(join(dir, agent))).toEqual(await readFile(join(state, agent)));
+    expect(JSON.parse(await readFile(join(dir, "manifest.json"), "utf8")).stores).toHaveLength(2);
+  });
+
+  it.each(["state/openclaw.sqlite", "agents/another/agent/openclaw-agent.sqlite"])(
+    "rechecks %s at rollback, protects newer writes and leaves the pointer unchanged", async (relative) => {
+      const { runtime, current, previous, dataDir, state } = await fixture();
+      await database(join(state, relative), 22);
+      expect(await canRollbackStarRuntime(runtime, { dataDir })).toBe(true);
+      await database(join(state, relative), 42);
+      expect(await canRollbackStarRuntime(runtime, { dataDir })).toBe(false);
+      expect(await rollbackStarRuntime(runtime, { dataDir })).toMatchObject({ ok: false, error: expect.stringContaining("cannot read") });
+      expect((await readStarRuntimeCurrent(runtime))?.runtimeDir).toBe(current);
+      await expect(prepareOpenClawUpgrade(dataDir, previous)).rejects.toThrow("too old");
+    },
+  );
+
+  it("can switch back before migration starts and forward again", async () => {
+    const { runtime, current, previous, dataDir, state } = await fixture();
+    await database(join(state, "state/openclaw.sqlite"), 22);
+    expect(await rollbackStarRuntime(runtime, { dataDir })).toMatchObject({ ok: true, pointer: { runtimeDir: previous } });
+    expect(await rollbackStarRuntime(runtime, { dataDir })).toMatchObject({ ok: true, pointer: { runtimeDir: current } });
+  });
+
+  it("refuses an unreadable database or a redirected backup without starting a migration", async () => {
+    const { dataDir, current, state } = await fixture();
+    const db = join(state, "state/openclaw.sqlite");
+    await put(db, "broken");
+    await expect(prepareOpenClawUpgrade(dataDir, current)).rejects.toThrow();
+    expect(await readFile(db, "utf8")).toBe("broken");
+    await rm(db);
+    await database(db, 22);
+    await symlink(state, join(dataDir, "openclaw-backups"), "junction");
+    await expect(prepareOpenClawUpgrade(dataDir, current)).rejects.toThrow("directory");
+    expect(await readdir(state)).toEqual(["state"]);
+  });
+});

@@ -1360,7 +1360,7 @@ export interface StarSupervisorOptions {
    * child process so `openclaw.json` reflects the latest loopback AI proxy
    * port/token and managed capabilities overlay on first boot.
    */
-  beforeStartManagedRuntime?: (dataDir: string) => Promise<void>;
+  beforeStartManagedRuntime?: (dataDir: string, runtime: ManagedStarRuntime) => Promise<void>;
 }
 
 interface OwnedChild {
@@ -1498,7 +1498,7 @@ export class StarSupervisor {
   private readonly handshakeTimeoutMs: number;
   private readonly healthPollIntervalMs: number;
   private readonly stopTimeoutMs: number;
-  private readonly beforeStartManagedRuntime?: (dataDir: string) => Promise<void>;
+  private readonly beforeStartManagedRuntime?: (dataDir: string, runtime: ManagedStarRuntime) => Promise<void>;
 
   private status: StarRuntimeStatus = {
     state: "stopped",
@@ -1856,7 +1856,9 @@ export class StarSupervisor {
       this.io,
     );
     signal.throwIfAborted();
-    if (this.beforeStartManagedRuntime) await this.beforeStartManagedRuntime(dataDir);
+    await this.waitForManagedPorts([ports.gatewayPort, ports.workbenchPort], signal);
+    signal.throwIfAborted();
+    if (this.beforeStartManagedRuntime) await this.beforeStartManagedRuntime(dataDir, runtime);
     signal.throwIfAborted();
     const caCertPath = join(
       this.homeDir,
@@ -1903,7 +1905,6 @@ export class StarSupervisor {
       randomBytes: this.randomBytes,
     });
 
-    await this.waitForManagedPorts([ports.gatewayPort, ports.workbenchPort], signal);
     signal.throwIfAborted();
     const gateway = this.spawnManagedChild(plans.gateway, "gateway", localOwned);
     await this.writeManagedPids(instanceDir, ports, localOwned);

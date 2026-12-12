@@ -105,6 +105,30 @@ function parseTargetWithOverlay(overlay: unknown) {
 }
 
 describe("parseStarRuntimeManifest", () => {
+  it("carries version requirements into the install and drops contradictory targets", () => {
+    const common = { url: "/star.tar.gz", size: 1024, sha256: SHA_A };
+    const parsed = parseStarRuntimeManifest(manifestRaw({
+      openclawVersion: "2026.12.10", nodeVersion: "24.24.0",
+      targets: {
+        "darwin-arm64": common,
+        "darwin-x64": { ...common, nodeVersion: "22.13.0" },
+        "win32-x64": { ...common, openclawVersion: "2026.11.1" },
+      },
+    }), SERVER);
+    expect(parsed?.targets).toEqual({
+      "darwin-arm64": { ...common, url: SERVER + common.url, openclawVersion: "2026.12.10", nodeVersion: "24.24.0" },
+    });
+  });
+
+  it("refuses invalid or inconsistent minimum shell versions", () => {
+    expect(parseStarRuntimeManifest(manifestRaw({ minShellVersion: "current" }), SERVER)).toBeNull();
+    const received = manifestRaw({
+      minShellVersion: "0.5.29",
+      targets: { "darwin-arm64": { url: "/star.tar.gz", size: 100, sha256: SHA_A, minShellVersion: "0.4.0" } },
+    });
+    expect(parseStarRuntimeManifest(received, SERVER)?.targets).toEqual({});
+  });
+
   it("normalizes a valid overlay with optional kind and signature", () => {
     const signature = Buffer.alloc(64, 1).toString("base64");
     const overlay = parseTargetWithOverlay({
@@ -562,6 +586,7 @@ async function buildReleaseArchive(
   root: string,
   version: string,
   baseKey?: string,
+  host?: { actual: string; sdk?: string },
 ): Promise<{ archivePath: string; sha256: string; size: number }> {
   const source = join(root, `src-${version}`);
   await mkdir(join(source, "node", "bin"), { recursive: true });
@@ -571,6 +596,17 @@ async function buildReleaseArchive(
   await writeFile(join(source, "node", "bin", "node"), "#!/bin/sh\n", { mode: 0o755 });
   await writeFile(join(source, "node", "license"), "Node license");
   await writeFile(join(source, "openclaw", "index.mjs"), "OpenClaw base");
+  if (host) {
+    const dir = join(source, "openclaw", "node_modules", "openclaw");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "openclaw.mjs"), "export {};");
+    await writeFile(join(dir, "package.json"), JSON.stringify({ name: "openclaw", version: host.actual }));
+    if (host.sdk) {
+      const sdk = join(source, "channels", "node_modules", "openclaw");
+      await mkdir(sdk, { recursive: true });
+      await writeFile(join(sdk, "package.json"), JSON.stringify({ name: "openclaw", version: host.sdk }));
+    }
+  }
   await writeFile(join(source, "application", "version"), version);
   await writeFile(join(source, "bin", "openclaw-gateway.mjs"), "export {};\n");
   await writeFile(join(source, "bin", "workbench.mjs"), "export {};\n");
@@ -581,7 +617,7 @@ async function buildReleaseArchive(
       version,
       target: "darwin-arm64",
       nodeVersion: "22.11.0",
-      openclawVersion: "0.1.9",
+      openclawVersion: host ? "2026.12.10" : "0.1.9",
       ...(baseKey ? { baseKey, baseComponents: overlayTarget.baseComponents } : {}),
       entry: {
         node: "node/bin/node",
@@ -723,6 +759,30 @@ describe("installStarRuntime and rollback", () => {
       onProgress: vi.fn(),
     });
   }
+
+  it.each([
+    { actual: "2026.11.1", sdk: "2026.12.10", reason: "bundled OpenClaw" },
+    { actual: "2026.12.10", sdk: "2026.12.6", reason: "channel SDK" },
+    { actual: "2026.12.10", sdk: "2026.12.10", reason: null },
+  ])("validates the real host and channel SDK before switching ($actual, $sdk)", async ({ actual, sdk, reason }) => {
+    const runtimeRoot = await makeTempDir();
+    expect((await install(runtimeRoot, "1.0.0")).ok).toBe(true);
+    const version = "1.1.0";
+    const built = await buildReleaseArchive(runtimeRoot, version, undefined, { actual, sdk });
+    const options = {
+      runtimeRoot, serverUrl: SERVER, allowSelfSignedCert: false, version,
+      target: { ...built, url: "/star.tar.gz", openclawVersion: "2026.12.10" },
+      openStreamImpl: streamFromFile(built.archivePath),
+    };
+    const mismatch = await installStarRuntime({ ...options, target: { ...options.target, nodeVersion: "24.24.0" } });
+    expect(mismatch).toMatchObject({ ok: false, error: expect.stringContaining("announced version") });
+    expect((await readStarRuntimeCurrent(runtimeRoot))?.version).toBe("1.0.0");
+    const result = await installStarRuntime(options);
+    if (reason) expect(result).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
+    else expect(result).toMatchObject({ ok: true, installMode: "full" });
+    expect((await readStarRuntimeCurrent(runtimeRoot))?.version).toBe(reason ? "1.0.0" : version);
+    expect(await readdir(join(runtimeRoot, "tmp"))).toEqual([]);
+  });
 
   it("switches current.json atomically and preserves the previous version", async () => {
     const runtimeRoot = await makeTempDir();

@@ -21,6 +21,7 @@ import type {
   StarRuntimeInstallProgress,
 } from "../shared/types";
 import { isSafeExternalUrl } from "./window-security";
+import { assertOpenClawRollbackSafe, readOpenClawHost } from "./star-openclaw-state";
 import {
   compareSemver,
   parseSemver,
@@ -80,6 +81,8 @@ export interface StarRuntimeOverlayTarget {
 }
 
 export interface StarRuntimeTarget {
+  nodeVersion?: string;
+  openclawVersion?: string;
   url: string;
   sha256: string;
   size: number;
@@ -339,6 +342,10 @@ export function parseStarRuntimeManifest(
   const targetsRaw = parsed.targets;
   if (!isPlainObject(targetsRaw)) return null;
 
+  const minShellVersion = optionalString(parsed, "minShellVersion");
+  if (parsed.minShellVersion !== undefined && (!minShellVersion || !parseSemver(minShellVersion))) return null;
+  const nodeVersion = optionalString(parsed, "nodeVersion");
+  const openclawVersion = optionalString(parsed, "openclawVersion");
   const targets: Partial<Record<StarRuntimeTargetKey, StarRuntimeTarget>> = {};
   for (const key of SUPPORTED_TARGETS) {
     const entry = targetsRaw[key];
@@ -365,7 +372,13 @@ export function parseStarRuntimeManifest(
       kind = entry.kind;
     }
 
+    const targetNode = optionalString(entry, "nodeVersion") ?? nodeVersion;
+    const targetHost = optionalString(entry, "openclawVersion") ?? openclawVersion;
+    if ((entry.minShellVersion !== undefined && entry.minShellVersion !== minShellVersion) ||
+        (nodeVersion && nodeVersion !== targetNode) || (openclawVersion && openclawVersion !== targetHost)) continue;
     const target: StarRuntimeTarget = { url, sha256, size: entry.size };
+    if (targetNode) target.nodeVersion = targetNode;
+    if (targetHost) target.openclawVersion = targetHost;
     if (kind) target.kind = kind;
     const signature = optionalString(entry, "signature");
     if (signature) target.signature = signature;
@@ -379,13 +392,8 @@ export function parseStarRuntimeManifest(
   if (publishedAt) manifest.publishedAt = publishedAt;
   const notes = optionalString(parsed, "notes");
   if (notes) manifest.notes = notes.slice(0, MAX_NOTES_LENGTH);
-  const minShellVersion = optionalString(parsed, "minShellVersion");
-  if (minShellVersion && parseSemver(minShellVersion)) {
-    manifest.minShellVersion = minShellVersion;
-  }
-  const nodeVersion = optionalString(parsed, "nodeVersion");
+  if (minShellVersion) manifest.minShellVersion = minShellVersion;
   if (nodeVersion) manifest.nodeVersion = nodeVersion;
-  const openclawVersion = optionalString(parsed, "openclawVersion");
   if (openclawVersion) manifest.openclawVersion = openclawVersion;
   return manifest;
 }
@@ -1172,6 +1180,7 @@ async function findMatchingStarRuntimeBase({
       if (!manifestStat.isFile() || manifestStat.isSymbolicLink()) continue;
       const { manifest } = await readReleaseMetadata(io, donorDir);
       if (manifest.baseKey !== overlay.baseKey) continue;
+      if (manifest.baseComponents?.join(",") !== overlay.baseComponents.join(",")) continue;
       const components = await Promise.all(
         overlay.baseComponents.map((component) => isRealDirectory(io, join(donorDir, component))),
       );
@@ -1336,8 +1345,26 @@ export async function installStarRuntime(
         }
       }
       const { manifest } = await readReleaseManifest(io, extractDir);
-      if (manifest.version !== options.version) {
+      if (manifest.version !== options.version ||
+          (options.target.nodeVersion && manifest.nodeVersion !== options.target.nodeVersion) ||
+          (options.target.openclawVersion && manifest.openclawVersion !== options.target.openclawVersion)) {
         throw new Error("The extracted runtime does not match the announced version");
+      }
+      if (options.target.openclawVersion) {
+        const host = await readOpenClawHost(extractDir, io);
+        if (host?.version !== options.target.openclawVersion) {
+          throw new Error("The bundled OpenClaw package does not match the announced version");
+        }
+        const sdk = join(extractDir, "channels", "node_modules", "openclaw");
+        if (await isRealDirectory(io, sdk).catch((error) => {
+          if (errorCode(error) === "ENOENT") return false;
+          throw error;
+        })) {
+          const pkg = JSON.parse(await io.readFile(join(sdk, "package.json"), "utf8"));
+          if (pkg?.name !== "openclaw" || pkg.version !== host.version) {
+            throw new Error("The bundled channel SDK does not match OpenClaw");
+          }
+        }
       }
 
       report({
@@ -1456,15 +1483,26 @@ async function releaseDirIsValid(
   }
 }
 
-/** True when a valid previous release is recorded and still on disk. */
+interface StarRollbackOptions {
+  dataDir?: string;
+  fs?: Partial<StarInstallerFs>;
+  now?: () => Date;
+}
+
+/** Only offer a rollback if the previous runtime can still open the managed stores. */
 export async function canRollbackStarRuntime(
   runtimeRoot: string,
-  ioOverride?: Partial<StarInstallerFs>,
+  { dataDir = join(dirname(runtimeRoot), "star-data"), fs: ioOverride }: StarRollbackOptions = {},
 ): Promise<boolean> {
   const io = resolveFs(ioOverride);
   const current = await readStarRuntimeCurrent(runtimeRoot, ioOverride);
-  if (!current?.previousRuntimeDir) return false;
-  return releaseDirIsValid(io, current.previousRuntimeDir);
+  if (!current?.previousRuntimeDir || !(await releaseDirIsValid(io, current.previousRuntimeDir))) return false;
+  try {
+    await assertOpenClawRollbackSafe(dataDir, current.runtimeDir, current.previousRuntimeDir, io);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1473,8 +1511,7 @@ export async function canRollbackStarRuntime(
  */
 export async function rollbackStarRuntime(
   runtimeRoot: string,
-  ioOverride?: Partial<StarInstallerFs>,
-  now: () => Date = () => new Date(),
+  { dataDir = join(dirname(runtimeRoot), "star-data"), fs: ioOverride, now = () => new Date() }: StarRollbackOptions = {},
 ): Promise<InstallStarRuntimeResult> {
   const io = resolveFs(ioOverride);
   const current = await readStarRuntimeCurrent(runtimeRoot, ioOverride);
@@ -1502,6 +1539,7 @@ export async function rollbackStarRuntime(
     previousSha256: current.sha256,
   };
   try {
+    await assertOpenClawRollbackSafe(dataDir, current.runtimeDir, previousDir, io);
     await writeCurrentPointer(io, runtimeRoot, pointer);
   } catch (error) {
     return { ok: false, error: errorMessage(error) };

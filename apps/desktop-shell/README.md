@@ -116,8 +116,25 @@ ends recording. The orb itself has no microphone access.
 The layout contains **no symbolic links**, so Windows works without
 Administrator or Developer Mode. Installs verify the SHA-256 (and an optional
 Ed25519 signature) of the archive, reject absolute paths, `..` traversal, and
-symlinks before switching `current.json`; the previous release stays on disk for
-rollback.
+symlinks before switching `current.json`. Declared Node and OpenClaw versions
+must agree across the feed and archive. The installer checks the actual host
+package and any channel SDK copy. An overlay can reuse only a matching base
+with the same components. A base change needs the full download.
+
+Before a managed OpenClaw schema upgrade the shell waits for the old gateway
+to stop. It copies the local state and agent SQLite stores, write-ahead logs,
+seals, configuration and available client credentials to a private directory
+under `star-data/openclaw-backups/`. The shell checks file digests and opens the
+copied stores read-only before starting the new gateway. Treat these files as
+credentials. Keep a separate, verified backup of the complete profile, including
+workspaces and any external stores.
+
+The previous runtime stays installed. Manual and automatic rollback recheck
+database compatibility before switching. Once a migration exceeds the older
+runtime's supported schema, keep the new data and use a compatible runtime.
+For recovery, stop both processes, preserve the current profile including any
+new messages, and verify a matching backup in an isolated profile first.
+The shell never overwrites a live profile with an older snapshot.
 
 ### Dual-track update feeds
 
