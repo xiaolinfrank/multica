@@ -1224,9 +1224,13 @@ async function cloneBaseComponentTree({
   }
 
   let useHardlinks = true;
-  async function cloneDirectory(source: string, destination: string): Promise<void> {
+  async function cloneDirectory(source: string, destination: string, inPlugin = false): Promise<void> {
     await io.mkdir(destination, { recursive: false });
-    for (const name of await io.readdir(source)) {
+    const names = await io.readdir(source);
+    // OpenClaw validates plugin files as single-link files. Hardlinking a
+    // plugin into an update also invalidates the currently running release.
+    const copyPlugin = inPlugin || names.includes("openclaw.plugin.json");
+    for (const name of names) {
       const sourceEntry = join(source, name);
       const destEntry = join(destination, name);
       const stats = await io.lstat(sourceEntry);
@@ -1234,10 +1238,10 @@ async function cloneBaseComponentTree({
         throw new Error(`Invalid entry in Star runtime base component: ${component}/${name}`);
       }
       if (stats.isDirectory()) {
-        await cloneDirectory(sourceEntry, destEntry);
+        await cloneDirectory(sourceEntry, destEntry, copyPlugin);
         continue;
       }
-      if (useHardlinks) {
+      if (useHardlinks && !copyPlugin) {
         try {
           await io.link(sourceEntry, destEntry);
           continue;

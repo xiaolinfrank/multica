@@ -1043,6 +1043,30 @@ describe("Star runtime overlay installation", () => {
     expect(urls).toEqual(valid ? [`${SERVER}${overlayTarget.url}`] : [`${SERVER}${overlayTarget.url}`, `${SERVER}${fullUrl}`]);
   });
 
+  it("keeps plugin packages single-linked in both Windows releases, including after rollback", async () => {
+    const { options, donorDir, releaseDir } = await setup();
+    const plugin = join("openclaw", "extensions", "sample");
+    const files = ["openclaw.plugin.json", "index.js", join("dist", "entry.js")];
+    await mkdir(join(donorDir, plugin, "dist"), { recursive: true });
+    for (const file of files) await writeFile(join(donorDir, plugin, file), file);
+    const execFileImpl: StarInstallerExecFile = (file, args, callback) => {
+      execFile(process.platform === "win32" ? file : "tar", args, (error, stdout) => callback(error, stdout));
+    };
+    expect(await installStarRuntime({ ...options, platform: "win32", execFileImpl }))
+      .toMatchObject({ ok: true, installMode: "overlay" });
+    for (const dir of [donorDir, releaseDir]) {
+      for (const file of files) {
+        const path = join(dir, plugin, file);
+        expect((await lstat(path)).nlink, file).toBe(1);
+        expect(await readFile(path, "utf8")).toBe(file);
+      }
+      expect((await lstat(join(dir, "openclaw", "index.mjs"))).nlink).toBe(2);
+    }
+    expect(await rollbackStarRuntime(options.runtimeRoot)).toMatchObject({ ok: true });
+    expect((await readStarRuntimeCurrent(options.runtimeRoot))?.version).toBe(oldVersion);
+    expect((await lstat(join(donorDir, plugin, "openclaw.plugin.json"))).nlink).toBe(1);
+  });
+
   it.each([false, true])("clones via the Windows file path (EXDEV=%s)", async (crossVolume) => {
     const { options, donorDir, releaseDir } = await setup();
     const copy = vi.fn(copyFile);

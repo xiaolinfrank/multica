@@ -23,11 +23,16 @@ export const DEFAULT_WORKBENCH_PORT = 4317;
 export const DEFAULT_GATEWAY_PORT = 19889;
 export const DEFAULT_PROBE_TIMEOUT_MS = 2500;
 export const DEFAULT_HEALTH_TIMEOUT_MS = 90_000;
-export const DEFAULT_WIN32_HEALTH_TIMEOUT_MS = 180_000;
+// Cold Windows starts can still be loading plugins after the gateway begins listening.
+export const DEFAULT_WIN32_HEALTH_TIMEOUT_MS = 300_000;
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
 export const DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS = 65_000;
 export const DEFAULT_HEALTH_POLL_INTERVAL_MS = 250;
 export const DEFAULT_STOP_TIMEOUT_MS = 8_000;
+
+function handshakeTimeoutFor(platform: NodeJS.Platform): number {
+  return platform === "win32" ? DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS : DEFAULT_HANDSHAKE_TIMEOUT_MS;
+}
 
 const CONTROL_CHARACTERS = /\p{Cc}/u;
 
@@ -797,7 +802,7 @@ export async function requestHostHandshake(
   workbenchOrigin: string,
   token: string,
   fetchImpl: StarFetch = defaultFetch,
-  timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS,
+  timeoutMs = handshakeTimeoutFor(process.platform),
   ownerIdentity?: StarOwnerIdentity,
   lifecycleSignal?: AbortSignal,
 ): Promise<HostHandshakeResult> {
@@ -1202,19 +1207,21 @@ export async function waitForStarHealth(
         : controller.signal;
       const remaining = deadline - now();
       const timer = setTimeout(() => controller.abort(), Math.max(1, Math.min(remaining, DEFAULT_PROBE_TIMEOUT_MS)));
+      const probingReadiness = url.endsWith("/readyz");
       try {
         const response = await abortable(options.fetchImpl(url, { method: "GET", signal }), signal);
         if (shouldAbort()) return false;
         const status = response?.status;
-        if (url.endsWith("/readyz")) {
+        if (probingReadiness) {
           if (status >= 200 && status < 300) return true;
-          // A readiness failure takes precedence over legacy health endpoints.
-          if (status >= 500) break;
+          // Only a missing readiness endpoint warrants probing legacy liveness routes.
+          if (status !== 404) break;
         } else if (status >= 200 && status < 500) {
           return true;
         }
       } catch {
-        // The service may still be booting; keep polling.
+        // A busy gateway may time out on readiness but respond to liveness.
+        if (probingReadiness) break;
       } finally {
         clearTimeout(timer);
       }
@@ -1550,11 +1557,7 @@ export class StarSupervisor {
       (this.platform === "win32"
         ? DEFAULT_WIN32_HEALTH_TIMEOUT_MS
         : DEFAULT_HEALTH_TIMEOUT_MS);
-    this.handshakeTimeoutMs =
-      options.handshakeTimeoutMs ??
-      (this.platform === "win32"
-        ? DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS
-        : DEFAULT_HANDSHAKE_TIMEOUT_MS);
+    this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? handshakeTimeoutFor(this.platform);
     this.healthPollIntervalMs =
       options.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
     this.stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
