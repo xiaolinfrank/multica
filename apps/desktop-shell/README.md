@@ -84,6 +84,10 @@ segmented switcher provides access to both destinations in the same window.
 - The local Star status screen shows startup and install progress. If recovery
   requires input, it offers one primary action, such as retrying startup or
   switching an inactive attachment to the managed runtime.
+- A manual update reports success only after the requested local version starts.
+  If installation succeeds but startup fails, retry it from the Star status screen.
+  On Windows, the gateway gets five minutes to start. A 503 response from
+  `/readyz` grants one additional three-minute window for initialization.
 
 ### Star floating orb and chat
 
@@ -98,7 +102,10 @@ work area. Resize it to taste. Collapsing to the orb keeps the conversation and
 your chosen size for the next click.
 
 With voice input enabled, click the microphone to dictate, then click it again
-to finish. Review the transcript in your draft before sending. Collapsing chat
+to finish. Wait for the listening indicator before speaking. It starts when
+the first audio frame is sent. If no frames arrive for eight seconds after
+the connection opens, check the input device and retry.
+Review the transcript in your draft before sending. Collapsing chat
 ends recording. The orb itself has no microphone access.
 
 ### Managed Star runtime layout
@@ -145,6 +152,9 @@ The shell never overwrites a live profile with an older snapshot.
 
 Both feeds are fetched through the same `electron.net` transport, follow at most
 three same-origin redirects, and never trust a cross-origin URL.
+
+When an update reuses an installed base, the installer copies OpenClaw plugin
+directories independently so the new and rollback releases can both load them.
 
 ### Cross-origin IPC isolation
 
@@ -573,8 +583,9 @@ directory.
   `.exe`, `.lnk`, `.ps1`, and similar are revealed in the file manager instead.
 - **Same-origin IPC.** BayClaw path requests are restricted to the configured
   `serverUrl`. Star message links use a separate channel restricted to the local
-  Star workbench's main frame. It opens local folders and reveals files in the
-  file manager, including on already mounted volumes.
+  Star workbench's main frame and floating chat. It opens local folders and
+  reveals files in the file manager, including on already mounted volumes.
+  On Windows, Star also accepts UNC paths on the configured NAS host.
 - **Scoped session permissions.** `notifications`, `clipboard-read`,
   `clipboard-sanitized-write`, and `fullscreen` are granted only to the
   configured origin (including any embedding frame). Star also permits

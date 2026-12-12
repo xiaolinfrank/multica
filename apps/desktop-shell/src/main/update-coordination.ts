@@ -1,4 +1,4 @@
-import type { NetworkTransportState, ShellConfig, StarMode } from "../shared/types";
+import type { NetworkTransportState, ShellConfig, StarMode, StarRuntimeStatus } from "../shared/types";
 import { shouldSkipBackgroundLargeDownload } from "./netd-supervisor";
 import type { StarRuntimeCheckResult, StarRuntimeTarget } from "./star-runtime-installer";
 import type { UpdateCheckResult } from "./updater";
@@ -131,4 +131,30 @@ export function resolveStarInstallStateTransition({
     hideLiveViewDuringInstall: !wasRunning,
     restartWhenUpToDate: !wasRunning || hasPendingRestart === true,
   };
+}
+
+export function resolveManagedStarRestartOutcome({
+  status,
+  targetVersion,
+  restartConfig,
+  currentConfig,
+  restartGeneration,
+  currentGeneration,
+  isQuitting,
+}: {
+  status: Pick<StarRuntimeStatus, "state" | "mode" | "version">;
+  targetVersion: string | null;
+  restartConfig: ShellConfig;
+  currentConfig: ShellConfig | null;
+  restartGeneration: number | undefined;
+  currentGeneration: number;
+  isQuitting: boolean;
+}): "ready" | "start-failed" | "superseded" {
+  if (isQuitting || restartGeneration !== currentGeneration || restartConfig !== currentConfig ||
+    currentConfig.star?.enabled !== true || (currentConfig.star.mode ?? "local") !== "local") {
+    return "superseded";
+  }
+  return status.state === "running" && status.mode === "local" && status.version === targetVersion
+    ? "ready"
+    : "start-failed";
 }

@@ -261,6 +261,26 @@ describe("host auth token", () => {
 });
 
 describe("requestHostHandshake", () => {
+  it("allows direct Windows owner handshakes to outlive a slow dashboard launch", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    try {
+      const origin = "http://127.0.0.1:4317";
+      const fetchImpl: StarFetch = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25_000));
+        return { status: 200, json: async () => ({ star_ui_url: origin + "/star/" }) };
+      };
+      const response = requestHostHandshake(origin, "token", fetchImpl, undefined, {
+        userId: "test-owner", email: "owner@example.com", displayName: "Owner",
+      });
+      await vi.advanceTimersByTimeAsync(25_000);
+      await expect(response).resolves.toMatchObject({ ok: true, starUiUrl: origin + "/star/" });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it("returns the browser URL and cookies on success", async () => {
     const fetchImpl: StarFetch = vi.fn(async (_url, init) => {
       expect(init?.headers?.Origin).toBe("http://127.0.0.1:4317");
@@ -658,11 +678,12 @@ describe("waitForStarHealth", () => {
   it("provides extended startup budgets on POSIX and Windows", () => {
     expect(DEFAULT_HEALTH_TIMEOUT_MS).toBe(90_000);
     expect(DEFAULT_HANDSHAKE_TIMEOUT_MS).toBe(15_000);
-    expect(DEFAULT_WIN32_HEALTH_TIMEOUT_MS).toBe(180_000);
+    expect(DEFAULT_WIN32_HEALTH_TIMEOUT_MS).toBe(300_000);
     expect(DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS).toBe(65_000);
   });
 
   it.each([
+    { readyz: 429, healthz: 200, healthy: false, probes: ["/readyz"] },
     { readyz: 500, healthz: 200, healthy: false, probes: ["/readyz"] },
     { readyz: 404, healthz: 500, healthy: false, probes: ["/readyz", "/healthz"] },
     { readyz: 404, healthz: 200, healthy: true, probes: ["/readyz", "/healthz"] },
@@ -677,6 +698,72 @@ describe("waitForStarHealth", () => {
       sleep: async () => undefined,
     })).toBe(healthy);
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(probes.map((path) => `${origin}${path}`));
+  });
+
+  it("retries an unresponsive readiness probe without accepting liveness", async () => {
+    const origin = "http://127.0.0.1:19889";
+    let attempts = 0;
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/readyz") && ++attempts === 1) throw new Error("ETIMEDOUT");
+      return { status: 200 };
+    });
+    expect(await waitForStarHealth({
+      fetchImpl,
+      urls: [origin + "/readyz", origin + "/healthz"],
+      timeoutMs: 1000,
+      pollIntervalMs: 1,
+      sleep: async () => undefined,
+    })).toBe(true);
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([origin + "/readyz", origin + "/readyz"]);
+  });
+
+  it.each([
+    { name: "late startup", status: 503, readyAt: 340, expected: true, elapsed: 340 },
+    { name: "stuck initialization", status: 503, readyAt: Infinity, expected: false, elapsed: 480 },
+    { name: "no listener", status: 0, readyAt: Infinity, expected: false, elapsed: 300 },
+    { name: "unexpected server error", status: 500, readyAt: Infinity, expected: false, elapsed: 300 },
+  ])("bounds the readiness extension for $name", async ({ status, readyAt, expected, elapsed }) => {
+    let clock = 0;
+    const probes: string[] = [];
+    const ok = await waitForStarHealth({
+      urls: ["http://127.0.0.1:19889/readyz", "http://127.0.0.1:19889/healthz"],
+      fetchImpl: async (url) => {
+        probes.push(url);
+        if (!url.endsWith("/readyz")) return { status: 200 };
+        if (!status || clock < 200) throw new Error("connection refused");
+        return { status: clock >= readyAt ? 200 : status };
+      },
+      timeoutMs: 300,
+      readinessGraceMs: 180,
+      pollIntervalMs: 10,
+      sleep: async (ms) => { clock += ms; },
+      now: () => clock,
+    });
+    expect(ok).toBe(expected);
+    expect(clock).toBe(elapsed);
+    expect(probes.every((url) => url.endsWith("/readyz"))).toBe(true);
+  });
+
+  it("keeps other callers' deadlines and cancels pending initialization immediately", async () => {
+    for (const grace of [0, 180]) {
+      const controller = new AbortController();
+      let clock = 0;
+      const ok = await waitForStarHealth({
+        fetchImpl: async () => ({ status: 503 }),
+        urls: ["http://127.0.0.1:19889/readyz"],
+        timeoutMs: 300,
+        ...(grace && { readinessGraceMs: grace }),
+        pollIntervalMs: 10,
+        signal: controller.signal,
+        sleep: async (ms) => {
+          clock += ms;
+          if (clock === 320) controller.abort();
+        },
+        now: () => clock,
+      });
+      expect(ok).toBe(false);
+      expect(clock).toBe(grace ? 320 : 300);
+    }
   });
 
   it("succeeds as soon as a URL answers", async () => {
@@ -794,6 +881,44 @@ describe("StarSupervisor", () => {
     running: false,
     entryUrl: null,
   };
+
+  it.each([
+    { platform: "win32", timeout: undefined, readyAt: 340, expectStart: true, limit: 480 },
+    { platform: "win32", timeout: undefined, readyAt: Infinity, expectStart: false, limit: 480 },
+    { platform: "win32", timeout: 300_000, readyAt: 340, expectStart: false, limit: 300 },
+    { platform: "darwin", timeout: undefined, readyAt: 100, expectStart: false, limit: 90 },
+  ] as const)("limits late readiness to the default Windows gateway budget on $platform ($readyAt, $timeout)", async ({
+    platform, timeout, readyAt, expectStart, limit,
+  }) => {
+    const instanceDir = "/tmp/star";
+    let clock = 0;
+    const launches: number[] = [];
+    const supervisor = new StarSupervisor({
+      platform,
+      homeDir: "/tmp/tester",
+      fs: fakeFs({ paths: runtimePaths(instanceDir) }),
+      spawn: () => {
+        launches.push(clock);
+        return fakeChild(12_000 + launches.length);
+      },
+      skipPortReleaseWait: true,
+      detectInstance: async () => notRunning,
+      killTree: async () => undefined,
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+      ...(timeout === undefined ? {} : { healthTimeoutMs: timeout }),
+      healthPollIntervalMs: 10_000,
+      fetchImpl: async (url) => {
+        if (url.endsWith("/readyz") && clock < readyAt * 1_000) return { status: 503 };
+        return { status: 200 };
+      },
+    });
+    const status = await supervisor.start(baseStar({ instanceDir }), { serverUrl: "https://example.com" });
+    expect(status.state).toBe(expectStart ? "running" : "error");
+    expect(launches).toEqual(expectStart ? [0, readyAt * 1_000] : [0]);
+    if (!expectStart) expect(status.error).toContain(`within ${limit}s`);
+    await supervisor.stop();
+  });
 
   it("starts in remote mode without spawning anything", async () => {
     const spawn = vi.fn();
@@ -1295,13 +1420,13 @@ describe("StarSupervisor", () => {
     });
   });
 
-  it("gives Windows cold starts the extended 180s health budget while aborting immediately if the gateway crashes", async () => {
+  it("allows a slow Windows cold start but aborts immediately if the gateway crashes", async () => {
     const instanceDir = "/tmp/star-win-budget";
     const io = fakeFs({
       paths: runtimePaths(instanceDir),
     });
     let nowMs = 0;
-    const gatewayReadyAt = 60_000;
+    const gatewayReadyAt = 240_000;
     const fetchImpl = vi.fn(async (url: string) => {
       if (url.includes(":19889") && nowMs < gatewayReadyAt) {
         throw new Error("ECONNREFUSED");
@@ -1329,9 +1454,9 @@ describe("StarSupervisor", () => {
       serverUrl: "https://bayclaw.example.com",
     });
     expect(status.state).toBe("running");
-    expect(nowMs).toBeGreaterThanOrEqual(60_000);
+    expect(nowMs).toBeGreaterThanOrEqual(gatewayReadyAt);
 
-    // When the gateway child exits immediately, fail fast without burning the 180s budget.
+    // A child that already exited must not consume the entire cold-start budget.
     let crashNow = 0;
     const crashingChild = fakeChild(3200);
     crashingChild.exitCode = 1;

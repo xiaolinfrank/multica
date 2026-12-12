@@ -512,6 +512,22 @@ async function openOnWindows(
   return { ok: false, reason: "invalid" };
 }
 
+/** Star may open an explicit Windows share only on the configured NAS host. */
+export async function openStarMessagePath(
+  rawPath: unknown,
+  resolveTrustedHost: () => Promise<string>,
+  networkState: NetworkTransportState | undefined,
+  depsOverride: Partial<NasPathDeps> = {},
+): Promise<OpenLocalPathResult> {
+  const windowsShare = (depsOverride.platform ?? process.platform) === "win32" &&
+    typeof rawPath === "string" && rawPath.trimStart().startsWith("\\\\");
+  return openNasPathSafely(rawPath, {
+    source: "ipc",
+    trustedHost: windowsShare ? await resolveTrustedHost() : "",
+    networkState,
+  }, depsOverride);
+}
+
 /**
  * Opens a NAS share (or, for `ipc`, a plain local directory) with the native
  * file manager. Validation and the host whitelist always run first; the
