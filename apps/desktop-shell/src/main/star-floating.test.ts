@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events";
-import type { BrowserWindowConstructorOptions, IpcMainEvent, MenuItemConstructorOptions, Point, Rectangle, WebContents } from "electron";
+import type { BrowserWindow, BrowserWindowConstructorOptions, IpcMainEvent, MenuItemConstructorOptions, Point, Rectangle, WebContents } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installContextMenu } from "./context-menu";
 import {
@@ -42,7 +42,10 @@ class FakeWindow extends EventEmitter {
   bounds: Rectangle;
   show = vi.fn(() => { this.visible = true; });
   showInactive = vi.fn(() => { this.visible = true; });
-  hide = vi.fn(() => { this.visible = false; });
+  hide = vi.fn(() => {
+    this.visible = false;
+    this.emit("hide");
+  });
   focus = vi.fn();
   destroy = vi.fn(() => {
     this.visible = false;
@@ -101,17 +104,18 @@ function setup(autoShow = false) {
   const onChange = vi.fn();
   const onFailure = vi.fn();
   const onOpenMainStar = vi.fn();
+  const onChatHidden = vi.fn();
   const onOpenLocalPath = vi.fn(async (_path: string) => ({ ok: true }));
   const onOpenExternal = vi.fn();
   const onOpenBayClawLink = vi.fn((_url: string) => false);
   const onUserVisibilityChange = vi.fn();
   const controller = new StarFloatingController({
     orbPreload: "/preload/orb.js", chatPreload: "/preload/chat.js", autoShow,
-    onChange, onFailure, onOpenMainStar, onOpenLocalPath, onOpenExternal,
+    onChange, onFailure, onOpenMainStar, onChatHidden, onOpenLocalPath, onOpenExternal,
     onOpenBayClawLink, onUserVisibilityChange,
   });
   controllers.push(controller);
-  return { controller, onChange, onFailure, onOpenMainStar, onOpenLocalPath, onOpenExternal, onOpenBayClawLink, onUserVisibilityChange };
+  return { controller, onChange, onFailure, onOpenMainStar, onChatHidden, onOpenLocalPath, onOpenExternal, onOpenBayClawLink, onUserVisibilityChange };
 }
 
 async function startOrb() {
@@ -163,9 +167,9 @@ describe("floating window inputs", () => {
 
   it.each([
     [{ x: 100, y: 120 }, { x: 100, y: 120 }],
-    [{ x: 100, y: 820 }, { x: 100, y: 248 }],
-    [{ x: 1000, y: 120 }, { x: 668, y: 120 }],
-    [{ x: 1000, y: 820 }, { x: 668, y: 248 }],
+    [{ x: 100, y: 820 }, { x: 100, y: 168 }],
+    [{ x: 1000, y: 120 }, { x: 588, y: 120 }],
+    [{ x: 1000, y: 820 }, { x: 588, y: 168 }],
   ])("anchors to the corresponding orb edges at %j", (orb, position) => {
     expect(resolveAnchoredChatBounds(right, { ...orb, ...ORB_SIZE }, CHAT_DEFAULT_SIZE))
       .toEqual({ ...position, ...CHAT_DEFAULT_SIZE });
@@ -300,18 +304,18 @@ describe("StarFloatingController", () => {
     await expect.poll(() => chat.visible).toBe(true);
     expect(orb.visible).toBe(false);
     expect(chat.options).toMatchObject({
-      width: 440, height: 676, resizable: true, ...floatingOptions("chat"),
+      width: 520, height: 676, resizable: true, ...floatingOptions("chat"),
       minWidth: 360, minHeight: 460, maxWidth: 720, maxHeight: 940,
     });
     expect(chat.loadURL).toHaveBeenCalledExactlyOnceWith(urls.chatUrl);
     expect(chat.webContents.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining(">= 2"));
-    expect(chat.bounds).toEqual({ x: -456, y: 36, width: 440, height: 676 });
+    expect(chat.bounds).toEqual({ x: -536, y: 36, width: 520, height: 676 });
     expect(chat.setMinimumSize).toHaveBeenLastCalledWith(360, 460);
     expect(controller.isChatWebContents(chat.webContents as unknown as WebContents)).toBe(true);
     expect(controller.isChatWebContents(orb.webContents as unknown as WebContents)).toBe(false);
     expect(controller.isChatWebContents(null)).toBe(false);
     controller.show();
-    expect(chat.focus).toHaveBeenCalledTimes(2);
+    expect(chat.focus).toHaveBeenCalledOnce();
 
     chat.setBounds({ ...chat.bounds, width: 480, height: 660 });
     const originalOrb = orb.getBounds();
@@ -336,6 +340,67 @@ describe("StarFloatingController", () => {
     expect(orb.destroy).toHaveBeenCalledOnce();
     expect(sharedSession.listenerCount("will-download")).toBe(0);
     expect(controller.state).toEqual({ enabled: false, available: false });
+  });
+
+  it("keeps the orb passive and only hands off to the main window on request", async () => {
+    const { controller, orb, onOpenMainStar, onChatHidden } = await startOrb();
+    expect(orb.options.focusable).toBe(false);
+    expect(controller.ownsWindow(null)).toBe(false);
+    expect(controller.ownsWindow(orb as unknown as BrowserWindow)).toBe(true);
+    const chat = await clickOrb(orb);
+    expect(controller.ownsWindow(chat as unknown as BrowserWindow)).toBe(true);
+    expect(chat.options.focusable).toBe(true);
+    if (process.platform === "darwin") {
+      for (const win of [orb, chat]) {
+        expect(win.options).toMatchObject({ type: "panel", acceptFirstMouse: true });
+      }
+    }
+    expect(chat.focus).not.toHaveBeenCalled();
+    expect(onOpenMainStar).not.toHaveBeenCalled();
+    chat.close();
+    expect(onChatHidden).toHaveBeenCalledExactlyOnceWith(chat.webContents);
+    expect(await clickOrb(orb)).toBe(chat);
+    expect(onOpenMainStar).not.toHaveBeenCalled();
+    ipc(chat, "chat-open-main");
+    expect(onOpenMainStar).toHaveBeenCalledOnce();
+    controller.disable();
+    expect(controller.ownsWindow(chat as unknown as BrowserWindow)).toBe(false);
+  });
+
+  it("allows voice only for the visible, verified chat main frame", async () => {
+    const { controller, orb } = await startOrb();
+    const valid = (win: FakeWindow) => controller.isTrustedChatSender(sender(win) as unknown as IpcMainEvent);
+    expect(valid(orb)).toBe(false);
+    ipc(orb, "orb-click");
+    const chat = windows[1];
+    expect(valid(chat)).toBe(false);
+    await expect.poll(() => chat.visible).toBe(true);
+    expect(valid(chat)).toBe(true);
+    expect(controller.isTrustedChatSender({
+      ...sender(chat), senderFrame: { ...chat.webContents.mainFrame },
+    } as unknown as IpcMainEvent)).toBe(false);
+    chat.webContents.mainFrame.url = urls.orbUrl;
+    expect(valid(chat)).toBe(false);
+    chat.webContents.mainFrame.url = urls.chatUrl;
+    ipc(chat, "chat-collapse");
+    expect(valid(chat)).toBe(false);
+    expect(controller.isChatWebContents(chat.webContents as unknown as WebContents)).toBe(false);
+    await clickOrb(orb);
+    expect(valid(chat)).toBe(true);
+    controller.setEntryUrls(null);
+    expect(valid(chat)).toBe(false);
+  });
+
+  it("restores the full default after expanding on a larger work area", async () => {
+    const { orb } = await startOrb();
+    const chat = await clickOrb(orb);
+    expect(chat.bounds.height).toBe(left.height - 24);
+    ipc(chat, "chat-collapse");
+    ipc(orb, "orb-drag-start", -80, 640);
+    ipc(orb, "orb-drag-move", 164, 140);
+    ipc(orb, "orb-drag-end");
+    await clickOrb(orb);
+    expect(chat.bounds).toEqual({ x: 120, y: 100, width: 520, height: 760 });
   });
 
   it("installs the native menu on chat only without navigation or new-window actions", async () => {

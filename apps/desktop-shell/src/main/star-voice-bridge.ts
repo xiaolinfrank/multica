@@ -204,6 +204,12 @@ export class StarVoiceBridge {
     if (session) this.cancelSession(session);
   }
 
+  /** Also release a connecting socket, before the renderer has a session ID. */
+  cancelForSender(sender: VoiceSender): void {
+    const session = this.sessions.get(sender.id);
+    if (session?.sender === sender) this.cancelSession(session);
+  }
+
   dispose(): void {
     for (const session of this.sessions.values()) {
       if (this.clearSession(session, NETWORK)) session.socket.terminate();

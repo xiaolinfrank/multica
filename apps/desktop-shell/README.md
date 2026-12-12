@@ -90,8 +90,16 @@ segmented switcher provides access to both destinations in the same window.
 With a signed-in local Star runtime that supports floating windows v2, enable
 **Star Floating Orb** from the View menu or **显示星舵浮窗** from the tray. Drag the
 orb to move it, click it to open chat nearby, or right-click it for Star actions.
-The frameless chat can be moved by its header and resized. Collapse chat to
-return to the orb and keep the conversation open for the next click.
+Opening chat leaves the main window in place. Use the arrow in the chat header
+to bring Star forward. Drag a blank part of either header to move its window.
+
+Chat opens at 520 × 760 device-independent pixels, limited to the display's
+work area. Resize it to taste. Collapsing to the orb keeps the conversation and
+your chosen size for the next click.
+
+With voice input enabled, click the microphone to dictate, then click it again
+to finish. Review the transcript in your draft before sending. Collapsing chat
+ends recording. The orb itself has no microphone access.
 
 ### Managed Star runtime layout
 

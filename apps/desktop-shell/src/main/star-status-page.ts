@@ -72,7 +72,16 @@ export function renderStarStatusPageHtml(): string {
         color: var(--text);
         font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       }
+      body::before {
+        content: "";
+        position: fixed;
+        inset: 0 0 auto;
+        height: 28px;
+        -webkit-app-region: drag;
+      }
       main {
+        position: relative;
+        -webkit-app-region: no-drag;
         width: 100%;
         max-width: 400px;
         padding: 32px 28px;

@@ -60,7 +60,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Star voice IPC", () => {
+describe.each(["main", "floating"])("Star voice IPC (%s)", (entry) => {
+  beforeEach(async () => {
+    if (entry !== "floating") return;
+    exposeInMainWorld.mockClear();
+    await import("./star-floating-chat.js");
+    const exposed = Object.fromEntries(exposeInMainWorld.mock.calls.map(([key, value]) => [key, value]));
+    expect(Object.keys(exposed).sort()).toEqual(["starDesktopAPI", "starFloatingChatAPI"]);
+    expect(Object.keys(exposed.starDesktopAPI).sort()).toEqual(["openLocalPath", "voice"]);
+    voice = exposed.starDesktopAPI.voice;
+  });
+
   it("uses invoke for results and sends audio and cancel without waiting", async () => {
     const options = { hotwords: [{ word: "星舵", weight: 10 }] };
     const pcm = new ArrayBuffer(1280);
