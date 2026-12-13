@@ -155,6 +155,7 @@ import {
   resolveManagedStarRuntime,
   validateNativeConsoleRoute,
 } from "./star-supervisor";
+import { prepareOpenClawUpgrade } from "./star-openclaw-state";
 import {
   canRollbackStarRuntime,
   checkStarRuntimeUpdate,
@@ -1879,7 +1880,7 @@ async function buildStarStatusSnapshot(): Promise<StarStatusSnapshot> {
       instanceId: starStatus.instanceId,
       profileName: starProfileName(),
     }).catch(() => null),
-    canRollbackStarRuntime(runtimeRoot).catch(() => false),
+    canRollbackStarRuntime(runtimeRoot, { dataDir: resolveManagedStarDataDir() }).catch(() => false),
     readStarRuntimeCurrent(runtimeRoot).catch(() => null),
     resolveManagedStarRuntime(runtimeRoot).catch(() => null),
   ]);
@@ -4000,7 +4001,8 @@ async function startStar(config: ShellConfig): Promise<void> {
   if (!starSupervisor) {
     starSupervisor = new StarSupervisor({
       bayclawProxyFile: resolveNetdProxyEndpointPath(app.getPath("userData")),
-      beforeStartManagedRuntime: async (dataDir) => {
+      beforeStartManagedRuntime: async (dataDir, runtime) => {
+        await prepareOpenClawUpgrade(dataDir, runtime.currentDir);
         await unifiedAuth?.ensureIntegrationBeforeStarStart().catch(() => undefined);
         await ensureLocalAiProxyStarted();
         await managedCapabilities?.syncOpenClawBeforeStarStart().catch(() => undefined);
@@ -4472,10 +4474,10 @@ async function applyAutoUpdatedStarRuntime({
     await restartStar();
     if (!isManagedStarRestartConfigCompatible(currentConfig, config) || isQuitting) return false;
     if (starStatus.state !== "running") {
-      if (hadWorkingRuntime && await canRollbackStarRuntime(runtimeRoot).catch(() => false)) {
+      if (hadWorkingRuntime && await canRollbackStarRuntime(runtimeRoot, { dataDir: resolveManagedStarDataDir() }).catch(() => false)) {
         if (!isManagedStarRestartConfigCompatible(currentConfig, config) || isQuitting) return false;
         console.warn("[desktop-shell] Updated Star runtime failed to start. Restoring the previous release.");
-        const rollback = await rollbackStarRuntime(runtimeRoot);
+        const rollback = await rollbackStarRuntime(runtimeRoot, { dataDir: resolveManagedStarDataDir() });
         if (!rollback.ok) {
           console.warn(`[desktop-shell] Star runtime auto-rollback failed: ${rollback.error}`);
           return false;
@@ -4663,7 +4665,7 @@ async function rollbackStarRuntimeFromStatus(): Promise<StarActionResult> {
     if (generation !== starEntryGeneration || currentConfig !== config || isQuitting) {
       return { ok: false, error: "Star configuration changed." };
     }
-    const result = await rollbackStarRuntime(starRuntimeRoot());
+    const result = await rollbackStarRuntime(starRuntimeRoot(), { dataDir: resolveManagedStarDataDir() });
     if (!result.ok) {
       if (generation === starEntryGeneration && !isQuitting) {
         if (previousStatus.state === "running") await restartStar();
@@ -6187,7 +6189,7 @@ function registerIpcHandlers(): void {
     if (result.status === "error") {
       return { ok: false, status: result.status, error: result.error };
     }
-    const canRollback = await canRollbackStarRuntime(starRuntimeRoot()).catch(
+    const canRollback = await canRollbackStarRuntime(starRuntimeRoot(), { dataDir: resolveManagedStarDataDir() }).catch(
       () => false,
     );
     if (result.status === "up-to-date") {

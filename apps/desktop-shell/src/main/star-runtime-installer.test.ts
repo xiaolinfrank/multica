@@ -3,6 +3,7 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import {
   copyFile,
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -105,6 +106,38 @@ function parseTargetWithOverlay(overlay: unknown) {
 }
 
 describe("parseStarRuntimeManifest", () => {
+  it("carries version requirements into the install and drops contradictory or malformed targets", () => {
+    const common = { url: "/star.tar.gz", size: 1024, sha256: SHA_A };
+    const parsed = parseStarRuntimeManifest(manifestRaw({
+      openclawVersion: "2026.12.10", nodeVersion: "24.24.0",
+      targets: {
+        "darwin-arm64": common,
+        "darwin-x64": { ...common, nodeVersion: "22.13.0" },
+        "win32-x64": { ...common, openclawVersion: "2026.11.1" },
+      },
+    }), SERVER);
+    expect(parsed?.targets).toEqual({
+      "darwin-arm64": { ...common, url: SERVER + common.url, openclawVersion: "2026.12.10", nodeVersion: "24.24.0" },
+    });
+    const malformed = parseStarRuntimeManifest(manifestRaw({
+      openclawVersion: "2026.12.10", nodeVersion: "24.24.0",
+      targets: {
+        "darwin-arm64": { ...common, nodeVersion: "" },
+        "darwin-x64": { ...common, openclawVersion: 123 },
+      },
+    }), SERVER);
+    expect(malformed?.targets).toEqual({});
+  });
+
+  it("refuses invalid or inconsistent minimum shell versions", () => {
+    expect(parseStarRuntimeManifest(manifestRaw({ minShellVersion: "current" }), SERVER)).toBeNull();
+    const received = manifestRaw({
+      minShellVersion: "0.5.29",
+      targets: { "darwin-arm64": { url: "/star.tar.gz", size: 100, sha256: SHA_A, minShellVersion: "0.4.0" } },
+    });
+    expect(parseStarRuntimeManifest(received, SERVER)?.targets).toEqual({});
+  });
+
   it("normalizes a valid overlay with optional kind and signature", () => {
     const signature = Buffer.alloc(64, 1).toString("base64");
     const overlay = parseTargetWithOverlay({
@@ -562,6 +595,7 @@ async function buildReleaseArchive(
   root: string,
   version: string,
   baseKey?: string,
+  host?: { actual: string; sdk?: string },
 ): Promise<{ archivePath: string; sha256: string; size: number }> {
   const source = join(root, `src-${version}`);
   await mkdir(join(source, "node", "bin"), { recursive: true });
@@ -571,6 +605,17 @@ async function buildReleaseArchive(
   await writeFile(join(source, "node", "bin", "node"), "#!/bin/sh\n", { mode: 0o755 });
   await writeFile(join(source, "node", "license"), "Node license");
   await writeFile(join(source, "openclaw", "index.mjs"), "OpenClaw base");
+  if (host) {
+    const dir = join(source, "openclaw", "node_modules", "openclaw");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "openclaw.mjs"), "export {};");
+    await writeFile(join(dir, "package.json"), JSON.stringify({ name: "openclaw", version: host.actual }));
+    if (host.sdk) {
+      const sdk = join(source, "channels", "node_modules", "openclaw");
+      await mkdir(sdk, { recursive: true });
+      await writeFile(join(sdk, "package.json"), JSON.stringify({ name: "openclaw", version: host.sdk }));
+    }
+  }
   await writeFile(join(source, "application", "version"), version);
   await writeFile(join(source, "bin", "openclaw-gateway.mjs"), "export {};\n");
   await writeFile(join(source, "bin", "workbench.mjs"), "export {};\n");
@@ -581,7 +626,7 @@ async function buildReleaseArchive(
       version,
       target: "darwin-arm64",
       nodeVersion: "22.11.0",
-      openclawVersion: "0.1.9",
+      openclawVersion: host ? "2026.12.10" : "0.1.9",
       ...(baseKey ? { baseKey, baseComponents: overlayTarget.baseComponents } : {}),
       entry: {
         node: "node/bin/node",
@@ -724,6 +769,30 @@ describe("installStarRuntime and rollback", () => {
     });
   }
 
+  it.each([
+    { actual: "2026.11.1", sdk: "2026.12.10", reason: "bundled OpenClaw" },
+    { actual: "2026.12.10", sdk: "2026.12.6", reason: "channel SDK" },
+    { actual: "2026.12.10", sdk: "2026.12.10", reason: null },
+  ])("validates the real host and channel SDK before switching ($actual, $sdk)", async ({ actual, sdk, reason }) => {
+    const runtimeRoot = await makeTempDir();
+    expect((await install(runtimeRoot, "1.0.0")).ok).toBe(true);
+    const version = "1.1.0";
+    const built = await buildReleaseArchive(runtimeRoot, version, undefined, { actual, sdk });
+    const options = {
+      runtimeRoot, serverUrl: SERVER, allowSelfSignedCert: false, version,
+      target: { ...built, url: "/star.tar.gz", openclawVersion: "2026.12.10" },
+      openStreamImpl: streamFromFile(built.archivePath),
+    };
+    const mismatch = await installStarRuntime({ ...options, target: { ...options.target, nodeVersion: "24.24.0" } });
+    expect(mismatch).toMatchObject({ ok: false, error: expect.stringContaining("announced version") });
+    expect((await readStarRuntimeCurrent(runtimeRoot))?.version).toBe("1.0.0");
+    const result = await installStarRuntime(options);
+    if (reason) expect(result).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
+    else expect(result).toMatchObject({ ok: true, installMode: "full" });
+    expect((await readStarRuntimeCurrent(runtimeRoot))?.version).toBe(reason ? "1.0.0" : version);
+    expect(await readdir(join(runtimeRoot, "tmp"))).toEqual([]);
+  });
+
   it("switches current.json atomically and preserves the previous version", async () => {
     const runtimeRoot = await makeTempDir();
     const first = await install(runtimeRoot, "1.0.0");
@@ -773,6 +842,54 @@ describe("installStarRuntime and rollback", () => {
       previousVersion: "1.1.0",
     });
     expect(await canRollbackStarRuntime(runtimeRoot)).toBe(true);
+  });
+
+  it.each([
+    join("channels", "node_modules", "sample-plugin"),
+    join("channels", "node_modules", "@example", "sample-plugin"),
+    join("openclaw", "extensions", "sample-plugin"),
+    join("openclaw", "node_modules", "openclaw", "extensions", "sample-plugin"),
+  ])("refuses rollback with a hard-linked manifest in %s", async (pluginDir) => {
+    const runtimeRoot = await makeTempDir();
+    const options = { dataDir: join(runtimeRoot, "profile") };
+    expect((await install(runtimeRoot, "1.0.0")).ok).toBe(true);
+    expect((await install(runtimeRoot, "1.1.0")).ok).toBe(true);
+    const previous = join(runtimeRoot, "releases", "1.0.0");
+    const current = join(runtimeRoot, "releases", "1.1.0");
+    const manifest = join(previous, pluginDir, "openclaw.plugin.json");
+    await mkdir(join(previous, pluginDir), { recursive: true });
+    await mkdir(join(current, pluginDir), { recursive: true });
+    await writeFile(manifest, "{}");
+    await link(join(previous, "node", "license"), join(previous, "node", "license-copy"));
+    expect(await canRollbackStarRuntime(runtimeRoot, options)).toBe(true);
+
+    const pointer = join(runtimeRoot, "current.json");
+    const before = await readFile(pointer, "utf8");
+    const sharedManifest = join(current, pluginDir, "openclaw.plugin.json");
+    await link(manifest, sharedManifest);
+    expect((await lstat(manifest)).nlink).toBe(2);
+    expect(await canRollbackStarRuntime(runtimeRoot, options)).toBe(false);
+    expect(await rollbackStarRuntime(runtimeRoot, options)).toMatchObject({ ok: false, error: expect.stringContaining("hard-linked") });
+    expect(await readFile(pointer, "utf8")).toBe(before);
+    expect((await lstat(manifest)).nlink).toBe(2);
+
+    await rm(sharedManifest);
+    expect(await rollbackStarRuntime(runtimeRoot, options)).toMatchObject({ ok: true, pointer: { runtimeDir: previous } });
+  });
+
+  it("refuses a redirected channel tree without inspecting its target", async () => {
+    const runtimeRoot = await makeTempDir();
+    expect((await install(runtimeRoot, "1.0.0")).ok).toBe(true);
+    expect((await install(runtimeRoot, "1.1.0")).ok).toBe(true);
+    const target = join(runtimeRoot, "redirected");
+    const channels = join(runtimeRoot, "releases", "1.0.0", "channels");
+    await mkdir(join(target, "node_modules"), { recursive: true });
+    await symlink(target, channels, "junction");
+    const stat = vi.fn((path: string) => lstat(path));
+    const options = { dataDir: join(runtimeRoot, "profile"), fs: { lstat: stat } };
+    expect(await canRollbackStarRuntime(runtimeRoot, options)).toBe(false);
+    expect(await rollbackStarRuntime(runtimeRoot, options)).toMatchObject({ ok: false });
+    expect(stat).not.toHaveBeenCalledWith(join(channels, "node_modules"));
   });
 
   it("reports a clear error when there is nothing to roll back to", async () => {
@@ -981,6 +1098,30 @@ describe("Star runtime overlay installation", () => {
     })).toMatchObject({ ok: true, installMode: valid ? "overlay" : "full" });
     const urls = options.openStreamImpl.mock.calls.map(([url]) => url);
     expect(urls).toEqual(valid ? [`${SERVER}${overlayTarget.url}`] : [`${SERVER}${overlayTarget.url}`, `${SERVER}${fullUrl}`]);
+  });
+
+  it("keeps plugin packages single-linked in both Windows releases, including after rollback", async () => {
+    const { options, donorDir, releaseDir } = await setup();
+    const plugin = join("openclaw", "extensions", "sample");
+    const files = ["openclaw.plugin.json", "index.js", join("dist", "entry.js")];
+    await mkdir(join(donorDir, plugin, "dist"), { recursive: true });
+    for (const file of files) await writeFile(join(donorDir, plugin, file), file);
+    const execFileImpl: StarInstallerExecFile = (file, args, callback) => {
+      execFile(process.platform === "win32" ? file : "tar", args, (error, stdout) => callback(error, stdout));
+    };
+    expect(await installStarRuntime({ ...options, platform: "win32", execFileImpl }))
+      .toMatchObject({ ok: true, installMode: "overlay" });
+    for (const dir of [donorDir, releaseDir]) {
+      for (const file of files) {
+        const path = join(dir, plugin, file);
+        expect((await lstat(path)).nlink, file).toBe(1);
+        expect(await readFile(path, "utf8")).toBe(file);
+      }
+      expect((await lstat(join(dir, "openclaw", "index.mjs"))).nlink).toBe(2);
+    }
+    expect(await rollbackStarRuntime(options.runtimeRoot)).toMatchObject({ ok: true });
+    expect((await readStarRuntimeCurrent(options.runtimeRoot))?.version).toBe(oldVersion);
+    expect((await lstat(join(donorDir, plugin, "openclaw.plugin.json"))).nlink).toBe(1);
   });
 
   it.each([false, true])("clones via the Windows file path (EXDEV=%s)", async (crossVolume) => {
