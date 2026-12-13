@@ -19,6 +19,8 @@ const urls = { orbUrl: `${ENTRY}?floating=orb`, chatUrl: `${ENTRY}?floating=chat
 const left = { x: -960, y: 24, width: 960, height: 700 };
 const right = { x: 0, y: 48, width: 1200, height: 900 };
 const sharedSession = new EventEmitter();
+const displayEvents = new EventEmitter();
+let onlyWorkArea: Rectangle | undefined;
 const windows: FakeWindow[] = [];
 const controllers: StarFloatingController[] = [];
 let loadPage: (win: FakeWindow, url: string) => Promise<void>;
@@ -67,6 +69,11 @@ class FakeWindow extends EventEmitter {
     this.bounds = bounds;
     if (width !== bounds.width || height !== bounds.height) this.emit("resize");
   });
+  resizeByUser(width: number, height: number): void {
+    const bounds = { ...this.bounds, width, height };
+    this.emit("will-resize", {}, bounds);
+    this.setBounds(bounds);
+  }
   loadURL = vi.fn((url: string) => loadPage(this, url));
 
   constructor(readonly options: BrowserWindowConstructorOptions) {
@@ -81,9 +88,11 @@ vi.mock("electron", () => ({
   get BrowserWindow() { return FakeWindow; },
   Menu: { buildFromTemplate: (template: MenuItemConstructorOptions[]) => buildMenu(template) },
   screen: {
+    on: (...args: [string, () => void]) => displayEvents.on(...args),
+    removeListener: (...args: [string, () => void]) => displayEvents.removeListener(...args),
     getCursorScreenPoint: () => ({ x: -500, y: 100 }),
     getDisplayNearestPoint: (point: Point) => ({ workArea: point.x < 0 ? left : right }),
-    getDisplayMatching: (bounds: Rectangle) => ({ workArea: bounds.x < 0 ? left : right }),
+    getDisplayMatching: (bounds: Rectangle) => ({ workArea: onlyWorkArea ?? (bounds.x < 0 ? left : right) }),
   },
 }));
 
@@ -135,6 +144,7 @@ async function clickOrb(orb: FakeWindow): Promise<FakeWindow> {
 }
 
 beforeEach(() => {
+  onlyWorkArea = undefined;
   windows.length = 0;
   vi.clearAllMocks();
   loadPage = async (win, url) => { reportResponse(win, url); };
@@ -317,7 +327,7 @@ describe("StarFloatingController", () => {
     controller.show();
     expect(chat.focus).toHaveBeenCalledOnce();
 
-    chat.setBounds({ ...chat.bounds, width: 480, height: 660 });
+    chat.resizeByUser(480, 660);
     const originalOrb = orb.getBounds();
     ipc(chat, "chat-collapse");
     expect(chat.visible).toBe(false);
@@ -389,6 +399,46 @@ describe("StarFloatingController", () => {
     expect(valid(chat)).toBe(true);
     controller.setEntryUrls(null);
     expect(valid(chat)).toBe(false);
+  });
+
+  it("refits an open chat after a monitor disconnect or DPI change without stealing focus", async () => {
+    const { orb, controller } = await startOrb();
+    const chat = await clickOrb(orb);
+    chat.resizeByUser(482, 650);
+    vi.useFakeTimers();
+    onlyWorkArea = { x: 0, y: 0, width: 1280, height: 600 };
+    // Windows can resize a window in physical pixels before reporting the new DPI.
+    chat.setBounds({ x: -610, y: 0, width: 720, height: 940 });
+    displayEvents.emit("display-removed");
+    displayEvents.emit("display-metrics-changed");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(chat.bounds).toEqual({ x: 12, y: 12, width: 482, height: 576 });
+    expect(chat.visible).toBe(true);
+    expect(chat.focus).not.toHaveBeenCalled();
+    expect(chat.show).toHaveBeenCalledTimes(1);
+    expect(orb.visible).toBe(false);
+    expect(orb.bounds.x).toBeGreaterThanOrEqual(0);
+
+    onlyWorkArea = right;
+    displayEvents.emit("display-metrics-changed");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(chat.bounds).toEqual({ x: 12, y: 60, width: 482, height: 650 });
+    expect(chat.loadURL).toHaveBeenCalledOnce();
+    displayEvents.emit("display-added");
+    controller.disable();
+    expect(displayEvents.eventNames()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps a visible orb on the remaining display without opening chat", async () => {
+    const { orb } = await startOrb();
+    vi.useFakeTimers();
+    onlyWorkArea = right;
+    displayEvents.emit("display-removed");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(orb.bounds).toEqual({ x: 0, y: 600, ...ORB_SIZE });
+    expect(orb.showInactive).toHaveBeenCalledOnce();
+    expect(windows).toHaveLength(1);
   });
 
   it("restores the full default after expanding on a larger work area", async () => {

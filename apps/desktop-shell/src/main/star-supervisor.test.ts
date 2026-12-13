@@ -835,6 +835,44 @@ describe("StarSupervisor", () => {
     entryUrl: null,
   };
 
+  it.each([
+    { platform: "win32", timeout: undefined, readyAt: 410, expectStart: true, limit: 420 },
+    { platform: "win32", timeout: undefined, readyAt: Infinity, expectStart: false, limit: 420 },
+    { platform: "win32", timeout: 300_000, readyAt: 340, expectStart: false, limit: 300 },
+    { platform: "darwin", timeout: undefined, readyAt: 100, expectStart: false, limit: 90 },
+  ] as const)("limits late readiness to the default Windows gateway budget on $platform ($readyAt, $timeout)", async ({
+    platform, timeout, readyAt, expectStart, limit,
+  }) => {
+    const instanceDir = "/tmp/star";
+    let clock = 0;
+    const launches: number[] = [];
+    const supervisor = new StarSupervisor({
+      platform,
+      homeDir: "/tmp/tester",
+      fs: fakeFs({ paths: runtimePaths(instanceDir) }),
+      spawn: () => {
+        launches.push(clock);
+        return fakeChild(12_000 + launches.length);
+      },
+      skipPortReleaseWait: true,
+      detectInstance: async () => notRunning,
+      killTree: async () => undefined,
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+      ...(timeout === undefined ? {} : { healthTimeoutMs: timeout }),
+      healthPollIntervalMs: 10_000,
+      fetchImpl: async (url) => {
+        if (url.endsWith("/readyz") && clock < readyAt * 1_000) return { status: 503 };
+        return { status: 200 };
+      },
+    });
+    const status = await supervisor.start(baseStar({ instanceDir }), { serverUrl: "https://example.com" });
+    expect(status.state).toBe(expectStart ? "running" : "error");
+    expect(launches).toEqual(expectStart ? [0, readyAt * 1_000] : [0]);
+    if (!expectStart) expect(status.error).toContain(`within ${limit}s`);
+    await supervisor.stop();
+  });
+
   it("starts in remote mode without spawning anything", async () => {
     const spawn = vi.fn();
     const supervisor = new StarSupervisor({ spawn, platform: "darwin", homeDir: "/Users/example" });

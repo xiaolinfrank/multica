@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type { StarInstallerFs } from "./star-runtime-installer";
 
@@ -142,7 +143,7 @@ export async function assertOpenClawRollbackSafe(
 ): Promise<void> {
   const [current, previous] = await Promise.all([readOpenClawHost(currentRelease, io), readOpenClawHost(previousRelease, io)]);
   if (!current?.schemas && !previous?.schemas) return;
-  const { stores, hasExternalAgentStores } = await inspectStores(join(dataDir, "openclaw"));
+  const { stores, hasExternalAgentStores } = await inspectStoresWithRetry(join(dataDir, "openclaw"));
   if (hasExternalAgentStores && current?.schemas &&
       (!previous?.schemas || previous.schemas.agent < current.schemas.agent)) {
     throw new Error("Verify external OpenClaw agent databases separately before rolling back to the previous Star runtime.");
@@ -158,6 +159,27 @@ async function digest(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
+function isTransientWindowsRead(error: unknown): boolean {
+  if (process.platform !== "win32" || !(error instanceof Error) ||
+      !("code" in error) || error.code !== "ERR_SQLITE_ERROR" || !("errcode" in error)) return false;
+  return error.errcode === 266 /* SQLITE_IOERR_READ */ || error.errcode === 14 /* SQLITE_CANTOPEN */;
+}
+
+// A closing Windows handle can briefly block the database or WAL. Only repeat
+// read-only inspection. Never omit a store or retry the migration itself.
+async function inspectStoresWithRetry(root: string, registryRoot = root) {
+  const pauses = [200, 800];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await inspectStores(root, registryRoot);
+    } catch (error) {
+      const pause = pauses[attempt];
+      if (pause === undefined || !isTransientWindowsRead(error)) throw error;
+      await delay(pause);
+    }
+  }
+}
+
 // Called after the old gateway stops and before any managed configuration
 // writes. Preserve native seals and WAL bytes alongside their databases.
 // Restoring an older snapshot automatically could discard newer messages.
@@ -166,7 +188,7 @@ export async function prepareOpenClawUpgrade(dataDir: string, release: string): 
   if (!host?.schemas) return null;
   const schemas = host.schemas;
   const root = join(dataDir, "openclaw");
-  const { stores } = await inspectStores(root);
+  const { stores } = await inspectStoresWithRetry(root);
   if (stores.some(({ family, version }) => version > schemas[family])) {
     throw new Error("The installed Star runtime is too old to read the OpenClaw databases.");
   }
@@ -197,16 +219,17 @@ export async function prepareOpenClawUpgrade(dataDir: string, release: string): 
       await chmod(to, 0o600);
       files[path] = await digest(to);
     }
+    const { stores: verified } = await inspectStoresWithRetry(stage, root);
+    if (stores.length !== verified.length || stores.some(store =>
+      !verified.some(copy => copy.path === store.path && copy.version === store.version))) {
+      throw new Error("The OpenClaw database backup could not be verified.");
+    }
+    // Check the source again after any wait for read access to the copy.
     for (const path of paths) {
       const from = join(root, path);
       if ((await regularFile(from) ? await digest(from) : undefined) !== files[path]) {
         throw new Error("OpenClaw state changed during backup. Stop the gateway before upgrading.");
       }
-    }
-    const { stores: verified } = await inspectStores(stage, root);
-    if (stores.length !== verified.length || stores.some(store =>
-      !verified.some(copy => copy.path === store.path && copy.version === store.version))) {
-      throw new Error("The OpenClaw database backup could not be verified.");
     }
     await writeFile(join(stage, "manifest.json"), JSON.stringify({ target: host, stores, files }, null, 2), { mode: 0o600 });
     const destination = join(backups, "before-" + Date.now() + "-" + stage.slice(-6));

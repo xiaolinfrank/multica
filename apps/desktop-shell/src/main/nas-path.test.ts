@@ -6,6 +6,7 @@ import {
   findRootShareMount,
   isBlockedTargetName,
   openNasPathSafely,
+  openStarMessagePath,
   parseSmbMounts,
 } from "./nas-path";
 
@@ -485,6 +486,36 @@ describe("macOS root-share mounts", () => {
       reason: "error",
       error: "no application can open this",
     });
+  });
+});
+
+describe("Star message paths", () => {
+  it("reveals a file on the configured Windows share without launching it", async () => {
+    const path = "\\\\NAS.example.internal\\Team Space\\sample file.txt";
+    const showItemInFolder = vi.fn();
+    const deps = makeDeps({ platform: "win32", stat: async () => fileStat(), showItemInFolder });
+    await expect(openStarMessagePath(path, async () => NAS_HOST, undefined, deps))
+      .resolves.toEqual({ ok: true, action: "revealed" });
+    expect(showItemInFolder).toHaveBeenCalledWith(path);
+  });
+
+  it.each(["", "other.example.org"])("rejects UNC paths before disk access with host %j", async (host) => {
+    const stat = vi.fn(async () => fileStat());
+    const realpath = vi.fn(async (path: string) => path);
+    const deps = makeDeps({ platform: "win32", stat, realpath });
+    await expect(openStarMessagePath("\\\\nas.example.internal\\Share\\file", async () => host, undefined, deps))
+      .resolves.toEqual({ ok: false, reason: "untrusted_host" });
+    expect(realpath).not.toHaveBeenCalled();
+    expect(stat).not.toHaveBeenCalled();
+  });
+
+  it("does not look up the NAS for local files or mount a share on macOS", async () => {
+    const resolveHost = vi.fn(async () => NAS_HOST);
+    await expect(openStarMessagePath("C:\\Team Space", resolveHost, undefined, makeDeps({ platform: "win32" })))
+      .resolves.toEqual({ ok: true, action: "opened" });
+    await expect(openStarMessagePath("\\\\nas.example.internal\\Share", resolveHost, undefined, makeDeps()))
+      .resolves.toEqual({ ok: false, reason: "untrusted_host" });
+    expect(resolveHost).not.toHaveBeenCalled();
   });
 });
 

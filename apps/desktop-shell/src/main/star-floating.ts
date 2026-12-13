@@ -50,15 +50,19 @@ export function resolveFloatingBounds(workArea: Rectangle, size: Size, position?
   };
 }
 
-export function resolveAnchoredChatBounds(workArea: Rectangle, orbBounds: Rectangle, chatSize: Size): Rectangle {
+function chatWorkArea(workArea: Rectangle): Rectangle {
   const marginX = workArea.width > 2 * CHAT_MARGIN ? CHAT_MARGIN : 0;
   const marginY = workArea.height > 2 * CHAT_MARGIN ? CHAT_MARGIN : 0;
-  const inset = {
+  return {
     x: workArea.x + marginX,
     y: workArea.y + marginY,
     width: workArea.width - 2 * marginX,
     height: workArea.height - 2 * marginY,
   };
+}
+
+export function resolveAnchoredChatBounds(workArea: Rectangle, orbBounds: Rectangle, chatSize: Size): Rectangle {
+  const inset = chatWorkArea(workArea);
   const width = Math.min(chatSize.width, inset.width);
   const height = Math.min(chatSize.height, inset.height);
   const onRight = orbBounds.x + orbBounds.width / 2 >= workArea.x + workArea.width / 2;
@@ -236,7 +240,6 @@ export class StarFloatingController {
   private chatReady = false;
   private orbPosition: Point | undefined;
   private chatSize: Size = CHAT_DEFAULT_SIZE;
-  private anchoredChatSize: Size | undefined;
   private drag: { window: Point; cursor: Point } | null = null;
 
   constructor(private readonly options: StarFloatingOptions) {
@@ -320,6 +323,38 @@ export class StarFloatingController {
     orb.showInactive();
   }
 
+  private watchDisplays(orb: BrowserWindow): void {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refit = (): void => {
+      if (this.orb !== orb) return;
+      this.drag = null;
+      const bounds = orb.getBounds();
+      const next = resolveFloatingBounds(screen.getDisplayMatching(bounds).workArea, ORB_SIZE, bounds);
+      orb.setBounds(next);
+      this.orbPosition = { x: next.x, y: next.y };
+      const chat = this.chat;
+      if (!chat || !this.chatReady || !chat.isVisible()) return;
+      // The user may have moved chat to a different display from the hidden orb.
+      const current = chat.getBounds();
+      const area = chatWorkArea(screen.getDisplayMatching(current).workArea);
+      this.setChatBounds(chat, resolveFloatingBounds(area, this.chatSize, current));
+    };
+    const schedule = (): void => {
+      // Windows can report several changes while moving windows to a surviving display.
+      clearTimeout(timer);
+      timer = setTimeout(refit, 150);
+    };
+    screen.on("display-added", schedule);
+    screen.on("display-removed", schedule);
+    screen.on("display-metrics-changed", schedule);
+    orb.once("closed", () => {
+      clearTimeout(timer);
+      screen.removeListener("display-added", schedule);
+      screen.removeListener("display-removed", schedule);
+      screen.removeListener("display-metrics-changed", schedule);
+    });
+  }
+
   private openMainStar(): void {
     this.collapseChatToOrb();
     this.options.onOpenMainStar();
@@ -350,6 +385,7 @@ export class StarFloatingController {
         this.disable();
       });
       configureFloatingWindow(win, urls.orbUrl, fail);
+      this.watchDisplays(win);
       this.bindOrbIpc(win, urls.orbUrl);
       this.options.onChange();
       const supported = await loadFloatingPage(win, urls.orbUrl);
@@ -445,11 +481,14 @@ export class StarFloatingController {
     }
   }
 
-  private showChat(orb: BrowserWindow, chat: BrowserWindow, bounds: Rectangle): void {
+  private setChatBounds(chat: BrowserWindow, bounds: Rectangle): void {
     // On a small display the native constraints must permit the clamped bounds.
     chat.setMinimumSize(Math.min(CHAT_MIN_SIZE.width, bounds.width), Math.min(CHAT_MIN_SIZE.height, bounds.height));
-    this.anchoredChatSize = bounds;
     chat.setBounds(bounds);
+  }
+
+  private showChat(orb: BrowserWindow, chat: BrowserWindow, bounds: Rectangle): void {
+    this.setChatBounds(chat, bounds);
     this.drag = null;
     orb.hide();
     chat.show();
@@ -479,15 +518,13 @@ export class StarFloatingController {
       if (typeof rawPath !== "string") return { ok: false, reason: "invalid_path" };
       return this.options.onOpenLocalPath?.(rawPath) ?? { ok: false, reason: "unsupported" };
     });
-    chat.on("resize", () => {
+    // Only a user resize should change the preferred size. A change in display
+    // scale can trigger a normal resize even before screen metrics are updated.
+    chat.on("will-resize", (_event, { width, height }) => {
       if (!this.chatReady || !chat.isVisible()) return;
-      const { width, height } = chat.getBounds();
-      // Reanchoring to a smaller display should not overwrite the user's size.
-      if (width === this.anchoredChatSize?.width && height === this.anchoredChatSize.height) return;
-      this.anchoredChatSize = undefined;
       this.chatSize = {
-        width: Math.max(CHAT_MIN_SIZE.width, width),
-        height: Math.max(CHAT_MIN_SIZE.height, height),
+        width: Math.min(CHAT_MAX_SIZE.width, Math.max(CHAT_MIN_SIZE.width, width)),
+        height: Math.min(CHAT_MAX_SIZE.height, Math.max(CHAT_MIN_SIZE.height, height)),
       };
     });
     chat.on("close", (event) => {

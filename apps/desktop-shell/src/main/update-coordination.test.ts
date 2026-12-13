@@ -5,6 +5,7 @@ import type { StarRuntimeCheckResult } from "./star-runtime-installer";
 import {
   canCheckManagedStarRuntimeUpdate,
   planManualStarRuntimeFollowUp,
+  resolveManagedStarRestartOutcome,
   resolveStarInstallStateTransition,
   shouldRunBackgroundStarRuntimeSync,
 } from "./update-coordination";
@@ -203,5 +204,52 @@ describe("resolveStarInstallStateTransition", () => {
       checkStatus: "up-to-date",
       hasPendingRestart: true,
     })).toStrictEqual({ hideLiveViewDuringInstall: false, restartWhenUpToDate: true });
+  });
+});
+
+describe("resolveManagedStarRestartOutcome", () => {
+  type Input = Parameters<typeof resolveManagedStarRestartOutcome>[0];
+  const targetVersion = "9.99.0";
+  const running = { state: "running", mode: "local", version: targetVersion } as const;
+  const input: Input = {
+    status: running,
+    targetVersion,
+    restartConfig: localConfig,
+    currentConfig: localConfig,
+    restartGeneration: 12,
+    currentGeneration: 12,
+    isQuitting: false,
+  };
+
+  it("accepts the running target from the current restart", () => {
+    expect(resolveManagedStarRestartOutcome(input)).toBe("ready");
+  });
+
+  it.each([
+    { ...running, state: "error" },
+    { ...running, state: "not_installed" },
+    { ...running, state: "starting" },
+    { ...running, version: "9.98.0" },
+    { ...running, version: null },
+    { ...running, mode: "attached" },
+    { ...running, mode: "remote" },
+  ] satisfies Input["status"][])("reports failure when restart returns %j", (status) => {
+    expect(resolveManagedStarRestartOutcome({ ...input, status })).toBe("start-failed");
+  });
+
+  it.each([
+    { currentConfig: null },
+    { currentConfig: { ...localConfig, star: { ...localStar, mode: "remote" } } },
+    { currentConfig: { ...localConfig } },
+    { currentGeneration: 13 },
+    { restartGeneration: undefined },
+    { isQuitting: true },
+  ] satisfies Partial<Input>[])("discards a running result after interruption (%j)", (overrides) => {
+    expect(resolveManagedStarRestartOutcome({ ...input, ...overrides })).toBe("superseded");
+  });
+
+  it("accepts a legacy managed runtime whose expected version is unknown", () => {
+    expect(resolveManagedStarRestartOutcome({ ...input, targetVersion: null, status: { ...running, version: null } }))
+      .toBe("ready");
   });
 });
