@@ -262,19 +262,21 @@ describe("host auth token", () => {
 });
 
 describe("requestHostHandshake", () => {
-  it("allows direct Windows owner handshakes to outlive a slow dashboard launch", async () => {
+  const owner = { userId: "user-1", email: "ada@example.com", displayName: "Ada" };
+
+  it.each([
+    ["darwin", 30_000], ["win32", 60_000],
+  ] as const)("allows a slow dashboard launch on %s", async (platform, launchMs) => {
     vi.useFakeTimers();
-    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    vi.stubGlobal("process", Object.create(process, { platform: { value: platform } }));
     try {
       const origin = "http://127.0.0.1:4317";
       const fetchImpl: StarFetch = async () => {
-        await new Promise((resolve) => setTimeout(resolve, 25_000));
+        await new Promise((resolve) => setTimeout(resolve, launchMs));
         return { status: 200, json: async () => ({ star_ui_url: origin + "/star/" }) };
       };
-      const response = requestHostHandshake(origin, "token", fetchImpl, undefined, {
-        userId: "test-owner", email: "owner@example.com", displayName: "Owner",
-      });
-      await vi.advanceTimersByTimeAsync(25_000);
+      const response = requestHostHandshake(origin, "token", fetchImpl, undefined, owner);
+      await vi.advanceTimersByTimeAsync(launchMs);
       await expect(response).resolves.toMatchObject({ ok: true, starUiUrl: origin + "/star/" });
     } finally {
       vi.unstubAllGlobals();
@@ -303,14 +305,24 @@ describe("requestHostHandshake", () => {
     });
   });
 
-  it("falls back to login for 404/401/403/503", async () => {
-    for (const status of [404, 401, 403, 503]) {
+  it("maps HTTP failure statuses to safe fallback reasons", async () => {
+    const cases = [
+      { status: 400, reason: "invalid_identity" },
+      { status: 401, reason: "unauthorized" },
+      { status: 403, reason: "unauthorized" },
+      { status: 404, reason: "unsupported" },
+      { status: 429, reason: "busy" },
+      { status: 503, reason: "gateway" },
+      { status: 500, reason: "unknown" },
+      { status: 502, reason: "unknown" },
+    ] as const;
+    for (const { status, reason } of cases) {
       const result = await requestHostHandshake(
         "http://127.0.0.1:4317",
         "token",
-        jsonFetch(status),
+        jsonFetch(status, { error: "secret raw detail" }),
       );
-      expect(result).toEqual({ ok: false, fallbackToLogin: true });
+      expect(result).toEqual({ ok: false, fallbackToLogin: true, reason });
     }
   });
 
@@ -328,16 +340,22 @@ describe("requestHostHandshake", () => {
     });
   });
 
-  it("falls back when the network fails or the origin is invalid", async () => {
+  it("falls back when the network fails, the origin is invalid, or the token is absent", async () => {
     const failing: StarFetch = vi.fn(async () => {
       throw new Error("ECONNREFUSED");
     });
     expect(
       await requestHostHandshake("http://127.0.0.1:4317", "token", failing),
-    ).toEqual({ ok: false, fallbackToLogin: true });
+    ).toEqual({ ok: false, fallbackToLogin: true, reason: "network" });
     expect(
       await requestHostHandshake("file:///tmp", "token", jsonFetch()),
-    ).toEqual({ ok: false, fallbackToLogin: true });
+    ).toEqual({ ok: false, fallbackToLogin: true, reason: "unavailable" });
+    expect(
+      await requestHostHandshake("http://127.0.0.1:4317", "", jsonFetch()),
+    ).toEqual({ ok: false, fallbackToLogin: true, reason: "missing_token" });
+    expect(
+      await requestHostHandshake("http://127.0.0.1:4317", "   ", jsonFetch()),
+    ).toEqual({ ok: false, fallbackToLogin: true, reason: "missing_token" });
   });
 
   it("sends the unified owner identity when supplied", async () => {
@@ -421,6 +439,53 @@ describe("requestHostHandshake", () => {
         setCookies: [],
       });
       expect("starUiUrl" in result).toBe(false);
+    }
+  });
+
+  it.each([
+    { owner_identity_synced: false }, { ownerIdentitySynced: false },
+  ])("preserves an explicit negative identity acknowledgement in %o", async (ack) => {
+    const fetchImpl = jsonFetch(200, { browser_url: "/home", ...ack });
+    await expect(requestHostHandshake("http://127.0.0.1:4317", "token", fetchImpl, 5000, owner))
+      .resolves.toMatchObject({ ok: true, ownerIdentitySynced: false });
+  });
+
+  it("accepts a legacy URL or session cookie and rejects malformed successes", async () => {
+    const request = (body: unknown) => requestHostHandshake(
+      "http://127.0.0.1:4317", "token", jsonFetch(200, body), 5000, owner,
+    );
+    await expect(request({ browser_url: "/home", account_initialized: false }))
+      .resolves.toEqual({ ok: true, browserUrl: "http://127.0.0.1:4317/home", setCookies: [] });
+    await expect(request({ setCookies: ["helixhelm_local_auth=legacy"] }))
+      .resolves.toMatchObject({ ok: true, setCookies: ["helixhelm_local_auth=legacy"] });
+    await expect(request({ browser_url: "/home", account_initialized: true }))
+      .resolves.toMatchObject({ ok: false, reason: "cookies" });
+    for (const body of [
+      null, [], {}, { ok: true }, { ok: false, browser_url: "/home" },
+      { browser_url: "/home", owner_identity_synced: "yes" },
+      { browser_url: "/home", owner_identity_synced: null },
+    ]) {
+      await expect(request(body)).resolves.toMatchObject({ ok: false, reason: "invalid_response" });
+    }
+  });
+
+  it("distinguishes a stalled fetch or body from shutdown", async () => {
+    vi.useFakeTimers();
+    try {
+      const stalled = () => new Promise<never>(() => undefined);
+      const controller = new AbortController();
+      const request = (fetchImpl: StarFetch, signal?: AbortSignal) =>
+        requestHostHandshake("http://127.0.0.1:4317", "token", fetchImpl, 100, owner, signal);
+      const fetchTimeout = request(stalled);
+      const bodyTimeout = request(async () => ({ status: 200, json: stalled }));
+      const stopped = request(stalled, controller.signal);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(stopped).resolves.toMatchObject({ ok: false, reason: "unavailable" });
+      await expect(fetchTimeout).resolves.toMatchObject({ ok: false, reason: "timeout" });
+      await expect(bodyTimeout).resolves.toMatchObject({ ok: false, reason: "timeout" });
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
@@ -678,7 +743,7 @@ describe("managed runtime helpers", () => {
 describe("waitForStarHealth", () => {
   it("provides extended startup budgets on POSIX and Windows", () => {
     expect(DEFAULT_HEALTH_TIMEOUT_MS).toBe(90_000);
-    expect(DEFAULT_HANDSHAKE_TIMEOUT_MS).toBe(15_000);
+    expect(DEFAULT_HANDSHAKE_TIMEOUT_MS).toBe(35_000);
     expect(DEFAULT_WIN32_HEALTH_TIMEOUT_MS).toBe(300_000);
     expect(DEFAULT_WIN32_GATEWAY_TIMEOUT_MS).toBe(420_000);
     expect(DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS).toBe(65_000);
@@ -1266,10 +1331,18 @@ describe("StarSupervisor", () => {
     const instanceDir = "/tmp/star";
     const io = fakeFs({ paths: runtimePaths(instanceDir) });
     const handshakes: Array<Record<string, unknown>> = [];
-    const fetchImpl: StarFetch = vi.fn(async (url, init) => {
+    const fetchImpl: StarFetch = vi.fn<StarFetch>(async (url, init) => {
       if (url.includes("host-handshake")) {
         handshakes.push(JSON.parse(init?.body ?? "{}") as Record<string, unknown>);
-        return { status: 200, headers: { get: () => null, getSetCookie: () => [] } };
+        return {
+          status: 200,
+          headers: { get: () => null, getSetCookie: () => ["helixhelm_local_auth=abc"] },
+          json: async () => ({
+            browser_url: "/home",
+            star_ui_url: "http://127.0.0.1:4317/star/",
+            owner_identity_synced: true,
+          }),
+        };
       }
       return { status: 200, headers: { get: () => null, getSetCookie: () => [] } };
     });
@@ -1292,7 +1365,13 @@ describe("StarSupervisor", () => {
       email: "ada@example.com",
       displayName: "Ada Lovelace",
     });
-    expect(result.ok).toBe(true);
+    expect(result).toEqual({
+      ok: true,
+      browserUrl: "http://127.0.0.1:4317/home",
+      starUiUrl: "http://127.0.0.1:4317/star/",
+      setCookies: ["helixhelm_local_auth=abc"],
+      ownerIdentitySynced: true,
+    });
     expect(handshakes.at(-1)).toEqual({
       owner_identity: {
         user_id: "user-1",
@@ -1302,8 +1381,11 @@ describe("StarSupervisor", () => {
     });
   });
 
-  it("falls back for an attached runtime without a host token", async () => {
+  it.each([
+    ["attached", "unavailable"], ["local", "missing_token"],
+  ] as const)("reports the reason for a tokenless %s runtime", async (mode, reason) => {
     const supervisor = new StarSupervisor({
+      fs: fakeFs(),
       detectInstance: vi.fn(async () => ({
         found: true,
         instanceDir: "/tmp/star",
@@ -1317,7 +1399,7 @@ describe("StarSupervisor", () => {
       platform: "darwin",
       homeDir: "/Users/example",
     });
-    await supervisor.start(baseStar({ mode: "attached" }), {
+    await supervisor.start(baseStar({ mode }), {
       serverUrl: "https://bayclaw.example.com",
     });
     await expect(
@@ -1326,7 +1408,7 @@ describe("StarSupervisor", () => {
         email: "ada@example.com",
         displayName: "Ada",
       }),
-    ).resolves.toEqual({ ok: false, fallbackToLogin: true });
+    ).resolves.toEqual({ ok: false, fallbackToLogin: true, reason });
   });
 
   it("force-kills a stuck process tree after the stop timeout", async () => {

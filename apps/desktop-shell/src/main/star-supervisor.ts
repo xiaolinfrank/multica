@@ -12,6 +12,7 @@ import type {
   StarMode,
   StarOwnerIdentity,
   StarRuntimeStatus,
+  UnifiedAuthStarHandshakeReason,
 } from "../shared/types";
 import { isSameServerOrigin, normalizeServerUrl } from "../shared/url-protocol";
 import { isSafeExternalUrl } from "./window-security";
@@ -26,7 +27,8 @@ export const DEFAULT_HEALTH_TIMEOUT_MS = 90_000;
 export const DEFAULT_WIN32_HEALTH_TIMEOUT_MS = 300_000;
 // Plugin discovery may take several minutes on a cold Windows installation.
 export const DEFAULT_WIN32_GATEWAY_TIMEOUT_MS = 420_000;
-export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
+// Allow the workbench to finish its dashboard launch and return the session.
+export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 35_000;
 export const DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS = 65_000;
 export const DEFAULT_HEALTH_POLL_INTERVAL_MS = 250;
 export const DEFAULT_STOP_TIMEOUT_MS = 8_000;
@@ -702,8 +704,18 @@ export async function ensureManagedOpenClawBootstrapConfig(options: {
 }
 
 export type HostHandshakeResult =
-  | { ok: true; browserUrl: string; starUiUrl?: string; setCookies: string[] }
-  | { ok: false; fallbackToLogin: true };
+  | {
+      ok: true;
+      browserUrl: string;
+      starUiUrl?: string;
+      setCookies: string[];
+      ownerIdentitySynced?: boolean;
+    }
+  | {
+      ok: false;
+      fallbackToLogin: true;
+      reason: UnifiedAuthStarHandshakeReason;
+    };
 
 function isLoopbackHttpUrl(url: URL): boolean {
   if (url.protocol !== "http:") return false;
@@ -794,10 +806,27 @@ function normalizeHandshakeOrigin(origin: string): string | null {
   }
 }
 
+function handshakeFailure(
+  reason: UnifiedAuthStarHandshakeReason,
+): HostHandshakeResult {
+  return { ok: false, fallbackToLogin: true, reason };
+}
+
+function handshakeFailureReasonForStatus(
+  status: number,
+): UnifiedAuthStarHandshakeReason {
+  if (status === 401 || status === 403) return "unauthorized";
+  if (status === 404) return "unsupported";
+  if (status === 400) return "invalid_identity";
+  if (status === 429) return "busy";
+  if (status === 503) return "gateway";
+  return "unknown";
+}
+
 /**
- * Exchanges the host token for a workbench browser session. Older HelixHelm
- * builds without the endpoint answer 404/401/503, which falls back to the
- * normal local-account login instead of failing startup.
+ * Exchanges the host token for a workbench browser session. Failures fall back
+ * to the normal local-account login with a safe category code instead of
+ * forwarding raw response text or credentials.
  */
 export async function requestHostHandshake(
   workbenchOrigin: string,
@@ -808,7 +837,8 @@ export async function requestHostHandshake(
   lifecycleSignal?: AbortSignal,
 ): Promise<HostHandshakeResult> {
   const origin = normalizeHandshakeOrigin(workbenchOrigin);
-  if (!origin || !token) return { ok: false, fallbackToLogin: true };
+  if (!origin) return handshakeFailure("unavailable");
+  if (!token.trim()) return handshakeFailure("missing_token");
 
   const requestBody = ownerIdentity
     ? JSON.stringify({
@@ -825,6 +855,7 @@ export async function requestHostHandshake(
     ? AbortSignal.any([controller.signal, lifecycleSignal])
     : controller.signal;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let failure: UnifiedAuthStarHandshakeReason = "network";
   try {
     signal.throwIfAborted();
     const response = await abortable(fetchImpl(`${origin}/api/local-auth/host-handshake`, {
@@ -837,51 +868,27 @@ export async function requestHostHandshake(
       body: requestBody,
       signal,
     }), signal);
-    if (
-      response.status === 404 ||
-      response.status === 401 ||
-      response.status === 403 ||
-      response.status === 503
-    ) {
-      return { ok: false, fallbackToLogin: true };
-    }
     if (response.status < 200 || response.status >= 300) {
-      return { ok: false, fallbackToLogin: true };
+      return handshakeFailure(handshakeFailureReasonForStatus(response.status));
     }
 
-    let body: Record<string, unknown> = {};
-    if (response.json) {
-      try {
-        const parsed: unknown = await abortable(response.json(), signal);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          body = parsed as Record<string, unknown>;
-        }
-      } catch {
-        body = {};
-      }
+    failure = "invalid_response";
+    if (!response.json) return handshakeFailure(failure);
+    const body = await abortable(response.json(), signal);
+    if (!isPlainObject(body) || (body.ok !== undefined && body.ok !== true)) {
+      return handshakeFailure(failure);
     }
 
-    const rawBrowserUrl =
-      typeof body.browser_url === "string"
-        ? body.browser_url
-        : typeof body.browserUrl === "string"
-          ? body.browserUrl
-          : typeof body.url === "string"
-            ? body.url
-            : origin;
-    let browserUrl = origin;
-    try {
-      browserUrl = new URL(rawBrowserUrl, origin).toString();
-    } catch {
-      browserUrl = origin;
+    // Older workbenches return the session without an identity acknowledgement.
+    const acknowledged = "owner_identity_synced" in body ? body.owner_identity_synced : body.ownerIdentitySynced;
+    const ownerIdentitySynced = ownerIdentity ? acknowledged : undefined;
+    if (ownerIdentitySynced !== undefined && typeof ownerIdentitySynced !== "boolean") {
+      return handshakeFailure(failure);
     }
 
-    const rawStarUiUrl =
-      typeof body.star_ui_url === "string"
-        ? body.star_ui_url.trim()
-        : typeof body.starUiUrl === "string"
-          ? body.starUiUrl.trim()
-          : "";
+    const rawBrowserUrl = readString(body, "browser_url", "browserUrl", "url");
+    const browserUrl = new URL(rawBrowserUrl ?? origin, origin).toString();
+    const rawStarUiUrl = readString(body, "star_ui_url", "starUiUrl");
     let starUiUrl: string | undefined;
     if (rawStarUiUrl) {
       try {
@@ -899,13 +906,20 @@ export async function requestHostHandshake(
       : [];
     const headerCookies = response.headers?.getSetCookie?.() ?? [];
     const setCookies = headerCookies.length > 0 ? headerCookies : bodyCookies;
+    if (body.account_initialized === true && !setCookies.length) return handshakeFailure("cookies");
+    if (!rawBrowserUrl && !starUiUrl && !setCookies.length) return handshakeFailure(failure);
     signal.throwIfAborted();
 
-    return starUiUrl
-      ? { ok: true, browserUrl, starUiUrl, setCookies }
-      : { ok: true, browserUrl, setCookies };
+    return {
+      ok: true,
+      browserUrl,
+      ...(starUiUrl ? { starUiUrl } : {}),
+      setCookies,
+      ...(ownerIdentitySynced !== undefined ? { ownerIdentitySynced } : {}),
+    };
   } catch {
-    return { ok: false, fallbackToLogin: true };
+    if (lifecycleSignal?.aborted) return handshakeFailure("unavailable");
+    return handshakeFailure(controller.signal.aborted ? "timeout" : failure);
   } finally {
     clearTimeout(timer);
   }
@@ -1601,11 +1615,14 @@ export class StarSupervisor {
     ownerIdentity: StarOwnerIdentity,
   ): Promise<HostHandshakeResult> {
     if (
+      this.status.state !== "running" ||
       this.status.mode !== "local" ||
-      this.status.workbenchPort === null ||
-      !this.hostAuthToken
+      this.status.workbenchPort === null
     ) {
-      return { ok: false, fallbackToLogin: true };
+      return handshakeFailure("unavailable");
+    }
+    if (!this.hostAuthToken) {
+      return handshakeFailure("missing_token");
     }
     return requestHostHandshake(
       `http://127.0.0.1:${this.status.workbenchPort}`,

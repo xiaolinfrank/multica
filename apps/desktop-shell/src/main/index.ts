@@ -187,10 +187,13 @@ import {
 } from "./star-cli-link";
 import {
   UnifiedAuthManager,
+  type StarStartupHandshake,
+  type UnifiedAuthOwnerIdentityResult,
   decideStarMulticaIntegrationRestart,
   extractBayClawSessionCookies,
   linkDesktopSessionWithServer,
   readUnifiedAuthState,
+  starOwnerIdentityResult,
 } from "./unified-auth";
 import { defaultAiUpstreamCaCertPath } from "./ai-upstream-agent";
 import { LocalAiProxy, type LocalAiProxyUpstreamConfig } from "./local-ai-proxy";
@@ -1406,21 +1409,22 @@ async function applyStarHandshakeCookies(
  */
 async function applyStarOwnerIdentity(
   identity: StarOwnerIdentity,
-): Promise<{ ok: boolean; setCookies: string[] }> {
+): Promise<UnifiedAuthOwnerIdentityResult> {
   const supervisor = starSupervisor;
-  if (!supervisor) return { ok: false, setCookies: [] };
+  if (!supervisor) return { ok: false, reason: "unavailable" };
   const generation = starEntryGeneration;
   const result = await supervisor.syncOwnerIdentity(identity);
-  if (!result.ok || generation !== starEntryGeneration) return { ok: false, setCookies: [] };
+  if (!result.ok) return starOwnerIdentityResult(result, false);
+  if (generation !== starEntryGeneration) return { ok: false, reason: "unavailable" };
   const { workbenchPort } = supervisor.getStatus();
   const cookiesApplied = workbenchPort !== null && await applyStarHandshakeCookies(
     result.setCookies,
     `http://127.0.0.1:${workbenchPort}`,
   );
-  if (generation !== starEntryGeneration) return { ok: false, setCookies: [] };
+  if (generation !== starEntryGeneration) return { ok: false, reason: "unavailable" };
   lastNativeConsoleUrl = result.browserUrl;
   setStarEntry(result.starUiUrl, cookiesApplied);
-  return { ok: true, setCookies: result.setCookies };
+  return starOwnerIdentityResult(result, cookiesApplied);
 }
 
 const BAYCLAW_SESSION_PARTITION = "persist:bayclaw";
@@ -3959,8 +3963,12 @@ function handleStarNavigation(targetUrl: string): boolean {
   return decision === "allow";
 }
 
-function publishStarRuntimeStatus(status: StarRuntimeStatus): void {
+function publishStarRuntimeStatus(
+  status: StarRuntimeStatus,
+  startup?: StarStartupHandshake,
+): void {
   updateStarRuntimeStatus(status);
+  void unifiedAuth?.onStarRuntimeChanged(status, startup).catch(() => undefined);
   broadcastBadgeSummary();
   refreshTray();
   layoutViews();
@@ -4063,7 +4071,7 @@ async function startStar(config: ShellConfig): Promise<number | undefined> {
     let entryUrl = status.entryUrl;
     let starUiUrl: string | undefined;
     let cookiesApplied = false;
-    let shouldSyncOwner = false;
+    let startupHandshake: StarStartupHandshake | undefined;
     lastNativeConsoleUrl = status.mode !== "remote" ? status.entryUrl : null;
     const authSnapshot = unifiedAuth?.getSnapshot();
     const ownerIdentity: StarOwnerIdentity | undefined =
@@ -4091,7 +4099,12 @@ async function startStar(config: ShellConfig): Promise<number | undefined> {
         lastNativeConsoleUrl = handshake.browserUrl;
         starUiUrl = handshake.starUiUrl;
         entryUrl = starUiUrl ?? handshake.browserUrl;
-        shouldSyncOwner = !ownerIdentity;
+      }
+      if (ownerIdentity) {
+        startupHandshake = {
+          userId: ownerIdentity.userId,
+          result: starOwnerIdentityResult(handshake, cookiesApplied),
+        };
       }
     }
     try {
@@ -4107,12 +4120,11 @@ async function startStar(config: ShellConfig): Promise<number | undefined> {
     }
     if (generation !== starEntryGeneration || isQuitting) return;
     if (status.state === "running") starAutoRetryCount = 0;
-    publishStarRuntimeStatus(status);
+    publishStarRuntimeStatus(status, startupHandshake);
     setStarEntry(starUiUrl, cookiesApplied);
     if (status.state === "running" && status.mode === "local") {
       reconcileStarMulticaIntegration({ accountSwitched: false });
     }
-    if (shouldSyncOwner) unifiedAuth?.scheduleSync();
     flushStarLocalAgentsPage();
     return generation;
   } catch (error) {

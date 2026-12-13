@@ -1,7 +1,24 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { UnifiedAuthStarHandshakeReason } from "../shared/types";
 
 const FILE_NAME = "bayclaw-shell-setup.html";
+const STAR_HANDSHAKE_HINTS: Record<UnifiedAuthStarHandshakeReason, string> = {
+  unavailable: "星舵未就绪，请先启动星舵",
+  missing_token: "缺少本机凭据，请重启星舵",
+  unauthorized: "本机鉴权失败，请重启星舵",
+  unsupported: "当前版本不支持握手，请更新星舵",
+  invalid_identity: "账户信息无效，请检查姓名和邮箱",
+  busy: '请求过于频繁，请稍后点击"立即同步"',
+  gateway: '网关暂不可用，请稍后点击"立即同步"',
+  timeout: '握手超时，请点击"立即同步"重试',
+  network: "无法连接本机星舵，请启动后重试",
+  invalid_response: "星舵响应异常，请更新或重启星舵",
+  identity: '星舵未保存账户信息，请点击"立即同步"重试',
+  cookies: '无法保存本机会话，请点击"立即同步"重试',
+  session: "无法验证团队账户，请检查网络后重试",
+  unknown: '握手失败，请点击"立即同步"重试',
+};
 const ICON_PATHS = {
   account: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
   star: 'M12 3l2.7 6.3L21 12l-6.3 2.7L12 21l-2.7-6.3L3 12l6.3-2.7L12 3Z',
@@ -506,7 +523,7 @@ export function renderSetupPageHtml(): string {
                 </div>
                 <div class="account-row">
                   <dt>星舵握手 · Star</dt>
-                  <dd id="unified-star" class="pill">未同步</dd>
+                  <dd id="unified-star" class="pill" aria-live="polite">未同步</dd>
                 </div>
                 <div class="account-row">
                   <dt>CLI · Profile</dt>
@@ -1228,8 +1245,21 @@ export function renderSetupPageHtml(): string {
           element.setAttribute("data-tone", tone || "idle");
         }
 
+        var starHandshakeHints = ${JSON.stringify(STAR_HANDSHAKE_HINTS)};
+        var unifiedStatus = "signed_out";
+        var unifiedRevision = 0;
+
+        function updateUnifiedControls() {
+          var signedIn = unifiedStatus === "signed_in";
+          if (unifiedSync) unifiedSync.disabled = unifiedBusy || unifiedStatus === "syncing";
+          if (unifiedSignIn) unifiedSignIn.hidden = signedIn;
+          if (unifiedUnlink) unifiedUnlink.disabled = unifiedBusy || !signedIn;
+        }
+
         function renderUnifiedAuth(snapshot) {
           var info = snapshot && typeof snapshot === "object" ? snapshot : {};
+          ++unifiedRevision;
+          unifiedStatus = info.status;
           var signedIn = info.status === "signed_in";
           var syncing = info.status === "syncing";
           var user = info.user && typeof info.user === "object" ? info.user : null;
@@ -1256,17 +1286,16 @@ export function renderSetupPageHtml(): string {
             setAccountStatus(unifiedStar, "未同步", "idle");
             setAccountStatus(unifiedCli, "未关联", "idle");
           } else {
-            setAccountStatus(
-              unifiedStar,
-              info.starHandshake === "ok"
-                ? "已同步 · Synced"
-                : info.starHandshake === "pending"
-                  ? "同步中…"
-                  : info.starHandshake === "fallback"
-                    ? "需登录 · Fallback"
-                    : "未同步",
-              info.starHandshake === "ok" ? "ok" : "warn"
-            );
+            if (info.starHandshake === "ok") {
+              setAccountStatus(unifiedStar, "已同步 · Synced", "ok");
+            } else if (info.starHandshake === "fallback") {
+              var hint = starHandshakeHints[info.starHandshakeReason];
+              setAccountStatus(unifiedStar, typeof hint === "string" ? hint : starHandshakeHints.unknown, "warn");
+            } else if (info.starHandshake === "pending") {
+              setAccountStatus(unifiedStar, "同步中...", "idle");
+            } else {
+              setAccountStatus(unifiedStar, info.starHandshake === "skipped" ? "无需同步" : "未同步", "idle");
+            }
             var workspace =
               typeof info.activeWorkspaceId === "string" && info.activeWorkspaceId
                 ? info.activeWorkspaceId
@@ -1284,9 +1313,7 @@ export function renderSetupPageHtml(): string {
             );
           }
 
-          if (unifiedSync) unifiedSync.disabled = unifiedBusy || syncing;
-          if (unifiedSignIn) unifiedSignIn.hidden = signedIn;
-          if (unifiedUnlink) unifiedUnlink.disabled = unifiedBusy || !signedIn;
+          updateUnifiedControls();
         }
 
         async function loadUnifiedAuth() {
@@ -1297,7 +1324,9 @@ export function renderSetupPageHtml(): string {
             return;
           }
           try {
-            renderUnifiedAuth(await window.shellSetupAPI.getUnifiedAuthStatus());
+            var revision = unifiedRevision;
+            var snapshot = await window.shellSetupAPI.getUnifiedAuthStatus();
+            if (revision === unifiedRevision) renderUnifiedAuth(snapshot);
           } catch (error) {
             showError(String(error));
           }
@@ -1308,7 +1337,7 @@ export function renderSetupPageHtml(): string {
           if (typeof window.shellSetupAPI[name] !== "function") return;
           showError("");
           unifiedBusy = true;
-          renderUnifiedAuth({ status: "syncing" });
+          updateUnifiedControls();
           try {
             var result = await window.shellSetupAPI[name]();
             if (result && typeof result === "object") renderUnifiedAuth(result);
@@ -1318,6 +1347,7 @@ export function renderSetupPageHtml(): string {
             await loadUnifiedAuth();
           } finally {
             unifiedBusy = false;
+            updateUnifiedControls();
           }
         }
 

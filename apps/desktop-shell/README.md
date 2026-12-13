@@ -84,6 +84,11 @@ segmented switcher provides access to both destinations in the same window.
 - The local Star status screen shows startup and install progress. If recovery
   requires input, it offers one primary action, such as retrying startup or
   switching an inactive attachment to the managed runtime.
+- In Settings, **Unified Account** shows the handshake for managed local Star.
+  It waits for startup, then shows **Synced** once the owner and local session
+  are ready. If the handshake fails, follow the reason shown beside **Star**
+  and choose **Sync now** to retry. A retry for the same signed-in account
+  reuses its valid CLI profile. Attached and remote instances skip this step.
 - A manual update reports success only after the requested local version starts.
   If installation succeeds but startup fails, retry it from the Star status screen.
   On Windows, the gateway has up to seven minutes to become ready. The
