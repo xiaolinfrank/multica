@@ -86,8 +86,8 @@ segmented switcher provides access to both destinations in the same window.
   switching an inactive attachment to the managed runtime.
 - A manual update reports success only after the requested local version starts.
   If installation succeeds but startup fails, retry it from the Star status screen.
-  On Windows, the gateway gets five minutes to start. A 503 response from
-  `/readyz` grants one additional three-minute window for initialization.
+  On Windows, the gateway has up to seven minutes to become ready. The
+  workbench has its own five-minute startup timeout.
 
 ### Star floating orb and chat
 

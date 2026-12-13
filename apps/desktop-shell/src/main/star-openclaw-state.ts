@@ -74,12 +74,17 @@ interface Store {
   version: number;
 }
 
-async function inspectStores(root: string, registryRoot = root): Promise<Store[]> {
+async function inspectStores(root: string, registryRoot = root) {
   const stores: Store[] = [];
   const agentPaths = new Set<string>();
+  let hasExternalAgentStores = false;
   async function inspect(path: string, family: Store["family"]) {
     const file = join(root, path);
     if (!await regularFile(file)) return;
+    // SQLite can access sidecars when opening the database.
+    await regularFile(file + "-wal");
+    await regularFile(file + "-shm");
+    await regularFile(file + "-journal");
     // A header-only read can miss a migration committed in the WAL.
     const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(file, { readOnly: true });
@@ -92,8 +97,11 @@ async function inspectStores(root: string, registryRoot = root): Promise<Store[]
           const local = relative(registryRoot, resolve(registryRoot, row.path));
           // External stores belong to their own backup owner. Never follow an
           // arbitrary path from a registry into a different user's profile.
-          if (!isAbsolute(local) && local && local !== ".." && !local.startsWith(".." + sep) &&
-              local.split(sep).at(-1) === "openclaw-agent.sqlite") agentPaths.add(local);
+          if (isAbsolute(local) || local === ".." || local.startsWith(".." + sep)) {
+            hasExternalAgentStores = true;
+          } else if (local.split(sep).at(-1) === "openclaw-agent.sqlite") {
+            agentPaths.add(local);
+          }
         }
       }
       stores.push({ path, family, version });
@@ -101,7 +109,7 @@ async function inspectStores(root: string, registryRoot = root): Promise<Store[]
       db.close();
     }
   }
-  if (!await directoryExists(root)) return stores;
+  if (!await directoryExists(root)) return { stores, hasExternalAgentStores };
   if (await directoryExists(join(root, "state"))) await inspect(join("state", "openclaw.sqlite"), "state");
   const agents = join(root, "agents");
   if (await directoryExists(agents)) {
@@ -118,7 +126,7 @@ async function inspectStores(root: string, registryRoot = root): Promise<Store[]
     }
     await inspect(path, "agent");
   }
-  return stores;
+  return { stores, hasExternalAgentStores };
 }
 
 export async function assertOpenClawRollbackSafe(
@@ -126,9 +134,11 @@ export async function assertOpenClawRollbackSafe(
 ): Promise<void> {
   const [current, previous] = await Promise.all([readOpenClawHost(currentRelease, io), readOpenClawHost(previousRelease, io)]);
   if (!current?.schemas && !previous?.schemas) return;
-  if (current?.schemas && previous?.schemas &&
-      previous.schemas.state >= current.schemas.state && previous.schemas.agent >= current.schemas.agent) return;
-  const stores = await inspectStores(join(dataDir, "openclaw"));
+  const { stores, hasExternalAgentStores } = await inspectStores(join(dataDir, "openclaw"));
+  if (hasExternalAgentStores && current?.schemas &&
+      (!previous?.schemas || previous.schemas.agent < current.schemas.agent)) {
+    throw new Error("Verify external OpenClaw agent databases separately before rolling back to the previous Star runtime.");
+  }
   if (stores.some(({ family, version }) => !previous?.schemas || version > previous.schemas[family])) {
     throw new Error("The previous Star runtime cannot read the upgraded OpenClaw databases. Keep the current runtime and use a matching pre-upgrade backup for recovery.");
   }
@@ -152,7 +162,7 @@ async function inspectForBackup(root: string, registryRoot = root): Promise<Stor
   const pauses = [200, 800];
   for (let attempt = 0; ; attempt++) {
     try {
-      return await inspectStores(root, registryRoot);
+      return (await inspectStores(root, registryRoot)).stores;
     } catch (error) {
       const pause = pauses[attempt];
       if (pause === undefined || !isTransientWindowsRead(error)) throw error;
@@ -173,17 +183,20 @@ export async function prepareOpenClawUpgrade(dataDir: string, release: string): 
   if (stores.some(({ family, version }) => version > schemas[family])) {
     throw new Error("The installed Star runtime is too old to read the OpenClaw databases.");
   }
-  if (!stores.some(({ family, version }) => version < schemas[family])) return null;
+  if (stores.length && !stores.some(({ family, version }) => version < schemas[family])) return null;
+
+  const paths = ["openclaw.json", "openclaw.json.last-good", "config-journal-fingerprint.key", "gateway-token"];
+  if (await directoryExists(join(root, "client"))) {
+    paths.push(join("client", "credentials.sqlite"), join("client", "credentials.sqlite-wal"));
+  }
+  // OpenClaw can migrate an existing configuration before it creates its first database.
+  if (!stores.length && !(await Promise.all(paths.map(path => regularFile(join(root, path))))).some(Boolean)) return null;
 
   const backups = join(dataDir, "openclaw-backups");
   await mkdir(backups, { recursive: true, mode: 0o700 });
   await directoryExists(backups);
   const stage = await mkdtemp(join(backups, ".preparing-"));
   try {
-    const paths = ["openclaw.json", "openclaw.json.last-good", "config-journal-fingerprint.key", "gateway-token"];
-    if (await directoryExists(join(root, "client"))) {
-      paths.push(join("client", "credentials.sqlite"), join("client", "credentials.sqlite-wal"));
-    }
     for (const store of stores) {
       paths.push(store.path, store.path + "-wal", store.path + ".seal");
     }

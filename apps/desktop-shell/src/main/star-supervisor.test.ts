@@ -9,6 +9,7 @@ import {
   DEFAULT_GATEWAY_PORT,
   DEFAULT_HANDSHAKE_TIMEOUT_MS,
   DEFAULT_HEALTH_TIMEOUT_MS,
+  DEFAULT_WIN32_GATEWAY_TIMEOUT_MS,
   DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS,
   DEFAULT_WIN32_HEALTH_TIMEOUT_MS,
   DEFAULT_WORKBENCH_PORT,
@@ -679,6 +680,7 @@ describe("waitForStarHealth", () => {
     expect(DEFAULT_HEALTH_TIMEOUT_MS).toBe(90_000);
     expect(DEFAULT_HANDSHAKE_TIMEOUT_MS).toBe(15_000);
     expect(DEFAULT_WIN32_HEALTH_TIMEOUT_MS).toBe(300_000);
+    expect(DEFAULT_WIN32_GATEWAY_TIMEOUT_MS).toBe(420_000);
     expect(DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS).toBe(65_000);
   });
 
@@ -715,55 +717,6 @@ describe("waitForStarHealth", () => {
       sleep: async () => undefined,
     })).toBe(true);
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([origin + "/readyz", origin + "/readyz"]);
-  });
-
-  it.each([
-    { name: "late startup", status: 503, readyAt: 340, expected: true, elapsed: 340 },
-    { name: "stuck initialization", status: 503, readyAt: Infinity, expected: false, elapsed: 480 },
-    { name: "no listener", status: 0, readyAt: Infinity, expected: false, elapsed: 300 },
-    { name: "unexpected server error", status: 500, readyAt: Infinity, expected: false, elapsed: 300 },
-  ])("bounds the readiness extension for $name", async ({ status, readyAt, expected, elapsed }) => {
-    let clock = 0;
-    const probes: string[] = [];
-    const ok = await waitForStarHealth({
-      urls: ["http://127.0.0.1:19889/readyz", "http://127.0.0.1:19889/healthz"],
-      fetchImpl: async (url) => {
-        probes.push(url);
-        if (!url.endsWith("/readyz")) return { status: 200 };
-        if (!status || clock < 200) throw new Error("connection refused");
-        return { status: clock >= readyAt ? 200 : status };
-      },
-      timeoutMs: 300,
-      readinessGraceMs: 180,
-      pollIntervalMs: 10,
-      sleep: async (ms) => { clock += ms; },
-      now: () => clock,
-    });
-    expect(ok).toBe(expected);
-    expect(clock).toBe(elapsed);
-    expect(probes.every((url) => url.endsWith("/readyz"))).toBe(true);
-  });
-
-  it("keeps other callers' deadlines and cancels pending initialization immediately", async () => {
-    for (const grace of [0, 180]) {
-      const controller = new AbortController();
-      let clock = 0;
-      const ok = await waitForStarHealth({
-        fetchImpl: async () => ({ status: 503 }),
-        urls: ["http://127.0.0.1:19889/readyz"],
-        timeoutMs: 300,
-        ...(grace && { readinessGraceMs: grace }),
-        pollIntervalMs: 10,
-        signal: controller.signal,
-        sleep: async (ms) => {
-          clock += ms;
-          if (clock === 320) controller.abort();
-        },
-        now: () => clock,
-      });
-      expect(ok).toBe(false);
-      expect(clock).toBe(grace ? 320 : 300);
-    }
   });
 
   it("succeeds as soon as a URL answers", async () => {
@@ -883,8 +836,8 @@ describe("StarSupervisor", () => {
   };
 
   it.each([
-    { platform: "win32", timeout: undefined, readyAt: 340, expectStart: true, limit: 480 },
-    { platform: "win32", timeout: undefined, readyAt: Infinity, expectStart: false, limit: 480 },
+    { platform: "win32", timeout: undefined, readyAt: 410, expectStart: true, limit: 420 },
+    { platform: "win32", timeout: undefined, readyAt: Infinity, expectStart: false, limit: 420 },
     { platform: "win32", timeout: 300_000, readyAt: 340, expectStart: false, limit: 300 },
     { platform: "darwin", timeout: undefined, readyAt: 100, expectStart: false, limit: 90 },
   ] as const)("limits late readiness to the default Windows gateway budget on $platform ($readyAt, $timeout)", async ({
@@ -1426,10 +1379,11 @@ describe("StarSupervisor", () => {
       paths: runtimePaths(instanceDir),
     });
     let nowMs = 0;
-    const gatewayReadyAt = 240_000;
+    const gatewayReadyAt = 330_000;
     const fetchImpl = vi.fn(async (url: string) => {
       if (url.includes(":19889") && nowMs < gatewayReadyAt) {
-        throw new Error("ECONNREFUSED");
+        if (nowMs < 120_000) throw new Error("ECONNREFUSED");
+        return { status: 503, ok: false, json: async () => ({ ready: false }) };
       }
       return {
         ok: true,

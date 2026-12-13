@@ -23,9 +23,9 @@ export const DEFAULT_WORKBENCH_PORT = 4317;
 export const DEFAULT_GATEWAY_PORT = 19889;
 export const DEFAULT_PROBE_TIMEOUT_MS = 2500;
 export const DEFAULT_HEALTH_TIMEOUT_MS = 90_000;
-// Cold Windows starts can still be loading plugins after the gateway begins listening.
 export const DEFAULT_WIN32_HEALTH_TIMEOUT_MS = 300_000;
-const WIN32_GATEWAY_READINESS_GRACE_MS = 180_000;
+// Plugin discovery may take several minutes on a cold Windows installation.
+export const DEFAULT_WIN32_GATEWAY_TIMEOUT_MS = 420_000;
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
 export const DEFAULT_WIN32_HANDSHAKE_TIMEOUT_MS = 65_000;
 export const DEFAULT_HEALTH_POLL_INTERVAL_MS = 250;
@@ -1185,8 +1185,6 @@ export interface StarHealthOptions {
   fetchImpl: StarFetch;
   urls: readonly string[];
   timeoutMs: number;
-  /** One additional window only when the gateway explicitly reports not ready. */
-  readinessGraceMs?: number;
   pollIntervalMs: number;
   sleep: (ms: number) => Promise<void>;
   now?: () => number;
@@ -1199,8 +1197,7 @@ export async function waitForStarHealth(
   options: StarHealthOptions,
 ): Promise<boolean> {
   const now = options.now ?? (() => Date.now());
-  let deadline = now() + Math.max(0, options.timeoutMs);
-  let graceMs = options.readinessGraceMs ?? 0;
+  const deadline = now() + Math.max(0, options.timeoutMs);
   const shouldAbort = () => options.signal?.aborted || options.shouldAbort?.();
   for (let attempt = 0; attempt < 10_000; attempt += 1) {
     for (const url of options.urls) {
@@ -1218,12 +1215,6 @@ export async function waitForStarHealth(
         const status = response?.status;
         if (probingReadiness) {
           if (status >= 200 && status < 300) return true;
-          // Plugin initialization can outlast the first deadline on a cold
-          // Windows install. Never renew the budget on repeated responses.
-          if (status === 503 && graceMs > 0 && now() < deadline) {
-            deadline += graceMs;
-            graceMs = 0;
-          }
           // Only a missing readiness endpoint warrants probing legacy liveness routes.
           if (status !== 404) break;
         } else if (status >= 200 && status < 500) {
@@ -1512,7 +1503,7 @@ export class StarSupervisor {
   private readonly randomBytes: (size: number) => Buffer;
   private readonly detectInstance: typeof detectExistingHelixHelm;
   private readonly healthTimeoutMs: number;
-  private readonly gatewayReadinessGraceMs: number;
+  private readonly gatewayTimeoutMs: number;
   private readonly handshakeTimeoutMs: number;
   private readonly healthPollIntervalMs: number;
   private readonly stopTimeoutMs: number;
@@ -1568,9 +1559,8 @@ export class StarSupervisor {
       (this.platform === "win32"
         ? DEFAULT_WIN32_HEALTH_TIMEOUT_MS
         : DEFAULT_HEALTH_TIMEOUT_MS);
-    this.gatewayReadinessGraceMs = this.platform === "win32" && options.healthTimeoutMs === undefined
-      ? WIN32_GATEWAY_READINESS_GRACE_MS
-      : 0;
+    this.gatewayTimeoutMs = options.healthTimeoutMs ??
+      (this.platform === "win32" ? DEFAULT_WIN32_GATEWAY_TIMEOUT_MS : this.healthTimeoutMs);
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? handshakeTimeoutFor(this.platform);
     this.healthPollIntervalMs =
       options.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
@@ -1926,7 +1916,6 @@ export class StarSupervisor {
     const gateway = this.spawnManagedChild(plans.gateway, "gateway", localOwned);
     await this.writeManagedPids(instanceDir, ports, localOwned);
     const gatewaySignal = AbortSignal.any([signal, gateway.exit.signal]);
-    const gatewayProbeStarted = this.now();
     const gatewayHealthy = await waitForStarHealth({
       fetchImpl: this.fetchImpl,
       urls: [
@@ -1935,8 +1924,7 @@ export class StarSupervisor {
         `http://127.0.0.1:${ports.gatewayPort}/`,
         `http://127.0.0.1:${ports.gatewayPort}/health`,
       ],
-      timeoutMs: this.healthTimeoutMs,
-      readinessGraceMs: this.gatewayReadinessGraceMs,
+      timeoutMs: this.gatewayTimeoutMs,
       pollIntervalMs: this.healthPollIntervalMs,
       sleep: this.sleep,
       now: this.now,
@@ -1944,14 +1932,11 @@ export class StarSupervisor {
       signal: gatewaySignal,
     });
     signal.throwIfAborted();
-    if (!gatewayHealthy || ownedChildExited(gateway)) {
-      const elapsedMs = Math.round((this.now() - gatewayProbeStarted) / 1000) * 1000;
-      throw startupFailure(gateway, Math.max(this.healthTimeoutMs, elapsedMs));
-    }
+    if (!gatewayHealthy || ownedChildExited(gateway)) throw startupFailure(gateway, this.gatewayTimeoutMs);
 
     await this.waitForManagedPorts([ports.workbenchPort], signal);
     signal.throwIfAborted();
-    if (ownedChildExited(gateway)) throw startupFailure(gateway, this.healthTimeoutMs);
+    if (ownedChildExited(gateway)) throw startupFailure(gateway, this.gatewayTimeoutMs);
     const workbench = this.spawnManagedChild(plans.workbench, "workbench", localOwned);
     await this.writeManagedPids(instanceDir, ports, localOwned);
     const workbenchSignal = AbortSignal.any([gatewaySignal, workbench.exit.signal]);
@@ -1970,7 +1955,7 @@ export class StarSupervisor {
       signal: workbenchSignal,
     });
     signal.throwIfAborted();
-    if (ownedChildExited(gateway)) throw startupFailure(gateway, this.healthTimeoutMs);
+    if (ownedChildExited(gateway)) throw startupFailure(gateway, this.gatewayTimeoutMs);
     if (!workbenchHealthy || ownedChildExited(workbench)) throw startupFailure(workbench, this.healthTimeoutMs);
 
     const handshake = await requestHostHandshake(
@@ -1982,7 +1967,7 @@ export class StarSupervisor {
       workbenchSignal,
     );
     signal.throwIfAborted();
-    if (ownedChildExited(gateway)) throw startupFailure(gateway, this.healthTimeoutMs);
+    if (ownedChildExited(gateway)) throw startupFailure(gateway, this.gatewayTimeoutMs);
     if (ownedChildExited(workbench)) throw startupFailure(workbench, this.healthTimeoutMs);
     const entryUrl = handshake.ok
       ? (handshake.starUiUrl ?? handshake.browserUrl)
