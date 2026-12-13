@@ -143,7 +143,7 @@ export async function assertOpenClawRollbackSafe(
 ): Promise<void> {
   const [current, previous] = await Promise.all([readOpenClawHost(currentRelease, io), readOpenClawHost(previousRelease, io)]);
   if (!current?.schemas && !previous?.schemas) return;
-  const { stores, hasExternalAgentStores } = await inspectStores(join(dataDir, "openclaw"));
+  const { stores, hasExternalAgentStores } = await inspectStoresWithRetry(join(dataDir, "openclaw"));
   if (hasExternalAgentStores && current?.schemas &&
       (!previous?.schemas || previous.schemas.agent < current.schemas.agent)) {
     throw new Error("Verify external OpenClaw agent databases separately before rolling back to the previous Star runtime.");
@@ -167,11 +167,11 @@ function isTransientWindowsRead(error: unknown): boolean {
 
 // A closing Windows handle can briefly block the database or WAL. Only repeat
 // read-only inspection. Never omit a store or retry the migration itself.
-async function inspectForBackup(root: string, registryRoot = root): Promise<Store[]> {
+async function inspectStoresWithRetry(root: string, registryRoot = root) {
   const pauses = [200, 800];
   for (let attempt = 0; ; attempt++) {
     try {
-      return (await inspectStores(root, registryRoot)).stores;
+      return await inspectStores(root, registryRoot);
     } catch (error) {
       const pause = pauses[attempt];
       if (pause === undefined || !isTransientWindowsRead(error)) throw error;
@@ -188,7 +188,7 @@ export async function prepareOpenClawUpgrade(dataDir: string, release: string): 
   if (!host?.schemas) return null;
   const schemas = host.schemas;
   const root = join(dataDir, "openclaw");
-  const stores = await inspectForBackup(root);
+  const { stores } = await inspectStoresWithRetry(root);
   if (stores.some(({ family, version }) => version > schemas[family])) {
     throw new Error("The installed Star runtime is too old to read the OpenClaw databases.");
   }
@@ -219,7 +219,7 @@ export async function prepareOpenClawUpgrade(dataDir: string, release: string): 
       await chmod(to, 0o600);
       files[path] = await digest(to);
     }
-    const verified = await inspectForBackup(stage, root);
+    const { stores: verified } = await inspectStoresWithRetry(stage, root);
     if (stores.length !== verified.length || stores.some(store =>
       !verified.some(copy => copy.path === store.path && copy.version === store.version))) {
       throw new Error("The OpenClaw database backup could not be verified.");

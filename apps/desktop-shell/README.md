@@ -102,10 +102,7 @@ work area. Resize it to taste. Collapsing to the orb keeps the conversation and
 your chosen size for the next click.
 
 With voice input enabled, click the microphone to dictate, then click it again
-to finish. Wait for the listening indicator before speaking. It starts when
-the first audio frame is sent. If no frames arrive for eight seconds after
-the connection opens, check the input device and retry.
-Review the transcript in your draft before sending. Collapsing chat
+to finish. Review the transcript in your draft before sending. Collapsing chat
 ends recording. The orb itself has no microphone access.
 
 ### Managed Star runtime layout

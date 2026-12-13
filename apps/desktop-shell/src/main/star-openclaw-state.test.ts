@@ -117,6 +117,15 @@ describe("managed OpenClaw upgrades", () => {
     expect(await readFile(config, "utf8")).toBe('{"changed":true}');
   });
 
+  it.each([266, 14])("retries transient Windows read errors during rollback inspection (%i)", async (errcode) => {
+    const { runtime, previous, state, dataDir } = await fixture();
+    await database(join(state, "state/openclaw.sqlite"), 22);
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    const fail = () => { throw Object.assign(new Error("Read failed"), { code: "ERR_SQLITE_ERROR", errcode }); };
+    vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementationOnce(fail).mockImplementationOnce(fail);
+    expect(await rollbackStarRuntime(runtime, { dataDir })).toMatchObject({ ok: true, pointer: { runtimeDir: previous } });
+  });
+
   it("reads the nested host, skips fresh installs and does not snapshot unchanged stores", async () => {
     const { current, state, dataDir } = await fixture();
     expect(await readOpenClawHost(current)).toEqual({ version: "2026.12.10", schemas: { state: 42, agent: 47 } });
