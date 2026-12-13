@@ -22,6 +22,7 @@ import (
 type Proof struct {
 	UserID      pgtype.UUID `json:"user_id"`
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	TaskID      string      `json:"task_id,omitempty"`
 	Scene       string      `json:"scene"`
 	Expires     int64       `json:"expires"`
 }
@@ -86,7 +87,12 @@ func (r *Request) BindKey(key, secret, previous, contentType string, body []byte
 		return errors.New("invalid idempotency key")
 	}
 	canon := sha256.New()
-	if err := json.NewEncoder(canon).Encode([]string{r.UserID.String(), r.WorkspaceID.String(), r.Scene, r.Attribution, r.Action, r.Service}); err != nil {
+	scope := []string{r.UserID.String(), r.WorkspaceID.String(), r.Scene, r.Attribution, r.Action, r.Service}
+	// Preserve existing digests for requests without an associated run.
+	if r.TaskID != "" {
+		scope = append(scope, r.TaskID)
+	}
+	if err := json.NewEncoder(canon).Encode(scope); err != nil {
 		return err
 	}
 	media, params, _ := mime.ParseMediaType(contentType)

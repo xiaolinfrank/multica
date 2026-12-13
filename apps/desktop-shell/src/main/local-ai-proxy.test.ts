@@ -406,6 +406,65 @@ describe("LocalAiProxy", () => {
     ]);
   });
 
+  it("rejects previous sessions' local keys on account switch and after signing back in", async () => {
+    const upstream = await startMockUpstream((_req, res) => res.end("{}"));
+    cleanups.push(upstream.close);
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    const send = (key: string) => httpJsonRequest(`${proxy.getBaseUrl()}/search`, {
+      method: "POST", headers: { Authorization: `Bearer ${key}` }, body: "{}",
+    });
+    proxy.setAuthToken("first");
+    const original = proxy.getLocalToken();
+    proxy.setAuthToken("renewed", { abortInFlight: false });
+    expect((await send(original)).status).toBe(200);
+    proxy.setAuthToken("second");
+    const second = proxy.getLocalToken();
+    expect((await send(original)).status).toBe(401);
+    expect((await send(second)).status).toBe(200);
+    proxy.setAuthToken(null);
+    proxy.setAuthToken(null);
+    proxy.setAuthToken("third");
+    expect((await send(second)).status).toBe(401);
+    expect((await send(proxy.getLocalToken())).status).toBe(200);
+    expect(upstream.requests.map((r) => r.headers.authorization)).toEqual([
+      "Bearer renewed", "Bearer second", "Bearer third",
+    ]);
+  });
+
+  it("keeps each run's scope separate from simultaneous and personal requests", async () => {
+    const upstream = await startMockUpstream((_req, res) => res.end("{}"));
+    cleanups.push(upstream.close);
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    proxy.setAuthToken("test-pat");
+    const scopes = [
+      { "x-workspace-id": METERING_HEADERS["x-workspace-id"], "x-bayclaw-task-id": "e98cacc9-24fd-41f9-bfd2-d7b42cb401cb" },
+      { "x-workspace-id": "9798e7c7-ad87-4af2-9cd6-ef76db8f7bda", "x-bayclaw-task-id": "0cea8aa4-985a-4037-96c5-bf10b453db31" },
+    ];
+    const requests = ["/v1/chat/completions", "/search", "/v1/embeddings", "/v1/images/generations", "/v1/images/edits", "/v1/responses"];
+    await Promise.all(requests.map(async (path, index) => {
+      const result = await httpJsonRequest(`${proxy.getBaseUrl()}${path}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${proxy.getLocalToken()}`, ...scopes[index % 3] },
+        body: "{}",
+      });
+      expect(result.status).toBe(200);
+    }));
+    expect(upstream.requests).toHaveLength(requests.length);
+    requests.forEach((path, index) => {
+      const request = upstream.requests.find((entry) => entry.url === `/api/ai${path}`);
+      expect(request).toBeDefined();
+      expect(request?.headers["x-workspace-id"]).toBe(scopes[index % 3]?.["x-workspace-id"]);
+      expect(request?.headers["x-bayclaw-task-id"]).toBe(scopes[index % 3]?.["x-bayclaw-task-id"]);
+      expect(request?.headers["x-bayclaw-usage-context"]).toBeUndefined();
+    });
+  });
+
   it("streams binary multipart edits with the original boundary", async () => {
     const upstream = await startMockUpstream((_req, res) => res.end("{}"));
     cleanups.push(upstream.close);

@@ -14,7 +14,11 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
-const gatewayOperationHeader = "X-BayClaw-Operation-ID"
+const (
+	gatewayOperationHeader    = "X-BayClaw-Operation-ID"
+	gatewayTaskHeader         = "X-BayClaw-Task-ID"
+	gatewayUsageContextHeader = "X-BayClaw-Usage-Context"
+)
 
 type desktopUsageMetering struct {
 	Enabled            bool `json:"enabled"`
@@ -60,7 +64,7 @@ func writeOperationReceipt(w http.ResponseWriter, rc *aimeter.Receipt) {
 }
 
 // prepareMeter validates the authenticated scope before looking up a receipt.
-// Clients may declare membership, but only a service-issued proof sets a scene.
+// A scene requires a signed context or a fresh server-side check of a run.
 func (h *Handler) prepareMeter(w http.ResponseWriter, r *http.Request, svc *aigateway.Service, userID pgtype.UUID, service, action, model string, body []byte, spec *aimeter.ImageSpec) (aimeter.Request, bool) {
 	var none aimeter.Request
 	cfg := svc.Config.Metering
@@ -73,10 +77,10 @@ func (h *Handler) prepareMeter(w http.ResponseWriter, r *http.Request, svc *aiga
 		return none, false
 	}
 	// This account-level endpoint only accepts the canonical UUID header.
-	if r.Header.Get("X-Workspace-Slug") != "" || r.URL.Query().Has("workspace_id") || r.URL.Query().Has("workspace_slug") {
+	if r.Header.Get("X-Workspace-Slug") != "" || r.URL.Query().Has("workspace_id") || r.URL.Query().Has("workspace_slug") || r.URL.Query().Has("task_id") {
 		return invalid()
 	}
-	for _, header := range []string{"X-Workspace-ID", "X-BayClaw-Usage-Context", idempotencyKeyHeader} {
+	for _, header := range []string{"X-Workspace-ID", gatewayUsageContextHeader, gatewayTaskHeader, idempotencyKeyHeader} {
 		vals := r.Header.Values(header)
 		if len(vals) > 1 || len(vals) == 1 && strings.TrimSpace(vals[0]) == "" {
 			return invalid()
@@ -90,12 +94,16 @@ func (h *Handler) prepareMeter(w http.ResponseWriter, r *http.Request, svc *aiga
 		}
 		req.Attribution = "declared"
 	}
-	if raw := r.Header.Get("X-BayClaw-Usage-Context"); raw != "" {
+	taskID := r.Header.Get(gatewayTaskHeader)
+	if taskID != "" && (!req.WorkspaceID.Valid || r.Header.Get(gatewayUsageContextHeader) != "") {
+		return invalid()
+	}
+	if raw := r.Header.Get(gatewayUsageContextHeader); raw != "" {
 		proof, ok := aimeter.VerifyProof(raw, cfg.Secret, cfg.PreviousSecret, userID, req.AcceptedAt)
 		if !ok || (req.WorkspaceID.Valid && proof.WorkspaceID != req.WorkspaceID) {
 			return invalid()
 		}
-		req.WorkspaceID, req.Scene, req.Attribution = proof.WorkspaceID, proof.Scene, "verified"
+		req.WorkspaceID, req.Scene, req.Attribution, req.TaskID = proof.WorkspaceID, proof.Scene, "verified", proof.TaskID
 	}
 	if req.WorkspaceID.Valid {
 		_, err := h.Queries.GetMemberByUserAndWorkspace(r.Context(), db.GetMemberByUserAndWorkspaceParams{WorkspaceID: req.WorkspaceID, UserID: userID})
@@ -107,6 +115,17 @@ func (h *Handler) prepareMeter(w http.ResponseWriter, r *http.Request, svc *aiga
 			meterUnavailable(w)
 			return none, false
 		}
+	}
+	if taskID != "" {
+		task, _, ok := h.loadTaskForReadInWorkspace(w, r, taskID, req.WorkspaceID.String())
+		if !ok {
+			return none, false
+		}
+		scene, ok := h.gatewayTaskScene(w, r, task, userID, req.WorkspaceID)
+		if !ok {
+			return none, false
+		}
+		req.TaskID, req.Scene, req.Attribution = task.ID.String(), scene, "verified"
 	}
 	if key := r.Header.Get(idempotencyKeyHeader); key != "" && (req.Strict || cfg.Secret != "") {
 		if err := req.BindKey(key, cfg.Secret, cfg.PreviousSecret, r.Header.Get("Content-Type"), body); err != nil {
@@ -195,8 +214,12 @@ func (h *Handler) TaskGatewayUsageContext(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	if !task.ChatSessionID.Valid && task.InitiatorUserID != userID && task.OriginatorUserID != userID {
-		writeAIGatewayError(w, http.StatusForbidden, "usage_forbidden", "a verified run participant is required")
+	ws, ok := parseUUIDOrBadRequest(w, workspace, "workspace_id")
+	if !ok {
+		return
+	}
+	scene, ok := h.gatewayTaskScene(w, r, task, userID, ws)
+	if !ok {
 		return
 	}
 	svc := h.aiGatewayService()
@@ -204,24 +227,42 @@ func (h *Handler) TaskGatewayUsageContext(w http.ResponseWriter, r *http.Request
 		writeAIGatewayError(w, http.StatusServiceUnavailable, "usage_context_unavailable", "usage contexts are disabled")
 		return
 	}
-	ws, ok := parseUUIDOrBadRequest(w, workspace, "workspace_id")
-	if !ok {
-		return
-	}
-	scene := "direct"
-	switch {
-	case task.AutopilotRunID.Valid:
-		scene = "automation"
-	case task.ChatSessionID.Valid:
-		scene = "chat"
-	case task.IssueID.Valid:
-		scene = "issue_run"
-	}
 	expires := svc.CurrentTime().Add(10 * time.Minute)
-	proof, err := aimeter.SignProof(svc.Config.Metering.Secret, aimeter.Proof{UserID: userID, WorkspaceID: ws, Scene: scene, Expires: expires.Unix()})
+	proof, err := aimeter.SignProof(svc.Config.Metering.Secret, aimeter.Proof{UserID: userID, WorkspaceID: ws, TaskID: task.ID.String(), Scene: scene, Expires: expires.Unix()})
 	if err != nil {
 		meterUnavailable(w)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"usage_context": proof, "scene": scene, "expires_at": expires.UTC().Truncate(time.Second)})
+}
+
+// Call only after the task read check, which validates chat ownership.
+func (h *Handler) gatewayTaskScene(w http.ResponseWriter, r *http.Request, task db.AgentTaskQueue, userID, workspaceID pgtype.UUID) (string, bool) {
+	participant := task.ChatSessionID.Valid || task.InitiatorUserID == userID || task.OriginatorUserID == userID
+	// A delegated or scheduled run can execute on another member's device.
+	// Verify the active runtime in this workspace without changing the actor.
+	if !participant && task.Status == "running" && task.RuntimeID.Valid {
+		runtime, err := h.Queries.GetAgentRuntimeForWorkspace(r.Context(), db.GetAgentRuntimeForWorkspaceParams{
+			ID: task.RuntimeID, WorkspaceID: workspaceID,
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			meterUnavailable(w)
+			return "", false
+		}
+		participant = err == nil && runtime.OwnerID == userID
+	}
+	if !participant {
+		writeAIGatewayError(w, http.StatusForbidden, "usage_forbidden", "a verified run participant is required")
+		return "", false
+	}
+	switch {
+	case task.AutopilotRunID.Valid:
+		return "automation", true
+	case task.ChatSessionID.Valid:
+		return "chat", true
+	case task.IssueID.Valid:
+		return "issue_run", true
+	default:
+		return "direct", true
+	}
 }

@@ -326,7 +326,8 @@ function resolveUpstreamTarget(
  *   as the local client disconnects.
  */
 export class LocalAiProxy {
-  private readonly localToken: string;
+  private localToken: string;
+  private rotateOnNextLogin = false;
   private readonly defaultCaCertPath: string | null;
   private readonly defaultAgent?: http.Agent | https.Agent;
   private readonly defaultCreateConnection?: http.ClientRequestArgs["createConnection"];
@@ -462,10 +463,18 @@ export class LocalAiProxy {
     const normalized = typeof pat === "string" ? pat.trim() : "";
     const nextPat = normalized ? normalized : null;
     const prevPat = this.pat;
+    const switching = prevPat !== null && prevPat !== nextPat && options?.abortInFlight !== false;
+    // Old task configs and local tool caches must not follow the proxy to a
+    // different account. A same-user credential renewal keeps its local key.
+    if (nextPat !== null && (switching || this.rotateOnNextLogin)) {
+      this.localToken = randomBytes(32).toString("hex");
+      this.rotateOnNextLogin = false;
+    }
+    if (prevPat !== null && nextPat === null) this.rotateOnNextLogin = true;
     this.pat = nextPat;
     // Immediately abort in-flight upstream streams on logout or account switch
     // so tokens cannot continue streaming after credentials are revoked.
-    if (nextPat === null || (prevPat !== null && prevPat !== nextPat && options?.abortInFlight !== false)) {
+    if (nextPat === null || switching) {
       for (const upstreamReq of this.inFlightUpstream) {
         upstreamReq.destroy();
       }

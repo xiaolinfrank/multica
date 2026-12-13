@@ -76,6 +76,7 @@ func Count(n int) *int64 { v := int64(n); return &v }
 
 type Request struct {
 	UserID, WorkspaceID                        pgtype.UUID
+	TaskID                                     string
 	Attribution, Scene, Service, Action, Model string
 	Spec                                       *ImageSpec
 	AcceptedAt                                 time.Time

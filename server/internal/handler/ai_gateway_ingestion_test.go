@@ -237,7 +237,7 @@ SELECT concat((SELECT jsonb_agg(to_jsonb(ops)) FROM ops), (SELECT jsonb_agg(to_j
 
 func assertIngestionUpstreamHeaders(t *testing.T, r *http.Request) {
 	t.Helper()
-	for _, header := range []string{"Idempotency-Key", ingestionContext, "X-Workspace-ID", "X-BayClaw-Operation-ID", "X-BayClaw-Scene", "X-User-ID", "Cookie"} {
+	for _, header := range []string{"Idempotency-Key", ingestionContext, gatewayTaskHeader, "X-Workspace-ID", "X-BayClaw-Operation-ID", "X-BayClaw-Scene", "X-User-ID", "Cookie"} {
 		if r.Header.Get(header) != "" {
 			t.Errorf("forwarded internal header %s", header)
 		}

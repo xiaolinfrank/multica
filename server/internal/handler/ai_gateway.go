@@ -1511,9 +1511,14 @@ func copyResponseHeaders(src, dst http.Header) {
 		"Transfer-Encoding":   {},
 		"Upgrade":             {},
 		"Set-Cookie":          {},
+		http.CanonicalHeaderKey(gatewayTaskHeader):         {},
+		http.CanonicalHeaderKey(gatewayUsageContextHeader): {},
+		http.CanonicalHeaderKey(gatewayOperationHeader):    {},
+		http.CanonicalHeaderKey(idempotencyKeyHeader):      {},
+		http.CanonicalHeaderKey("X-Workspace-ID"):          {},
 	}
 	for k, vals := range src {
-		if _, skip := hopByHop[http.CanonicalHeaderKey(k)]; skip || strings.EqualFold(k, gatewayOperationHeader) || strings.EqualFold(k, "X-BayClaw-Usage-Context") || strings.EqualFold(k, idempotencyKeyHeader) {
+		if _, skip := hopByHop[http.CanonicalHeaderKey(k)]; skip {
 			continue
 		}
 		for _, v := range vals {

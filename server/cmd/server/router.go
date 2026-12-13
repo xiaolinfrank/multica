@@ -83,6 +83,7 @@ var corsAllowedHeaders = []string{
 	"Authorization",
 	"Content-Type",
 	"Idempotency-Key",
+	"X-BayClaw-Task-ID",
 	"X-BayClaw-Usage-Context",
 	"If-Match",
 	"X-Workspace-ID",
