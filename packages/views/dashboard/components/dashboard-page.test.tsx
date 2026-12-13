@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { renderWithI18n } from "../../test/i18n";
 import { NavigationProvider } from "../../navigation";
 import type { NavigationAdapter } from "../../navigation";
+import { ManagedUsageOperationsSchema, ManagedUsageSummarySchema } from "@multica/core/api/schemas";
 
 // The viewing timezone flows: auth store `user.timezone` → useViewingTimezone()
 // → every dashboard query key. This test pins that chain: when the stored
@@ -14,6 +15,16 @@ import type { NavigationAdapter } from "../../navigation";
 // Capture every queryKey passed to useQuery. queryOptions() inside the
 // dashboard options builders runs for real, so the key is the production key.
 const queryKeys = vi.hoisted(() => [] as unknown[][]);
+const managedKeys = vi.hoisted(() => [] as unknown[][]);
+const invalidateQueries = vi.hoisted(() => vi.fn());
+const fetchNextPage = vi.hoisted(() => vi.fn());
+const managedAvailableRef = vi.hoisted(() => ({ current: false }));
+const accountIdRef = vi.hoisted(() => ({ current: "00000000-0000-4000-8000-000000000001" }));
+const managedFixtures = vi.hoisted(() => ({
+  workspaces: [] as { id: string; name: string }[],
+  summary: [] as unknown[],
+  operations: {} as Record<string, { items: unknown[]; next_cursor?: string }>,
+}));
 const dashboardDataRef = vi.hoisted(() => ({ current: false }));
 // Swaps the per-agent fixtures for ones with enough agents to exercise the
 // top-offenders and leaderboard caps. Kept off by default so the other tests
@@ -79,8 +90,28 @@ vi.mock("@tanstack/react-query", async () => {
     ...actual,
     // The page reads the client only to invalidate the dashboard keys from
     // the refresh button; there is no provider in these renders.
-    useQueryClient: () => ({ invalidateQueries: vi.fn() }),
-    useQuery: (opts: { queryKey: unknown[] }) => {
+    useQueryClient: () => ({ invalidateQueries }),
+    useInfiniteQuery: (opts: { queryKey: unknown[]; enabled?: boolean }) => {
+      if (!opts.enabled) return { isPending: true };
+      managedKeys.push(opts.queryKey);
+      const page = ManagedUsageOperationsSchema.parse({
+        version: 1, items: [], ...managedFixtures.operations[String(opts.queryKey[1])],
+      });
+      return { data: { pages: [page] }, isSuccess: true, hasNextPage: !!page.nextCursor, fetchNextPage };
+    },
+    useQuery: (opts: { queryKey: unknown[]; enabled?: boolean }) => {
+      if (opts.queryKey[0] === "workspaces" && opts.queryKey[1] === "list") {
+        return { data: managedFixtures.workspaces };
+      }
+      if (opts.queryKey[0] === "managed-usage") {
+        if (!opts.enabled) return { isPending: true };
+        managedKeys.push(opts.queryKey);
+        return {
+          data: ManagedUsageSummarySchema.parse({
+            version: 1, scope: "user", grain: "total", rows: managedFixtures.summary,
+          }),
+        };
+      }
       queryKeys.push(opts.queryKey);
       if (opts.queryKey[0] === "workspace-features") {
         return {
@@ -246,6 +277,8 @@ const yearRangeEnabledRef = vi.hoisted(() => ({ current: true }));
 vi.mock("@multica/core/config", () => ({
   useFeatureEnabled: (key: string) =>
     key === "dashboard_history_365d" ? yearRangeEnabledRef.current : billingEnabledRef.current,
+  useConfigStore: (select: (state: { aiGatewayMetering: boolean }) => unknown) =>
+    select({ aiGatewayMetering: managedAvailableRef.current }),
 }));
 
 vi.mock("@multica/core/hooks", () => ({
@@ -268,8 +301,8 @@ vi.mock("@multica/core/paths", () => ({
 const tzRef = vi.hoisted(() => ({ current: "UTC" as string | null }));
 
 vi.mock("@multica/core/auth", () => {
-  type AuthState = { user: { timezone: string | null } | null };
-  const state = (): AuthState => ({ user: { timezone: tzRef.current } });
+  type AuthState = { status: string; user: { id: string; timezone: string | null } | null };
+  const state = (): AuthState => ({ status: "authenticated", user: { id: accountIdRef.current, timezone: tzRef.current } });
   const useAuthStore = Object.assign(
     (sel?: (s: AuthState) => unknown) => (sel ? sel(state()) : state()),
     { getState: state },
@@ -352,6 +385,152 @@ function offenderBar(index: number): HTMLElement {
   ).getAllByRole("listitem");
   return within(rows[index] as HTMLElement).getByRole("img");
 }
+
+describe("DashboardPage — personal managed usage", () => {
+  const firstAccount = "00000000-0000-4000-8000-000000000001";
+  const secondAccount = "00000000-0000-4000-8000-000000000002";
+
+  beforeEach(() => {
+    managedAvailableRef.current = true;
+    accountIdRef.current = firstAccount;
+    managedKeys.length = 0;
+    managedFixtures.workspaces = [];
+    managedFixtures.summary = [];
+    managedFixtures.operations = {};
+    dashboardDataRef.current = false;
+    invalidateQueries.mockClear();
+    fetchNextPage.mockClear();
+  });
+
+  afterEach(() => {
+    managedAvailableRef.current = false;
+    cleanup();
+  });
+
+  it("falls back to Usage on older servers and never enables managed requests", () => {
+    managedAvailableRef.current = false;
+    renderDashboard("tab=managed");
+
+    expect(screen.getByRole("tab", { name: "Usage" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("tab", { name: "Managed usage" })).not.toBeInTheDocument();
+    expect(managedKeys).toHaveLength(0);
+  });
+
+  it("opens independently of workspace data and refreshes the selected UTC range", async () => {
+    const user = userEvent.setup();
+    renderDashboard("tab=managed");
+
+    expect(screen.getByRole("tab", { name: "Managed usage" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("No managed usage in this period.")).toBeInTheDocument();
+    expect(screen.getByText("No requests in this period.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Project" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/^GMT/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Period" })).toHaveTextContent("30d");
+
+    await user.click(screen.getByRole("button", { name: "Period" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(3);
+    await user.click(within(menu).getByRole("menuitemradio", { name: "1d" }));
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+
+    const from = todayIso();
+    const to = new Date(Date.parse(from) + 86_400_000).toISOString().slice(0, 10);
+    expect(invalidateQueries).toHaveBeenLastCalledWith({ queryKey: ["managed-usage", firstAccount, from, to] });
+    await user.click(screen.getByRole("tab", { name: "Usage" }));
+    expect(screen.getByRole("button", { name: "Period" })).toHaveTextContent("30d");
+    await user.click(screen.getByRole("tab", { name: "Managed usage" }));
+    expect(replaceSpy).toHaveBeenLastCalledWith("/acme/usage?tab=managed");
+  });
+
+  it("keeps embedding output inapplicable and counts only completed image delivery", () => {
+    managedFixtures.summary = [
+      { service_type: "llm", total_tokens: 165, input_tokens: 120, output_tokens: 45 },
+      { service_type: "embedding", total_tokens: 42, input_tokens: 42, output_tokens: null },
+    ];
+    managedFixtures.operations[firstAccount] = {
+      items: [{
+        operation_id: "00000000-0000-4000-8000-000000000004", user_id: firstAccount, service_type: "image",
+        status: "completed", delivery: "complete",
+        usage: { quality: "derived", revision: 1, image_calls: 1, requested_images: 4, returned_images: 2 },
+      }],
+    };
+    renderDashboard("tab=managed");
+    expect(screen.getByText("Input 162 · Output 45")).toBeInTheDocument();
+    const request = within(screen.getByRole("list", { name: "Recent requests" })).getByRole("listitem");
+    expect(within(request).getByText("Images requested").parentElement).toHaveTextContent(/Images requested\s*4/);
+    expect(within(request).getByText("Images returned").parentElement).toHaveTextContent(/Images returned\s*2/);
+  });
+
+  it("shows only visible workspaces and verified scenes without guessing from the open tab", () => {
+    const ws = "00000000-0000-4000-8000-000000000010";
+    managedFixtures.workspaces = [{ id: ws, name: "Team A" }];
+    managedFixtures.operations[firstAccount] = {
+      items: [
+        { attribution: "verified", workspace_id: ws, scene: "issue_run" },
+        { attribution: "declared", workspace_id: ws, scene: "automation" },
+        { attribution: "personal", workspace_id: null, scene: "unknown" },
+        { attribution: "verified", workspace_id: null, scene: "chat" },
+        { attribution: "detached", workspace_id: null, scene: "automation" },
+        { attribution: "verified", workspace_id: secondAccount, scene: "chat" },
+      ].map((scope, index) => ({
+        ...scope, user_id: firstAccount, service_type: "search",
+        operation_id: `00000000-0000-4000-8000-00000000002${index}`,
+      })),
+    };
+    const view = renderDashboard("tab=managed");
+    const requests = () => within(screen.getByRole("list", { name: "Recent requests" })).getAllByRole("listitem");
+    const rows = requests();
+    expect(rows[0]).toHaveTextContent("Workspace · Team A · Task run");
+    expect(rows[1]).toHaveTextContent("Declared workspace · Team A");
+    expect(rows[1]).not.toHaveTextContent("Automation");
+    expect(rows[2]).toHaveTextContent("Personal");
+    for (const row of rows.slice(3)) {
+      expect(row).toHaveTextContent("Workspace unavailable");
+      expect(row).not.toHaveTextContent(/Team A|Chat|Automation/);
+    }
+    managedFixtures.workspaces = [];
+    view.rerender(<DashboardHarness initialSearch="tab=managed" />);
+    expect(requests()[0]).toHaveTextContent("Workspace unavailable");
+    expect(screen.queryByText(/Team A/)).not.toBeInTheDocument();
+  });
+
+  it("distinguishes unreported counts, interrupted image delivery, and accounts", async () => {
+    managedFixtures.summary = [
+      { service_type: "llm", total_tokens: 100, input_tokens: 40, output_tokens: 60, failed_count: 1, interrupted_count: 0, pending_count: 1 },
+      { service_type: "embedding", total_tokens: null, input_tokens: 5, output_tokens: null, failed_count: 0, interrupted_count: 0, pending_count: 1 },
+    ];
+    const operationId = "00000000-0000-4000-8000-000000000003";
+    managedFixtures.operations[firstAccount] = {
+      items: [{
+        operation_id: operationId, user_id: firstAccount, service_type: "image", requested_model: "test-model",
+        accepted_at: "2026-01-01T00:01:00Z", status: "completed", delivery: "interrupted",
+        usage: { quality: "partial", revision: 1, image_calls: 13, returned_images: 2 },
+      }],
+      next_cursor: "next",
+    };
+    const user = userEvent.setup();
+    const view = renderDashboard("tab=managed");
+
+    expect(screen.getByText("Total tokens").parentElement).toHaveTextContent("Unknown");
+    expect(screen.getByText("Input 45 · Output 60")).toBeInTheDocument();
+    expect(screen.getByText("Failed").parentElement).toHaveTextContent(/Failed\s*1/);
+    expect(screen.getByText("Pending").parentElement).toHaveTextContent(/Pending\s*2/);
+    const request = within(screen.getByRole("list", { name: "Recent requests" })).getByRole("listitem");
+    expect(request).toHaveTextContent(operationId);
+    expect(request).toHaveTextContent("test-model");
+    expect(request).toHaveTextContent("Interrupted");
+    expect(within(request).queryByText("Image calls")).not.toBeInTheDocument();
+    expect(within(request).queryByText("Images returned")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    expect(fetchNextPage).toHaveBeenCalledOnce();
+
+    managedKeys.length = 0;
+    accountIdRef.current = secondAccount;
+    view.rerender(<DashboardHarness initialSearch="tab=managed" />);
+    expect(screen.queryByText(operationId)).not.toBeInTheDocument();
+    expect(managedKeys.map((key) => key[1])).toEqual([secondAccount, secondAccount]);
+  });
+});
 
 describe("DashboardPage — viewing timezone drives the query key", () => {
   beforeEach(() => {

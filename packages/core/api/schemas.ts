@@ -1101,6 +1101,7 @@ export interface AppConfigResponse {
   google_client_id?: string;
   star_login_enabled?: boolean;
   local_dashboard_enabled?: boolean;
+  ai_gateway_metering?: boolean;
   single_owner?: boolean;
   /** Whether this deployment explicitly opts in to RFC 1918 IPv4 CLI callbacks
    * (self-host LAN only; off by default so only loopback callbacks are allowed). */
@@ -1431,6 +1432,8 @@ export const EMPTY_REFRESH_SESSION_RESPONSE: RefreshSessionResponse = {
   check_again_in_seconds: 0,
 };
 
+export { ManagedUsageOperationsSchema, ManagedUsageSummarySchema } from "./managed-usage-schemas";
+
 export const AppConfigSchema = z.object({
   cdn_domain: z.string().default(""),
   attachment_public_url: OptionalStringSchema,
@@ -1439,6 +1442,7 @@ export const AppConfigSchema = z.object({
   google_client_id: OptionalStringSchema,
   star_login_enabled: BooleanWithDefaultSchema(false),
   local_dashboard_enabled: BooleanWithDefaultSchema(false),
+  ai_gateway_metering: BooleanWithDefaultSchema(false),
   single_owner: BooleanWithDefaultSchema(false),
   allow_private_cli_callback: BooleanWithDefaultSchema(false).optional(),
   posthog_key: OptionalStringSchema,
@@ -1470,6 +1474,7 @@ export const EMPTY_APP_CONFIG: AppConfigResponse = {
   google_client_id: "",
   star_login_enabled: false,
   local_dashboard_enabled: false,
+  ai_gateway_metering: false,
   single_owner: false,
   allow_private_cli_callback: false,
   daemon_server_url: "",

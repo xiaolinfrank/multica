@@ -13,7 +13,13 @@ import (
 // Chat tasks belong to their creator; other tasks use agent VIEW permissions,
 // independently of INVOKE or cancellation eligibility.
 func (h *Handler) loadTaskForRead(w http.ResponseWriter, r *http.Request) (db.AgentTaskQueue, string, bool) {
-	taskID, ok := parseUUIDOrBadRequest(w, chi.URLParam(r, "taskId"), "task_id")
+	return h.loadTaskForReadInWorkspace(w, r, chi.URLParam(r, "taskId"), ctxWorkspaceID(r.Context()))
+}
+
+// The managed gateway also checks run visibility, using the explicit workspace
+// whose membership it verified on its account-scoped route.
+func (h *Handler) loadTaskForReadInWorkspace(w http.ResponseWriter, r *http.Request, rawTaskID, workspaceID string) (db.AgentTaskQueue, string, bool) {
+	taskID, ok := parseUUIDOrBadRequest(w, rawTaskID, "task_id")
 	if !ok {
 		return db.AgentTaskQueue{}, "", false
 	}
@@ -21,7 +27,6 @@ func (h *Handler) loadTaskForRead(w http.ResponseWriter, r *http.Request) (db.Ag
 	if !ok {
 		return db.AgentTaskQueue{}, "", false
 	}
-	workspaceID := ctxWorkspaceID(r.Context())
 	workspace, ok := parseUUIDOrBadRequest(w, workspaceID, "workspace_id")
 	if !ok {
 		return db.AgentTaskQueue{}, "", false

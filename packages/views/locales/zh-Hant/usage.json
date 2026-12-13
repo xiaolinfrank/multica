@@ -1,6 +1,67 @@
 {
   "title": "統計",
   "tab_usage": "用量",
+  "managed": {
+    "labels": {
+      "tab": "代管用量",
+      "scope_note": "這裡彙整你在所有工作區和個人情境中的代管用量，每天從 UTC 00:00 開始統計。",
+      "pending_note": "用量確認前，待確認數可能與其他狀態的計數重疊。",
+      "total_tokens": "Token 總數",
+      "input_tokens": "輸入 Token",
+      "output_tokens": "輸出 Token",
+      "successful_search_calls": "成功的搜尋呼叫",
+      "image_calls": "影像呼叫",
+      "requested_images": "要求張數",
+      "cache_read": "快取讀取",
+      "cache_write": "快取寫入",
+      "reasoning": "推理 Token",
+      "returned_images": "傳回的影像",
+      "results": "結果",
+      "unknown": "未知",
+      "unknown_time": "時間未知",
+      "recent_requests": "近期請求",
+      "operation_id": "操作 ID",
+      "load_more": "載入更多"
+    },
+    "state": {
+      "loading_summary": "正在載入用量摘要...",
+      "summary_error": "無法載入用量摘要，請重新整理後再試。",
+      "empty_summary": "這段期間沒有代管用量。",
+      "loading_requests": "正在載入請求...",
+      "requests_error": "無法載入請求，請重新整理後再試。",
+      "empty_requests": "這段期間沒有請求。",
+      "archived_requests": "這段期間內部分日期的請求詳細資料無法取得。"
+    },
+    "status": {
+      "completed": "已完成",
+      "failed": "失敗",
+      "interrupted": "中斷",
+      "in_progress": "進行中",
+      "pending": "待確認",
+      "unknown": "狀態未知"
+    },
+    "service": {
+      "llm": "語言模型",
+      "embedding": "向量嵌入",
+      "search": "搜尋",
+      "image": "影像",
+      "unknown": "服務未知"
+    },
+    "attribution": {
+      "personal": "個人",
+      "declared": "指定工作區 · {{name}}",
+      "verified": "工作區 · {{name}}",
+      "unavailable": "工作區無法檢視"
+    },
+    "scene": {
+      "chat": "對話",
+      "issue_run": "任務執行",
+      "automation": "自動化",
+      "star_chat": "星舵對話",
+      "settings_test": "設定測試",
+      "direct": "直接呼叫"
+    }
+  },
   "header": {
     "timezone_and_updated": "{{tz}} · 更新於 {{time}}",
     "refresh": "重新整理"

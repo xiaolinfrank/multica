@@ -33,6 +33,8 @@ import {
 } from "./managed-capabilities";
 import { renderSetupPageHtml } from "./setup-page";
 
+const USAGE_METERING = { enabled: true, idempotency: true, retryWindowSeconds: 604_800 };
+
 let workDir: string;
 
 beforeEach(async () => {
@@ -167,6 +169,26 @@ describe("managed voice capabilities", () => {
 });
 
 describe("fetchManagedCapabilitiesConfig & offline cache", () => {
+  it("parses bounded metering metadata without changing legacy capabilities", () => {
+    const config = sampleServerConfig();
+    const legacy = parseManagedCapabilitiesServerConfig(config);
+    expect(legacy).not.toHaveProperty("usageMetering");
+    for (const usageMetering of [
+      null,
+      { ...USAGE_METERING, enabled: "true" },
+      { ...USAGE_METERING, idempotency: 1 },
+      ...[undefined, "604800", 0, -1, 0.5, Infinity, Number.MAX_SAFE_INTEGER + 1].map((retryWindowSeconds) => ({
+        ...USAGE_METERING, retryWindowSeconds,
+      })),
+    ]) {
+      expect(parseManagedCapabilitiesServerConfig({ ...config, usageMetering })).toEqual(legacy);
+    }
+    expect(parseManagedCapabilitiesServerConfig({ ...config, usageMetering: { ...USAGE_METERING, extra: "ignored" } }))
+      .toEqual({ ...legacy, usageMetering: USAGE_METERING });
+    const disabled = { ...USAGE_METERING, enabled: false, idempotency: false };
+    expect(parseManagedCapabilitiesServerConfig({ ...config, usageMetering: disabled })?.usageMetering).toEqual(disabled);
+  });
+
   it("defaults missing image and search metadata from legacy servers", () => {
     const server = sampleServerConfig();
     const legacySearch = { enabled: true, provider: "managed" };
@@ -256,7 +278,7 @@ describe("fetchManagedCapabilitiesConfig & offline cache", () => {
 
   it("writes 0600 non-secret cache and reads it back only for the matching serverUrl", async () => {
     const userDataDir = join(workDir, "userData");
-    const server = sampleServerConfig();
+    const server = sampleServerConfig({ usageMetering: USAGE_METERING });
     await writeManagedCapabilitiesCache(userDataDir, {
       schemaVersion: 1,
       serverUrl: "https://bayclaw.example.com/",
@@ -284,6 +306,81 @@ describe("fetchManagedCapabilitiesConfig & offline cache", () => {
 });
 
 describe("applyManagedCapabilitiesToOpenClawConfig", () => {
+  it("opts in only compatible registered plugins and removes the field on rollback, disable, or BYOK", async () => {
+    const starDataDir = join(workDir, "star-data");
+    const runtimeRoot = join(workDir, "star-runtime");
+    const release = join(runtimeRoot, "releases", "test-current");
+    const searchId = "helixhelm-managed-search";
+    const imageId = "helixhelm-managed-image";
+    const searchDir = join(release, "application", "native-plugins", searchId);
+    const imageDir = join(release, "application", "native-plugins", imageId);
+    const configFile = await seedOpenClawConfig(starDataDir, {
+      plugins: { load: { paths: [searchDir, imageDir] } },
+    });
+    const writeManifest = async (dir: string, id: string, capability: string, supportsMetering: boolean) => {
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "openclaw.plugin.json"), JSON.stringify({
+        id,
+        configSchema: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            [capability]: {
+              type: "object",
+              additionalProperties: false,
+              properties: { ...(supportsMetering ? { usageMetering: { type: "boolean" } } : {}) },
+            },
+          },
+        },
+      }));
+    };
+    await writeManifest(searchDir, searchId, "webSearch", true);
+    await writeManifest(imageDir, imageId, "imageGen", false);
+    const selectRelease = (runtimeDir: string) => writeFile(join(runtimeRoot, "current.json"), JSON.stringify({ schemaVersion: 1, runtimeDir }));
+    await selectRelease(release);
+    const options = {
+      starDataDir,
+      modes: { llm: "byok", embedding: "byok", webSearch: "managed", imageGen: "managed" } satisfies StarCapabilitiesConfig,
+      aiProxyPort: 12345,
+      localAiToken: "test-local-token",
+      signedIn: true,
+      server: sampleServerConfig({ usageMetering: USAGE_METERING }),
+    };
+    const readEntries = async () => JSON.parse(await readFile(configFile, "utf8")).plugins.entries;
+    await applyManagedCapabilitiesToOpenClawConfig(options);
+    expect(await readEntries()).toHaveProperty([searchId, "config", "webSearch", "usageMetering"], true);
+    expect(await readEntries()).not.toHaveProperty([imageId, "config", "imageGen", "usageMetering"]);
+
+    await writeManifest(imageDir, imageId, "imageGen", true);
+    await applyManagedCapabilitiesToOpenClawConfig(options);
+    expect(await readEntries()).toHaveProperty([imageId, "config", "imageGen", "usageMetering"], true);
+
+    const expectNoMetering = async () => {
+      const entries = await readEntries();
+      expect(entries).not.toHaveProperty([searchId, "config", "webSearch", "usageMetering"]);
+      expect(entries).not.toHaveProperty([imageId, "config", "imageGen", "usageMetering"]);
+      return entries;
+    };
+    await selectRelease(join(runtimeRoot, "releases", "test-rollback"));
+    await applyManagedCapabilitiesToOpenClawConfig(options);
+    await expectNoMetering();
+
+    await selectRelease(release);
+    for (const server of [
+      sampleServerConfig(),
+      sampleServerConfig({ usageMetering: { ...USAGE_METERING, enabled: false } }),
+      sampleServerConfig({ usageMetering: { ...USAGE_METERING, idempotency: false } }),
+    ]) {
+      await applyManagedCapabilitiesToOpenClawConfig(options);
+      await applyManagedCapabilitiesToOpenClawConfig({ ...options, server });
+      await expectNoMetering();
+    }
+
+    await applyManagedCapabilitiesToOpenClawConfig(options);
+    await applyManagedCapabilitiesToOpenClawConfig({ ...options, modes: { ...options.modes, webSearch: "byok", imageGen: "byok" } });
+    expect(await expectNoMetering()).toMatchObject({ [searchId]: { enabled: false }, [imageId]: { enabled: false } });
+  });
+
   it("preserves all BYOK providers & helixhelm-aliyun-search, switches into managed, and restores pointers on BYOK", async () => {
     const starDataDir = join(workDir, "star-data");
     const initialConfig = {

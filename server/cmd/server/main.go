@@ -950,6 +950,11 @@ func main() {
 	// logging them on the tick that fails and retrying on the next
 	// cycle, so a temporary outage does not crash the server.
 	schedulerMgr := scheduler.NewManager(pool, scheduler.Options{})
+	if h.AIGateway != nil && h.AIGateway.Config.Enabled && h.AIGateway.Config.Metering.Active() {
+		if err := schedulerMgr.Register(scheduler.GatewayUsageJob(pool, h.AIGateway.Config.Metering.VerifiedRetentionDir)); err != nil {
+			slog.Warn("scheduler: failed to register managed usage rollup", "error", err)
+		}
+	}
 	if err := schedulerMgr.Register(scheduler.TaskUsageHourlyJob(pool)); err != nil {
 		slog.Warn("scheduler: failed to register task_usage_hourly rollup job", "error", err)
 	}

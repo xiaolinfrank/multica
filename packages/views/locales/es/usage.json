@@ -1,6 +1,67 @@
 {
   "title": "Analítica",
   "tab_usage": "Uso",
+  "managed": {
+    "labels": {
+      "tab": "Uso de servicios gestionados",
+      "scope_note": "Tus totales de servicios gestionados incluyen tus solicitudes personales y las de todos los espacios de trabajo. Cada día empieza a las 00:00 UTC.",
+      "pending_note": "Una solicitud puede figurar en varios recuentos mientras se confirma el uso.",
+      "total_tokens": "Total de tokens",
+      "input_tokens": "Tokens de entrada",
+      "output_tokens": "Tokens de salida",
+      "successful_search_calls": "Búsquedas exitosas",
+      "image_calls": "Llamadas de imagen",
+      "requested_images": "Imágenes solicitadas",
+      "cache_read": "Lecturas de caché",
+      "cache_write": "Escrituras de caché",
+      "reasoning": "Tokens de razonamiento",
+      "returned_images": "Imágenes devueltas",
+      "results": "Resultados",
+      "unknown": "Desconocido",
+      "unknown_time": "Hora desconocida",
+      "recent_requests": "Solicitudes recientes",
+      "operation_id": "ID de la operación",
+      "load_more": "Cargar más"
+    },
+    "state": {
+      "loading_summary": "Cargando resumen de uso...",
+      "summary_error": "No se pudo cargar el resumen de uso. Actualiza para volver a intentarlo.",
+      "empty_summary": "No hay uso de servicios gestionados en este periodo.",
+      "loading_requests": "Cargando solicitudes...",
+      "requests_error": "No se pudieron cargar las solicitudes. Actualiza para volver a intentarlo.",
+      "empty_requests": "No hay solicitudes en este periodo.",
+      "archived_requests": "Los detalles de las solicitudes no están disponibles para algunas fechas de este periodo."
+    },
+    "status": {
+      "completed": "Completado",
+      "failed": "Fallido",
+      "interrupted": "Interrumpido",
+      "in_progress": "En curso",
+      "pending": "Pendiente",
+      "unknown": "Estado desconocido"
+    },
+    "service": {
+      "llm": "Modelo de lenguaje",
+      "embedding": "Representación vectorial",
+      "search": "Búsqueda",
+      "image": "Imagen",
+      "unknown": "Servicio desconocido"
+    },
+    "attribution": {
+      "personal": "Personal",
+      "declared": "Espacio de trabajo declarado · {{name}}",
+      "verified": "Espacio de trabajo · {{name}}",
+      "unavailable": "Espacio de trabajo no disponible"
+    },
+    "scene": {
+      "chat": "Chat",
+      "issue_run": "Ejecución de tarea",
+      "automation": "Automatización",
+      "star_chat": "Chat de 星舵",
+      "settings_test": "Prueba desde la configuración",
+      "direct": "Llamada directa"
+    }
+  },
   "header": {
     "timezone_and_updated": "{{tz}} · actualizado {{time}}",
     "refresh": "Actualizar"

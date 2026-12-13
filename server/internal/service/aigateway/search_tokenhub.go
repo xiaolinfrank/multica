@@ -18,7 +18,7 @@ type tokenHubCitation struct {
 	End   int    `json:"end_index"`
 }
 
-func (c *SearchClient) searchTencentTokenHub(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
+func (c *searchRoute) searchTencentTokenHub(ctx context.Context, query string, count int) ([]rawSearchItem, error) {
 	endpoint, apiKey := c.cfg.EffectiveSearchEndpoint(), c.cfg.EffectiveSearchAPIKey()
 	if endpoint == "" || apiKey == "" {
 		return nil, &SearchError{http.StatusServiceUnavailable, "search_not_configured", "tencent-tokenhub search provider is not configured"}
@@ -33,15 +33,16 @@ func (c *SearchClient) searchTencentTokenHub(ctx context.Context, query string, 
 		"reasoning":         map[string]any{"effort": "low"},
 		"max_output_tokens": 1200,
 	}
-	body, err := c.postJSON(ctx, endpoint, payload, map[string]string{"Authorization": "Bearer " + apiKey})
-	if err != nil {
-		return nil, err
-	}
+	return c.postJSON(ctx, endpoint, payload, map[string]string{"Authorization": "Bearer " + apiKey}, c.decodeTokenHubSearch)
+}
+
+func (c *searchRoute) decodeTokenHubSearch(body []byte) ([]rawSearchItem, error) {
 	var parsed struct {
 		Error *struct {
 			Message string `json:"message"`
 			Code    any    `json:"code"`
 		} `json:"error"`
+		Model  json.RawMessage `json:"model"`
 		Output []struct {
 			Type    string `json:"type"`
 			Content []struct {
@@ -60,6 +61,12 @@ func (c *SearchClient) searchTencentTokenHub(ctx context.Context, query string, 
 	}
 	if json.Unmarshal(body, &parsed) != nil {
 		return nil, invalidSearchReply()
+	}
+	if c.actualModel == "" {
+		var model string
+		if json.Unmarshal(parsed.Model, &model) == nil && validUsageIdentifier(model) {
+			c.actualModel = model
+		}
 	}
 	if parsed.Error != nil {
 		return nil, classifySearchFailure(0, parsed.Error.Message)

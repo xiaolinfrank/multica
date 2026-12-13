@@ -110,8 +110,9 @@ export interface DashboardHistoryLimitState {
   maxDays: number | null;
 }
 
-export function useDashboardHistoryLimit(wsId: string): DashboardHistoryLimitState {
-  const features = useQuery(workspaceFeaturesOptions(wsId));
+export function useDashboardHistoryLimit(wsId: string, active = true): DashboardHistoryLimitState {
+  const featureOptions = workspaceFeaturesOptions(wsId);
+  const features = useQuery({ ...featureOptions, enabled: active && featureOptions.enabled });
   const observed = useQuery<ObservedDashboardHistoryLimit>({
     queryKey: dashboardHistoryObservedKey(wsId),
     queryFn: skipToken,

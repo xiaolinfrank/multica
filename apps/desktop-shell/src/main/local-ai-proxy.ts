@@ -50,6 +50,8 @@ export const DEFAULT_LOCAL_AI_ENDPOINTS: LocalAiProxyEndpoints = {
 export const DEFAULT_IMAGE_TIMEOUT_MS = 180_000;
 export const DEFAULT_LLM_HEADER_TIMEOUT_MS = 300_000;
 export const DEFAULT_SEARCH_HEADER_TIMEOUT_MS = 30_000;
+const DEFAULT_OPERATION_TIMEOUT_MS = 10_000;
+const USAGE_OPERATION_PATH = /^\/usage\/me\/operations\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 export interface LocalAiProxyUpstreamConfig {
   serverUrl: string;
@@ -74,7 +76,7 @@ export interface LocalAiProxyOptions {
   createConnection?: http.ClientRequestArgs["createConnection"];
   /** Timeout for establishing the upstream connection, including TLS. */
   upstreamConnectTimeoutMs?: number;
-  /** Overrides the upstream response header timeout for routes other than image writes. */
+  /** Overrides the timeout for operation lookups and response headers on other non-image routes. */
   upstreamResponseHeaderTimeoutMs?: number;
   /** Timeout for upstream response headers on image generation and edits. */
   upstreamImageTimeoutMs?: number;
@@ -243,12 +245,14 @@ function writeJsonError(
   res.end(payload);
 }
 
+type UpstreamTimeoutKind = "llm" | "search" | "image" | "operation";
+
 function resolveUpstreamTarget(
   method: string,
   rawUrl: string | undefined,
   serverUrl: string,
   endpoints: LocalAiProxyEndpoints,
-): { url: string; pathname: string; timeoutKind: "llm" | "search" | "image" } | null {
+): { url: string; pathname: string; timeoutKind: UpstreamTimeoutKind } | null {
   let pathname: string;
   try {
     const parsed = new URL(rawUrl || "/", "http://127.0.0.1");
@@ -259,10 +263,14 @@ function resolveUpstreamTarget(
 
   const upperMethod = method.toUpperCase();
   const base = serverUrl.replace(/\/+$/, "");
-  const target = (path: string, timeoutKind: "llm" | "search" | "image" = "llm") => ({
+  const target = (path: string, timeoutKind: UpstreamTimeoutKind = "llm") => ({
     url: `${base}${path}`, pathname, timeoutKind,
   });
 
+  // Match the original request target so normalization cannot admit aliases or queries.
+  if (method === "GET" && rawUrl === pathname && USAGE_OPERATION_PATH.test(pathname)) {
+    return target(`/api/ai${pathname}`, "operation");
+  }
   if (upperMethod === "GET" && pathname === "/v1/models") {
     return target(`${endpoints.llmBasePath}/models`);
   }
@@ -318,7 +326,8 @@ function resolveUpstreamTarget(
  *   as the local client disconnects.
  */
 export class LocalAiProxy {
-  private readonly localToken: string;
+  private localToken: string;
+  private rotateOnNextLogin = false;
   private readonly defaultCaCertPath: string | null;
   private readonly defaultAgent?: http.Agent | https.Agent;
   private readonly defaultCreateConnection?: http.ClientRequestArgs["createConnection"];
@@ -454,10 +463,18 @@ export class LocalAiProxy {
     const normalized = typeof pat === "string" ? pat.trim() : "";
     const nextPat = normalized ? normalized : null;
     const prevPat = this.pat;
+    const switching = prevPat !== null && prevPat !== nextPat && options?.abortInFlight !== false;
+    // Old task configs and local tool caches must not follow the proxy to a
+    // different account. A same-user credential renewal keeps its local key.
+    if (nextPat !== null && (switching || this.rotateOnNextLogin)) {
+      this.localToken = randomBytes(32).toString("hex");
+      this.rotateOnNextLogin = false;
+    }
+    if (prevPat !== null && nextPat === null) this.rotateOnNextLogin = true;
     this.pat = nextPat;
     // Immediately abort in-flight upstream streams on logout or account switch
     // so tokens cannot continue streaming after credentials are revoked.
-    if (nextPat === null || (prevPat !== null && prevPat !== nextPat && options?.abortInFlight !== false)) {
+    if (nextPat === null || switching) {
       for (const upstreamReq of this.inFlightUpstream) {
         upstreamReq.destroy();
       }
@@ -635,11 +652,14 @@ export class LocalAiProxy {
     const startedAt = performance.now();
     let finished = false;
     let headersReceived = false;
-    let headerTimer: ReturnType<typeof setTimeout> | undefined;
+    let responseTimer: ReturnType<typeof setTimeout> | undefined;
+    const operationLookup = target.timeoutKind === "operation";
+    const defaultResponseTimeoutMs = operationLookup
+      ? DEFAULT_OPERATION_TIMEOUT_MS
+      : target.timeoutKind === "search" ? DEFAULT_SEARCH_HEADER_TIMEOUT_MS : DEFAULT_LLM_HEADER_TIMEOUT_MS;
     const headerTimeoutMs = target.timeoutKind === "image"
       ? this.upstreamImageTimeoutMs
-      : this.upstreamResponseHeaderTimeoutMs ??
-        (target.timeoutKind === "search" ? DEFAULT_SEARCH_HEADER_TIMEOUT_MS : DEFAULT_LLM_HEADER_TIMEOUT_MS);
+      : this.upstreamResponseHeaderTimeoutMs ?? defaultResponseTimeoutMs;
     let timeoutMessage: string | undefined;
     const timeOut = (message: string): void => {
       timeoutMessage = message;
@@ -650,7 +670,7 @@ export class LocalAiProxy {
 
     const clearTimers = (): void => {
       clearTimeout(connectTimer);
-      clearTimeout(headerTimer);
+      clearTimeout(responseTimer);
     };
 
     const warnUpstream = (message: string, code?: string): void => {
@@ -679,8 +699,10 @@ export class LocalAiProxy {
     const onConnected = (): void => {
       if (upstreamReq.destroyed || finished || headersReceived) return;
       clearTimeout(connectTimer);
-      headerTimer = setTimeout(() => timeOut("Upstream response headers timed out"), headerTimeoutMs);
-      headerTimer.unref();
+      responseTimer = setTimeout(() => {
+        timeOut(headersReceived ? "Upstream response timed out" : "Upstream response headers timed out");
+      }, headerTimeoutMs);
+      responseTimer.unref();
     };
     upstreamReq.setTimeout(0);
     upstreamReq.once("socket", (socket: Socket) => {
@@ -707,7 +729,8 @@ export class LocalAiProxy {
 
     upstreamReq.on("response", (upstreamRes) => {
       headersReceived = true;
-      clearTimers();
+      // Operation lookups are bounded through the body. Streaming routes only time out headers.
+      if (!operationLookup) clearTimers();
 
       if (clientRes.destroyed || clientRes.writableEnded) {
         upstreamRes.destroy();

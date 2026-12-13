@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/multica-ai/multica/server/internal/service/aigateway"
+	"github.com/multica-ai/multica/server/internal/service/aimeter"
 )
 
 const geminiMaxReferences = 5
@@ -52,8 +53,8 @@ func sendGeminiImage(ctx context.Context, svc *aigateway.Service, request gatewa
 		return invalidGatewayImageFields()
 	}
 	endpoint := strings.TrimRight(target.BaseURL, "/") + "/models/" + url.PathEscape(target.UpstreamModel) + ":generateContent"
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	type attempt struct {
 		index  int
 		image  gatewayImageReference
@@ -62,26 +63,45 @@ func sendGeminiImage(ctx context.Context, svc *aigateway.Service, request gatewa
 	// Gemini image models generate one image per call. Keep the call index so
 	// completion order does not affect the order of the returned images.
 	responses := make(chan attempt, count)
+	spec := aimeter.ImageSpec{Count: aimeter.Count(1)}
+	if imageConfig != nil {
+		spec.AspectRatio, spec.Resolution = imageConfig.AspectRatio, imageConfig.ImageSize
+	}
 	for index := range count {
 		go func() {
-			image, result := generateGeminiImage(ctx, svc, endpoint, target.APIKey, payload)
+			image, result := generateGeminiImage(ctx, svc, endpoint, request, target, index+1, spec, payload)
 			responses <- attempt{index, image, result}
 		}()
 	}
 	images := make([]gatewayImageReference, count)
 	var decodedBytes, base64Bytes int
+	var failure gatewayImageResult
 	for range count {
 		response := <-responses
+		if response.result.failure.Code == "metering_unavailable" {
+			failure = response.result
+			cancel(errImageFanoutStopped)
+		}
+		if failure.failure.Code != "" {
+			continue
+		}
 		if response.result.failure.Code != "" {
-			return response.result
+			failure = response.result
+			cancel(errImageFanoutStopped)
+			continue
 		}
 		decodedBytes += len(response.image.data)
 		base64Bytes += base64.StdEncoding.EncodedLen(len(response.image.data))
 		// Each base64 value appears twice in the normalized response.
 		if decodedBytes > tokenHubMaxImageBytes || 2*base64Bytes > aiGatewayMaxImageResponseBytes {
-			return geminiImageResponseTooLarge()
+			failure = geminiImageResponseTooLarge()
+			cancel(errImageFanoutStopped)
+			continue
 		}
 		images[response.index] = response.image
+	}
+	if failure.failure.Code != "" {
+		return failure
 	}
 	type imageItem struct {
 		Base64       string `json:"b64_json"`
@@ -100,7 +120,8 @@ func sendGeminiImage(ctx context.Context, svc *aigateway.Service, request gatewa
 	if err != nil || len(body) > aiGatewayMaxImageResponseBytes {
 		return geminiImageResponseTooLarge()
 	}
-	return gatewayImageResult{status: http.StatusOK, contentType: "application/json", body: body}
+	return gatewayImageResult{status: http.StatusOK, contentType: "application/json", body: body,
+		images: imageOutputEvidence{count: count, quality: "derived"}}
 }
 
 func geminiImageInput(request gatewayImageRequest) ([]geminiImagePart, *geminiImageConfig, int, bool) {
@@ -235,28 +256,32 @@ func mapGeminiImageConfig(fields map[string]string) *geminiImageConfig {
 	return &config
 }
 
-func generateGeminiImage(ctx context.Context, svc *aigateway.Service, endpoint, key string, payload []byte) (gatewayImageReference, gatewayImageResult) {
+func generateGeminiImage(ctx context.Context, svc *aigateway.Service, endpoint string, request gatewayImageRequest, target aigateway.ImageTarget, part int, spec aimeter.ImageSpec, payload []byte) (gatewayImageReference, gatewayImageResult) {
 	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return gatewayImageReference{}, imageTransportFailure(err, false)
 	}
 	upstream.Header.Set("Content-Type", "application/json")
 	upstream.Header.Set("Accept", "application/json")
-	if key != "" {
-		upstream.Header.Set("x-goog-api-key", key)
+	if target.APIKey != "" {
+		upstream.Header.Set("x-goog-api-key", target.APIKey)
 	}
-	result := doGatewayImageRequest(svc, upstream)
-	if result.failure.Code != "" {
-		return gatewayImageReference{}, result
-	}
-	if image, ok := extractGeminiImage(result.body); ok {
-		return image, gatewayImageResult{}
-	}
-	return gatewayImageReference{}, imageFailure(http.StatusBadGateway, "image_upstream_error", "upstream image service returned an invalid image response", true)
+	var image gatewayImageReference
+	result := dispatchGatewayImage(svc, upstream, request, target, part, spec, func(result *gatewayImageResult) imageOutputEvidence {
+		var evidence imageOutputEvidence
+		image, evidence, result.usage = extractGeminiImage(result.body)
+		if evidence.count == 0 {
+			failure := imageFailure(http.StatusBadGateway, "image_upstream_error", "upstream image service returned an invalid image response", true)
+			result.status, result.failure, result.retryable = failure.status, failure.failure, failure.retryable
+		}
+		return evidence
+	})
+	result.body = nil
+	return image, result
 }
 
-func extractGeminiImage(body []byte) (gatewayImageReference, bool) {
-	var reply struct {
+func extractGeminiImage(body []byte) (gatewayImageReference, imageOutputEvidence, aigateway.UsageReport) {
+	var reply *struct {
 		Candidates []struct {
 			Content struct {
 				Parts []struct {
@@ -268,10 +293,15 @@ func extractGeminiImage(body []byte) (gatewayImageReference, bool) {
 				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
+		Usage       boundedImageUsage `json:"usage"`
+		NativeUsage boundedImageUsage `json:"usageMetadata"`
+		Error       imageErrorPresent `json:"error"`
 	}
-	if json.Unmarshal(body, &reply) != nil {
-		return gatewayImageReference{}, false
+	if json.Unmarshal(body, &reply) != nil || reply == nil {
+		return gatewayImageReference{}, imageOutputEvidence{}, aigateway.UsageReport{}
 	}
+	usage := geminiImageUsage(reply.Usage, reply.NativeUsage)
+	invalidImage := false
 	for _, candidate := range reply.Candidates {
 		for _, part := range candidate.Content.Parts {
 			inline := part.InlineData
@@ -291,11 +321,52 @@ func extractGeminiImage(body []byte) (gatewayImageReference, bool) {
 			data, err := base64.StdEncoding.DecodeString(encoded)
 			mediaType, _, ok := tokenHubImageMediaType("", data)
 			if err == nil && ok && len(data) <= tokenHubMaxImageBytes {
-				return gatewayImageReference{mediaType, data}, true
+				return gatewayImageReference{mediaType, data}, imageOutputEvidence{count: 1, quality: "derived"}, usage
 			}
+			invalidImage = true
 		}
 	}
-	return gatewayImageReference{}, false
+	if bool(reply.Error) || (!invalidImage && reply.Candidates != nil) {
+		return gatewayImageReference{}, imageOutputEvidence{quality: "unavailable"}, usage
+	}
+	return gatewayImageReference{}, imageOutputEvidence{}, usage
+}
+
+func geminiImageUsage(standard, native boundedImageUsage) aigateway.UsageReport {
+	if len(standard) > 0 || len(native) == 0 {
+		return standard.report()
+	}
+	var metadata map[string]json.RawMessage
+	if json.Unmarshal(native, &metadata) != nil {
+		return aigateway.UsageReport{}
+	}
+	usage := make(map[string]json.RawMessage)
+	for source, target := range map[string]string{
+		"promptTokenCount": "input_tokens", "candidatesTokenCount": "output_tokens",
+		"totalTokenCount": "total_tokens", "thoughtsTokenCount": "reasoning_tokens",
+		"cachedContentTokenCount": "cache_read_input_tokens",
+	} {
+		if value := metadata[source]; value != nil {
+			usage[target] = value
+		}
+	}
+	// Gemini candidate tokens exclude thoughts, whereas the common report's
+	// output count includes reasoning tokens.
+	var candidates, thoughts int64
+	if json.Unmarshal(usage["output_tokens"], &candidates) == nil && json.Unmarshal(usage["reasoning_tokens"], &thoughts) == nil &&
+		candidates >= 0 && thoughts >= 0 && thoughts <= math.MaxInt64-candidates {
+		usage["output_tokens"] = strconv.AppendInt(nil, candidates+thoughts, 10)
+	}
+	if cache := usage["cache_read_input_tokens"]; cache != nil {
+		// Gemini already includes cached content in its prompt token count.
+		usage["input_tokens_details"], _ = json.Marshal(map[string]json.RawMessage{"cached_tokens": cache})
+		delete(usage, "cache_read_input_tokens")
+	}
+	encoded, err := json.Marshal(usage)
+	if err != nil {
+		return aigateway.UsageReport{}
+	}
+	return boundedImageUsage(encoded).report()
 }
 
 func geminiImageResponseTooLarge() gatewayImageResult {

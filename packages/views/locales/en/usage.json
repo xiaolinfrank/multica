@@ -1,6 +1,67 @@
 {
   "title": "Analytics",
   "tab_usage": "Usage",
+  "managed": {
+    "labels": {
+      "tab": "Managed usage",
+      "scope_note": "Your managed service totals include personal requests and requests from all workspaces. Each day starts at 00:00 UTC.",
+      "pending_note": "Pending can overlap other statuses while usage is being confirmed.",
+      "total_tokens": "Total tokens",
+      "input_tokens": "Input tokens",
+      "output_tokens": "Output tokens",
+      "successful_search_calls": "Successful search calls",
+      "image_calls": "Image calls",
+      "requested_images": "Images requested",
+      "cache_read": "Cached input",
+      "cache_write": "Cache writes",
+      "reasoning": "Reasoning tokens",
+      "returned_images": "Images returned",
+      "results": "Results",
+      "unknown": "Unknown",
+      "unknown_time": "Time unknown",
+      "recent_requests": "Recent requests",
+      "operation_id": "Operation ID",
+      "load_more": "Load more"
+    },
+    "state": {
+      "loading_summary": "Loading usage summary...",
+      "summary_error": "Couldn't load the usage summary. Try refreshing.",
+      "empty_summary": "No managed usage in this period.",
+      "loading_requests": "Loading requests...",
+      "requests_error": "Couldn't load requests. Try refreshing.",
+      "empty_requests": "No requests in this period.",
+      "archived_requests": "Request details are unavailable for some dates in this period."
+    },
+    "status": {
+      "completed": "Completed",
+      "failed": "Failed",
+      "interrupted": "Interrupted",
+      "in_progress": "In progress",
+      "pending": "Pending",
+      "unknown": "Unknown status"
+    },
+    "service": {
+      "llm": "Language model",
+      "embedding": "Embedding",
+      "search": "Search",
+      "image": "Image",
+      "unknown": "Unknown service"
+    },
+    "attribution": {
+      "personal": "Personal",
+      "declared": "Declared workspace · {{name}}",
+      "verified": "Workspace · {{name}}",
+      "unavailable": "Workspace unavailable"
+    },
+    "scene": {
+      "chat": "Chat",
+      "issue_run": "Task run",
+      "automation": "Automation",
+      "star_chat": "Star chat",
+      "settings_test": "Settings test",
+      "direct": "Direct call"
+    }
+  },
   "header": {
     "timezone_and_updated": "{{tz}} · updated {{time}}",
     "refresh": "Refresh"

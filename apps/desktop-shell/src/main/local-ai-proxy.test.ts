@@ -5,6 +5,14 @@ import net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalAiProxy } from "./local-ai-proxy";
 
+const OPERATION_ID = "c78ffe11-6c04-4d7a-b8f5-3ae6d1ccd613";
+const OPERATION_PATH = `/usage/me/operations/${OPERATION_ID}`;
+const METERING_HEADERS = {
+  "idempotency-key": "a0f5ecd3-e7c8-49f7-90a4-1622468e99bf",
+  "x-workspace-id": "e95536fc-4ec8-4504-be45-a57f404dc44e",
+  "x-bayclaw-usage-context": "opaque.signed.context",
+};
+
 interface RecordedUpstreamRequest {
   method: string;
   url: string;
@@ -68,6 +76,7 @@ function httpJsonRequest(
     method: string;
     headers?: Record<string, string>;
     body?: string | Buffer;
+    requestTarget?: string;
   },
 ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
@@ -76,7 +85,7 @@ function httpJsonRequest(
       {
         hostname: parsed.hostname,
         port: parsed.port,
-        path: `${parsed.pathname}${parsed.search}`,
+        path: options.requestTarget ?? `${parsed.pathname}${parsed.search}`,
         method: options.method,
         headers: options.headers,
       },
@@ -320,6 +329,142 @@ describe("LocalAiProxy", () => {
     expect(wrongMethod.status).toBe(404);
   });
 
+  it("proxies only an exact authenticated operation lookup and preserves upstream responses", async () => {
+    let status = 200;
+    const upstream = await startMockUpstream((_req, res) => {
+      res.writeHead(status, { "content-type": "application/json", "x-bayclaw-operation-id": OPERATION_ID });
+      res.end(status === 200 ? JSON.stringify({ id: OPERATION_ID }) : '{"error":{"code":"not_found"}}');
+    });
+    cleanups.push(upstream.close);
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    const base = proxy.getBaseUrl()!;
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    const headers = { Authorization: `Bearer ${proxy.getLocalToken()}`, "x-workspace-id": METERING_HEADERS["x-workspace-id"] };
+    expect((await httpJsonRequest(base, { method: "GET", requestTarget: OPERATION_PATH })).status).toBe(401);
+    expect(await httpJsonRequest(base, { method: "GET", headers, requestTarget: OPERATION_PATH })).toMatchObject({
+      status: 401, body: expect.stringContaining("not_signed_in"),
+    });
+    proxy.setAuthToken("test-pat");
+
+    for (const requestTarget of [
+      "/usage/me", "/usage/me/operations", `${OPERATION_PATH}/`, `${OPERATION_PATH}?`, `${OPERATION_PATH}?scope=admin`,
+      `${OPERATION_PATH}#fragment`, `/usage/me/operations/%63${OPERATION_ID.slice(1)}`, "/usage/me/operations/invalid",
+      `/ignore/..${OPERATION_PATH}`, `http://other.example${OPERATION_PATH}`, `//other.example${OPERATION_PATH}`,
+      `/api/ai${OPERATION_PATH}`, `/api/admin/ai-gateway/usage/operations/${OPERATION_ID}`,
+    ]) {
+      expect((await httpJsonRequest(base, { method: "GET", headers, requestTarget })).status, requestTarget).toBe(404);
+    }
+    for (const method of ["POST", "HEAD"]) {
+      expect((await httpJsonRequest(base, { method, headers, requestTarget: OPERATION_PATH })).status).toBe(404);
+    }
+    expect(upstream.requests).toHaveLength(0);
+
+    expect(await httpJsonRequest(base, { method: "GET", headers, requestTarget: OPERATION_PATH })).toMatchObject({
+      status: 200,
+      body: JSON.stringify({ id: OPERATION_ID }),
+      headers: { "x-bayclaw-operation-id": OPERATION_ID },
+    });
+    expect(upstream.requests[0]).toMatchObject({
+      method: "GET",
+      url: `/api/ai${OPERATION_PATH}`,
+      headers: { authorization: "Bearer test-pat", "x-workspace-id": METERING_HEADERS["x-workspace-id"] },
+    });
+
+    status = 404;
+    expect(await httpJsonRequest(base, { method: "GET", headers, requestTarget: OPERATION_PATH })).toMatchObject({
+      status: 404, body: '{"error":{"code":"not_found"}}',
+    });
+  });
+
+  it("forwards caller metering headers and duplicate responses without generating a key", async () => {
+    let status = 200;
+    const duplicate = JSON.stringify({ error: { code: "operation_in_progress", message: "Operation in progress" } });
+    const upstream = await startMockUpstream((_req, res) => {
+      res.writeHead(status, { "content-type": "application/json", "x-bayclaw-operation-id": OPERATION_ID });
+      res.end(status === 409 ? duplicate : "{}");
+    });
+    cleanups.push(upstream.close);
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    const base = proxy.getBaseUrl()!;
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    proxy.setAuthToken("test-pat");
+    const auth = { Authorization: `Bearer ${proxy.getLocalToken()}` };
+    const send = (headers: Record<string, string>) => httpJsonRequest(`${base}/search`, { method: "POST", headers, body: "{}" });
+
+    await send(auth);
+    expect(upstream.requests[0]?.headers["idempotency-key"]).toBeUndefined();
+    const headers = { ...auth, ...METERING_HEADERS };
+    expect(await send(headers)).toMatchObject({ status: 200, headers: { "x-bayclaw-operation-id": OPERATION_ID } });
+    status = 409;
+    expect(await send(headers)).toMatchObject({ status: 409, body: duplicate, headers: { "x-bayclaw-operation-id": OPERATION_ID } });
+    expect(upstream.requests.slice(1)).toMatchObject([
+      { headers: METERING_HEADERS }, { headers: METERING_HEADERS },
+    ]);
+  });
+
+  it("rejects previous sessions' local keys on account switch and after signing back in", async () => {
+    const upstream = await startMockUpstream((_req, res) => res.end("{}"));
+    cleanups.push(upstream.close);
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    const send = (key: string) => httpJsonRequest(`${proxy.getBaseUrl()}/search`, {
+      method: "POST", headers: { Authorization: `Bearer ${key}` }, body: "{}",
+    });
+    proxy.setAuthToken("first");
+    const original = proxy.getLocalToken();
+    proxy.setAuthToken("renewed", { abortInFlight: false });
+    expect((await send(original)).status).toBe(200);
+    proxy.setAuthToken("second");
+    const second = proxy.getLocalToken();
+    expect((await send(original)).status).toBe(401);
+    expect((await send(second)).status).toBe(200);
+    proxy.setAuthToken(null);
+    proxy.setAuthToken(null);
+    proxy.setAuthToken("third");
+    expect((await send(second)).status).toBe(401);
+    expect((await send(proxy.getLocalToken())).status).toBe(200);
+    expect(upstream.requests.map((r) => r.headers.authorization)).toEqual([
+      "Bearer renewed", "Bearer second", "Bearer third",
+    ]);
+  });
+
+  it("keeps each run's scope separate from simultaneous and personal requests", async () => {
+    const upstream = await startMockUpstream((_req, res) => res.end("{}"));
+    cleanups.push(upstream.close);
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    proxy.setAuthToken("test-pat");
+    const scopes = [
+      { "x-workspace-id": METERING_HEADERS["x-workspace-id"], "x-bayclaw-task-id": "e98cacc9-24fd-41f9-bfd2-d7b42cb401cb" },
+      { "x-workspace-id": "9798e7c7-ad87-4af2-9cd6-ef76db8f7bda", "x-bayclaw-task-id": "0cea8aa4-985a-4037-96c5-bf10b453db31" },
+    ];
+    const requests = ["/v1/chat/completions", "/search", "/v1/embeddings", "/v1/images/generations", "/v1/images/edits", "/v1/responses"];
+    await Promise.all(requests.map(async (path, index) => {
+      const result = await httpJsonRequest(`${proxy.getBaseUrl()}${path}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${proxy.getLocalToken()}`, ...scopes[index % 3] },
+        body: "{}",
+      });
+      expect(result.status).toBe(200);
+    }));
+    expect(upstream.requests).toHaveLength(requests.length);
+    requests.forEach((path, index) => {
+      const request = upstream.requests.find((entry) => entry.url === `/api/ai${path}`);
+      expect(request).toBeDefined();
+      expect(request?.headers["x-workspace-id"]).toBe(scopes[index % 3]?.["x-workspace-id"]);
+      expect(request?.headers["x-bayclaw-task-id"]).toBe(scopes[index % 3]?.["x-bayclaw-task-id"]);
+      expect(request?.headers["x-bayclaw-usage-context"]).toBeUndefined();
+    });
+  });
+
   it("streams binary multipart edits with the original boundary", async () => {
     const upstream = await startMockUpstream((_req, res) => res.end("{}"));
     cleanups.push(upstream.close);
@@ -337,13 +482,13 @@ describe("LocalAiProxy", () => {
     ]);
     const response = await httpJsonRequest(`${proxy.getBaseUrl()}/v1/images/edits`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${proxy.getLocalToken()}`, "Content-Type": contentType },
+      headers: { Authorization: `Bearer ${proxy.getLocalToken()}`, "Content-Type": contentType, ...METERING_HEADERS },
       body,
     });
     expect(response.status).toBe(200);
     expect(upstream.requests[0]).toMatchObject({
       url: "/api/ai/v1/images/edits",
-      headers: { "content-type": contentType, authorization: "Bearer test-pat" },
+      headers: { "content-type": contentType, authorization: "Bearer test-pat", ...METERING_HEADERS },
       bodyBytes: body,
     });
   });
@@ -355,6 +500,7 @@ describe("LocalAiProxy", () => {
     { method: "GET", path: "/v1/images/health", timeout: 30_000 },
     { method: "GET", path: "/search/health", timeout: 30_000 },
     { method: "POST", path: "/search", timeout: 30_000 },
+    { method: "GET", path: OPERATION_PATH, timeout: 10_000 },
     { method: "POST", path: "/v1/chat/completions", timeout: 300_000 },
   ])("waits $timeout ms for $method $path upstream headers", async ({ method, path, imageTimeout, timeout }) => {
     let resolveReceived!: () => void;
@@ -384,6 +530,39 @@ describe("LocalAiProxy", () => {
       const result = await response;
       expect(result.status).toBe(502);
       expect(result.body).toContain("Upstream response headers timed out");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends an operation lookup when its upstream response body stalls", async () => {
+    const upstream = await startMockUpstream((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write("{");
+    });
+    cleanups.push(upstream.close);
+    const proxy = new LocalAiProxy({ caCertPath: null });
+    cleanups.push(() => proxy.stop());
+    await proxy.start();
+    proxy.setUpstreamConfig({ serverUrl: upstream.url });
+    proxy.setAuthToken("test-pat");
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const req = http.get(`${proxy.getBaseUrl()}${OPERATION_PATH}`, {
+        headers: { Authorization: `Bearer ${proxy.getLocalToken()}` },
+      });
+      const [res] = await once(req, "response") as [http.IncomingMessage];
+      expect(res.statusCode).toBe(200);
+      const closed = new Promise<void>((resolve) => {
+        res.on("error", () => undefined);
+        res.once("close", resolve);
+      });
+      res.resume();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await closed;
+      expect(res.complete).toBe(false);
+      expect(proxy.getInFlightCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }
@@ -636,10 +815,13 @@ describe("LocalAiProxy", () => {
       releaseSecondChunk = resolve;
     });
 
-    const server = http.createServer((_req, res) => {
+    let upstreamHeaders: http.IncomingHttpHeaders | undefined;
+    const server = http.createServer((req, res) => {
+      upstreamHeaders = req.headers;
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
+        "x-bayclaw-operation-id": OPERATION_ID,
       });
       res.flushHeaders();
       res.write("data: {\"delta\":\"hello\"}\n\n");
@@ -680,11 +862,13 @@ describe("LocalAiProxy", () => {
           headers: {
             Authorization: `Bearer ${proxy.getLocalToken()}`,
             "Content-Type": "application/json",
+            ...METERING_HEADERS,
           },
         },
         (res) => {
           expect(res.statusCode).toBe(200);
           expect(res.headers["content-type"]).toContain("text/event-stream");
+          expect(res.headers["x-bayclaw-operation-id"]).toBe(OPERATION_ID);
           res.on("data", (chunk: Buffer) => {
             const text = chunk.toString("utf8");
             received.push(text);
@@ -705,6 +889,7 @@ describe("LocalAiProxy", () => {
     });
 
     const combined = received.join("");
+    expect(upstreamHeaders).toMatchObject(METERING_HEADERS);
     expect(countDuringStream).toBe(1);
     expect(proxy.getInFlightCount()).toBe(0);
     expect(combined).toContain("hello");

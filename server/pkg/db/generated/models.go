@@ -238,6 +238,83 @@ type AgentToLabel struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
+type AiGatewayAttempt struct {
+	ID            pgtype.UUID        `json:"id"`
+	OperationID   pgtype.UUID        `json:"operation_id"`
+	RouteNo       int32              `json:"route_no"`
+	PartNo        int32              `json:"part_no"`
+	TryNo         int32              `json:"try_no"`
+	Provider      string             `json:"provider"`
+	Protocol      string             `json:"protocol"`
+	RoutedModel   string             `json:"routed_model"`
+	Spec          []byte             `json:"spec"`
+	StartedAt     pgtype.Timestamptz `json:"started_at"`
+	FinishedAt    pgtype.Timestamptz `json:"finished_at"`
+	Status        string             `json:"status"`
+	StatusCode    pgtype.Int4        `json:"status_code"`
+	Model         string             `json:"model"`
+	LatencyMs     pgtype.Int4        `json:"latency_ms"`
+	ReceiptDigest []byte             `json:"receipt_digest"`
+}
+
+type AiGatewayMeasurement struct {
+	OperationID      pgtype.UUID        `json:"operation_id"`
+	SubjectID        pgtype.UUID        `json:"subject_id"`
+	Revision         int32              `json:"revision"`
+	EvidenceKey      []byte             `json:"evidence_key"`
+	Quality          string             `json:"quality"`
+	Reason           string             `json:"reason"`
+	RecordedAt       pgtype.Timestamptz `json:"recorded_at"`
+	OperatorID       pgtype.UUID        `json:"operator_id"`
+	SchemaVersion    int16              `json:"schema_version"`
+	InputTokens      pgtype.Int8        `json:"input_tokens"`
+	OutputTokens     pgtype.Int8        `json:"output_tokens"`
+	TotalTokens      pgtype.Int8        `json:"total_tokens"`
+	CacheReadTokens  pgtype.Int8        `json:"cache_read_tokens"`
+	CacheWriteTokens pgtype.Int8        `json:"cache_write_tokens"`
+	ReasoningTokens  pgtype.Int8        `json:"reasoning_tokens"`
+	SearchCalls      pgtype.Int8        `json:"search_calls"`
+	ResultCount      pgtype.Int8        `json:"result_count"`
+	ToolSearchCalls  pgtype.Int8        `json:"tool_search_calls"`
+	ImageCalls       pgtype.Int8        `json:"image_calls"`
+	RequestedImages  pgtype.Int8        `json:"requested_images"`
+	GeneratedImages  pgtype.Int8        `json:"generated_images"`
+	ReturnedImages   pgtype.Int8        `json:"returned_images"`
+	ProviderUnit     pgtype.Text        `json:"provider_unit"`
+	ProviderAmount   pgtype.Numeric     `json:"provider_amount"`
+}
+
+type AiGatewayOperation struct {
+	ID             pgtype.UUID        `json:"id"`
+	UserID         pgtype.UUID        `json:"user_id"`
+	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
+	Attribution    string             `json:"attribution"`
+	Scene          string             `json:"scene"`
+	ServiceType    string             `json:"service_type"`
+	Action         string             `json:"action"`
+	RequestedModel string             `json:"requested_model"`
+	RequestedSpec  []byte             `json:"requested_spec"`
+	KeyDigest      []byte             `json:"key_digest"`
+	PayloadDigest  []byte             `json:"payload_digest"`
+	AcceptedAt     pgtype.Timestamptz `json:"accepted_at"`
+	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
+	Status         string             `json:"status"`
+	Delivery       string             `json:"delivery"`
+	StatusCode     pgtype.Int4        `json:"status_code"`
+	SelectedRoute  pgtype.Int4        `json:"selected_route"`
+	Model          string             `json:"model"`
+	LegacyLogID    pgtype.UUID        `json:"legacy_log_id"`
+}
+
+type AiGatewayUsageDay struct {
+	UtcDay        pgtype.Date        `json:"utc_day"`
+	RolledAt      pgtype.Timestamptz `json:"rolled_at"`
+	Dirty         bool               `json:"dirty"`
+	ArchiveDigest []byte             `json:"archive_digest"`
+	ArchivedAt    pgtype.Timestamptz `json:"archived_at"`
+	ArchiveCounts []byte             `json:"archive_counts"`
+}
+
 type AiGatewayUsageLog struct {
 	ID               pgtype.UUID        `json:"id"`
 	UserID           pgtype.UUID        `json:"user_id"`
@@ -252,6 +329,42 @@ type AiGatewayUsageLog struct {
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	AudioMs          int64              `json:"audio_ms"`
 	TextChars        int64              `json:"text_chars"`
+}
+
+type AiGatewayUsageRollup struct {
+	ID               pgtype.UUID        `json:"id"`
+	Grain            string             `json:"grain"`
+	PeriodStart      pgtype.Date        `json:"period_start"`
+	Scope            string             `json:"scope"`
+	UserID           pgtype.UUID        `json:"user_id"`
+	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
+	Attribution      string             `json:"attribution"`
+	Scene            string             `json:"scene"`
+	ServiceType      string             `json:"service_type"`
+	Action           string             `json:"action"`
+	Model            string             `json:"model"`
+	Provider         string             `json:"provider"`
+	RequestCount     int64              `json:"request_count"`
+	CompletedCount   int64              `json:"completed_count"`
+	FailedCount      int64              `json:"failed_count"`
+	InterruptedCount int64              `json:"interrupted_count"`
+	PendingCount     int64              `json:"pending_count"`
+	LastUsedAt       pgtype.Timestamptz `json:"last_used_at"`
+	InputTokens      pgtype.Int8        `json:"input_tokens"`
+	OutputTokens     pgtype.Int8        `json:"output_tokens"`
+	TotalTokens      pgtype.Int8        `json:"total_tokens"`
+	CacheReadTokens  pgtype.Int8        `json:"cache_read_tokens"`
+	CacheWriteTokens pgtype.Int8        `json:"cache_write_tokens"`
+	ReasoningTokens  pgtype.Int8        `json:"reasoning_tokens"`
+	SearchCalls      pgtype.Int8        `json:"search_calls"`
+	ResultCount      pgtype.Int8        `json:"result_count"`
+	ToolSearchCalls  pgtype.Int8        `json:"tool_search_calls"`
+	ImageCalls       pgtype.Int8        `json:"image_calls"`
+	RequestedImages  pgtype.Int8        `json:"requested_images"`
+	GeneratedImages  pgtype.Int8        `json:"generated_images"`
+	ReturnedImages   pgtype.Int8        `json:"returned_images"`
+	ProviderUnit     pgtype.Text        `json:"provider_unit"`
+	ProviderAmount   pgtype.Numeric     `json:"provider_amount"`
 }
 
 type AiGatewayUserPolicy struct {

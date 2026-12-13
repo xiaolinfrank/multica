@@ -797,6 +797,8 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 			CacheDir:    openclawProfileCacheDir(params.Profile, logger),
 			McpConfig:   params.McpConfig,
 			Gateway:     params.OpenclawGateway,
+			WorkspaceID: params.WorkspaceID,
+			TaskID:      params.TaskID,
 			Logger:      logger,
 		})
 		if err != nil {
@@ -822,6 +824,8 @@ type ReuseParams struct {
 	// task spawns, not only on the fresh-Prepare path.
 	WorkspacesRoot string
 	WorkDir        string
+	WorkspaceID    string // current task's workspace UUID for per-run config attribution
+	TaskID         string // current task's UUID for per-run config attribution
 	Provider       string
 	CodexVersion   string // only used when Provider == "codex"
 	// ResumeSessionID is the prior Codex thread/session ID this reused task
@@ -1123,6 +1127,8 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 			CacheDir:    openclawProfileCacheDir(params.Profile, logger),
 			McpConfig:   params.McpConfig,
 			Gateway:     params.OpenclawGateway,
+			WorkspaceID: params.WorkspaceID,
+			TaskID:      params.TaskID,
 			Logger:      logger,
 		})
 		if err != nil {

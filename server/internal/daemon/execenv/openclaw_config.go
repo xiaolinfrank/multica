@@ -200,6 +200,11 @@ type OpenclawConfigPrep struct {
 	// — which is the right default when the user already has a working
 	// gateway set up locally. See issue #3260.
 	Gateway OpenclawGatewayPin
+	// WorkspaceID and TaskID identify the current task run so the wrapper can
+	// attach task-scoped attribution headers to the desktop shell's loopback
+	// `bayclaw-managed` provider when declared in the active config.
+	WorkspaceID string
+	TaskID      string
 	// Logger records the config-discovery outcome. Optional; nil disables
 	// logging. Discovery used to be entirely silent, which is why #6630 —
 	// a wrapper written without `$include` — could only be diagnosed by
@@ -328,6 +333,9 @@ func prepareOpenclawConfig(envRoot, workDir string, opts OpenclawConfigPrep) (Op
 	}
 
 	cfg := buildPerTaskOpenclawConfig(activePath, exists, resetPath, resolvedList, agentsSource, workDir, managedMcp, hasManagedMcp, opts.Gateway)
+	if managedModels := buildManagedProviderAttributionOverride(activePath, exists, opts.WorkspaceID, opts.TaskID); managedModels != nil {
+		cfg["models"] = managedModels
+	}
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

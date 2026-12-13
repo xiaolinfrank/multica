@@ -853,6 +853,16 @@ detached_feedback AS (
     SET workspace_id = NULL
     WHERE feedback.workspace_id = $1
 ),
+detached_gateway_operations AS (
+    UPDATE ai_gateway_operation
+    SET workspace_id = NULL, attribution = 'detached'
+    WHERE ai_gateway_operation.workspace_id = $1
+),
+detached_gateway_rollups AS (
+    UPDATE ai_gateway_usage_rollup
+    SET workspace_id = NULL, attribution = 'detached'
+    WHERE ai_gateway_usage_rollup.workspace_id = $1
+),
 detached_client_usage AS (
     UPDATE client_usage_daily
     SET workspace_id = NULL

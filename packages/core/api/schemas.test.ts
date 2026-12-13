@@ -3212,6 +3212,14 @@ describe("native local account responses", () => {
   });
 });
 
+describe("managed usage capability", () => {
+  it("requires a boolean opt-in", () => {
+    expect(AppConfigSchema.parse({ ai_gateway_metering: true }).ai_gateway_metering).toBe(true);
+    expect(AppConfigSchema.parse({}).ai_gateway_metering).toBe(false);
+    expect(AppConfigSchema.parse({ ai_gateway_metering: "true" }).ai_gateway_metering).toBe(false);
+  });
+});
+
 describe("task usage credits", () => {
   const slice = {
     provider: "qoder_cloud",

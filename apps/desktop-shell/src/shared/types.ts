@@ -266,6 +266,11 @@ export interface ManagedCapabilitiesServerConfig {
   enabled: boolean;
   userEnabled: boolean;
   policyRevision: string;
+  usageMetering?: {
+    enabled: boolean;
+    idempotency: boolean;
+    retryWindowSeconds: number;
+  };
   endpoints: {
     llmBasePath: string;
     embeddingBasePath: string;

@@ -6,13 +6,15 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconButton } from "@multica/ui/components/common/icon-button";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@multica/ui/components/ui/tabs";
+import { cn } from "@multica/ui/lib/utils";
 import {
   CompactNumberFlow,
   CurrencyNumberFlow,
   NumberFlow,
 } from "@multica/ui/components/ui/number-flow";
 import { useWorkspaceId } from "@multica/core/hooks";
-import { useFeatureEnabled } from "@multica/core/config";
+import { useAuthStore } from "@multica/core/auth";
+import { useConfigStore, useFeatureEnabled } from "@multica/core/config";
 import {
   BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG,
   DASHBOARD_HISTORY_365D_FLAG,
@@ -33,6 +35,8 @@ import {
   dashboardFailuresDailyOptions,
   dashboardFailuresByAgentOptions,
   dashboardFailuresBySquadOptions,
+  managedUsageKeys,
+  type ManagedUsageDays,
   useDashboardHistoryLimit,
 } from "@multica/core/dashboard";
 import { toast } from "sonner";
@@ -77,6 +81,7 @@ import {
   ALL_PROJECTS,
   ALL_SQUADS,
   STANDALONE_SQUAD,
+  TIME_RANGES,
   DurationNumberFlow,
   dimsForDays,
   type TimeRange,
@@ -85,6 +90,7 @@ import { ProjectFilter, SquadFilter, TimeRangeFilter } from "./dashboard-filters
 import { UsageTrendCard } from "./usage-trend-card";
 import { Leaderboard, type LeaderboardGroupBy } from "./leaderboard";
 import { ErrorsTab } from "./errors-tab";
+import { ManagedUsageTab, useManagedUsage } from "./managed-usage-tab";
 import {
   earliestReadableDay,
   effectiveRange,
@@ -110,9 +116,10 @@ const EMPTY_FAILURE_BY_SQUAD: import("@multica/core/types").DashboardFailureBySq
 const EMPTY_AGENTS: Agent[] = [];
 const EMPTY_SQUADS: Squad[] = [];
 
-type DashboardTab = "usage" | "errors";
+type DashboardTab = "usage" | "errors" | "managed";
 const TAB_QUERY_KEY = "tab";
 const DEFAULT_TAB: DashboardTab = "usage";
+const MANAGED_RANGES = TIME_RANGES.filter(({ days }) => days <= 30);
 
 /** Local time of the most recent successful fetch, in the viewer's timezone.
  *  Every number on this page is bucketed on that timezone, so the header says
@@ -160,18 +167,13 @@ function useDataFreshness(
 /**
  * Workspace + project usage dashboard.
  *
- * Lives at `/{slug}/usage`. Two tabs, split by the question the reader arrived
- * with rather than by which rollup feeds them: Usage answers "what did this
- * cost", Errors answers "what broke". They used to share one scrolling page,
- * where the failure breakdown sat below a leaderboard that could itself run to
- * thirty rows, and the only way to chart failures was to hide spend.
+ * Lives at `/{slug}/usage`. Usage and Errors share workspace filters. When
+ * the server advertises Managed usage, it has its own account and UTC range.
  *
  * Scope is expressed by where a control lives: the header carries the tabs and
  * the two page-scoped filters (time range, project), every card carries its
- * own view switches. All six rollups are fetched for
- * both tabs — they are small, and prefetching is what makes switching tabs
- * instant — but the loading and empty states are per tab, so Usage does not
- * wait on the failure queries.
+ * own view switches. Both workspace tabs prefetch the workspace rollups for
+ * fast switching. Loading and empty states belong to each tab.
  *
  * Cost math runs client-side via the runtimes utils — keeps the dashboard
  * and the runtime page using one pricing table.
@@ -182,15 +184,24 @@ export function DashboardPage() {
   const viewTZ = useViewingTimezone();
   const navigation = useNavigation();
   const locales = i18n.resolvedLanguage ?? i18n.language;
+  const accountId = useAuthStore((state) =>
+    state.status === "authenticated" ? state.user?.id ?? "" : "",
+  );
+  const managedAvailable = useConfigStore((state) => state.aiGatewayMetering) && !!accountId;
+  const tabFromUrl = navigation.searchParams.get(TAB_QUERY_KEY);
+  const isManaged = tabFromUrl === "managed" && managedAvailable;
+  const tab: DashboardTab = isManaged ? "managed" : tabFromUrl === "errors" ? "errors" : DEFAULT_TAB;
+  const [managedDays, setManagedDays] = useState<ManagedUsageDays>(30);
+  const managed = useManagedUsage(accountId, managedDays, isManaged);
   // What the reader picked. The page reads `days`, the longest range the plan
   // covers up to that pick (MUL-9490), derived rather than written back so an
   // upgrade restores the pick.
   const [selectedDays, setSelectedDays] = useState<TimeRange>(30);
-  const history = useDashboardHistoryLimit(wsId);
+  const history = useDashboardHistoryLimit(wsId, !isManaged);
   const ranges = dashboardTimeRanges(useFeatureEnabled(DASHBOARD_HISTORY_365D_FLAG, false));
   const days = effectiveRange(selectedDays, history.maxDays, ranges);
   // Every dashboard query waits for the limit and is keyed on it.
-  const historyLimit = history.ready ? history.maxDays : undefined;
+  const historyLimit = !isManaged && history.ready ? history.maxDays : undefined;
   const billingEnabled = useFeatureEnabled(BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG, false);
   const workspacePaths = useWorkspacePaths();
   const viewPlans = () => navigation.push(`${workspacePaths.settings()}?tab=billing`);
@@ -199,7 +210,7 @@ export function DashboardPage() {
   const hasLockedRange = ranges.some((r) => !isRangeAllowed(r.days, history.maxDays));
   const { data: prices } = useQuery({
     ...workspaceSubscriptionPricesOptions(wsId),
-    enabled: billingEnabled && hasLockedRange && wsId.length > 0,
+    enabled: !isManaged && billingEnabled && hasLockedRange && wsId.length > 0,
   });
   const planLimits = prices?.planLimits ?? null;
 
@@ -210,7 +221,7 @@ export function DashboardPage() {
   useEffect(() => {
     const previous = previousMaxDays.current;
     previousMaxDays.current = history.ready ? history.maxDays : undefined;
-    if (!history.ready || previous === undefined || history.maxDays === null) return;
+    if (isManaged || !history.ready || previous === undefined || history.maxDays === null) return;
     const tightened = previous === null || history.maxDays < previous;
     if (!tightened || isRangeAllowed(selectedDays, history.maxDays)) return;
     const message = t(($) => $.history_limit.fell_back, { days: history.maxDays });
@@ -228,7 +239,7 @@ export function DashboardPage() {
   const [squadValue, setSquadValue] = useState<string>(ALL_SQUADS);
   const [leaderboardGroupBy, setLeaderboardGroupBy] =
     useState<LeaderboardGroupBy>("agent");
-  // One scroller for both tabs: the offset restored is the shown tab's.
+  // One scroller for the dashboard: the offset restored is the shown tab's.
   const restoreScrollRef = useRestoredScrollRef("dashboard");
 
   // The tab lives in the URL because the Errors view is the half of this page
@@ -236,8 +247,6 @@ export function DashboardPage() {
   // yourself"); component state cannot be linked to. `replace`, not `push`, so
   // flipping tabs does not stack up history entries. An unknown ?tab= value
   // falls back to Usage rather than rendering nothing.
-  const tabFromUrl = navigation.searchParams.get(TAB_QUERY_KEY);
-  const tab: DashboardTab = tabFromUrl === "errors" ? "errors" : DEFAULT_TAB;
   const handleTabChange = (next: string) => {
     const params = new URLSearchParams(navigation.searchParams);
     if (next === DEFAULT_TAB) params.delete(TAB_QUERY_KEY);
@@ -250,10 +259,11 @@ export function DashboardPage() {
   // they do so the dashboard reflects the new rates.
   useCustomPricingStore((s) => s.pricings);
 
-  const { data: projects = [] } = useQuery(projectListOptions(wsId));
-  const agentsQuery = useQuery(agentListOptions(wsId));
+  const { data: projects = [] } = useQuery({ ...projectListOptions(wsId), enabled: !isManaged });
+  const agentsQuery = useQuery({ ...agentListOptions(wsId), enabled: !isManaged });
   const agents = agentsQuery.data ?? EMPTY_AGENTS;
-  const squadsQuery = useQuery(squadListOptions(wsId));
+  const squadOptions = squadListOptions(wsId);
+  const squadsQuery = useQuery({ ...squadOptions, enabled: !isManaged && squadOptions.enabled });
   const squads = squadsQuery.data ?? EMPTY_SQUADS;
 
   const projectId = useMemo(() => {
@@ -389,7 +399,7 @@ export function DashboardPage() {
   const failureBySquadRows = failuresBySquadQuery.data ?? EMPTY_FAILURE_BY_SQUAD;
 
   const queryClient = useQueryClient();
-  const isRefreshing =
+  const isWorkspaceRefreshing =
     dailyQuery.isFetching ||
     byAgentQuery.isFetching ||
     bySquadQuery.isFetching ||
@@ -399,8 +409,12 @@ export function DashboardPage() {
     failuresDailyQuery.isFetching ||
     failuresByAgentQuery.isFetching ||
     failuresBySquadQuery.isFetching;
+  const isRefreshing = isManaged
+    ? managed.summary.isFetching || managed.operations.isFetching
+    : isWorkspaceRefreshing;
   const handleRefresh = () => {
-    void queryClient.invalidateQueries({ queryKey: dashboardKeys.all(wsId) });
+    const queryKey = isManaged ? managedUsageKeys.range(accountId, managed.range) : dashboardKeys.all(wsId);
+    void queryClient.invalidateQueries({ queryKey });
   };
 
   const { tzLabel, updatedLabel } = useDataFreshness(
@@ -638,63 +652,83 @@ export function DashboardPage() {
     <Tabs
       value={tab}
       onValueChange={handleTabChange}
-      className="flex h-full min-h-0 flex-col gap-0"
+      className={cn("flex h-full min-h-0 flex-col gap-0", managedAvailable && "@container")}
     >
-      {/* The two tabs are views of the same data, so they sit beside the
-          title; both share the range and project filter, which is why the
-          filters live in the header and not inside a tab. */}
-      <PageHeader>
-        <div className="flex min-w-0 flex-1 items-center gap-2 self-stretch">
+      <PageHeader className={managedAvailable ? "h-auto min-h-12 flex-wrap gap-y-0" : undefined}>
+        <div className={cn(
+          "flex min-w-0 flex-1 items-center gap-2 self-stretch",
+          managedAvailable && "min-h-12",
+        )}>
           <h1 className="flex min-w-0 items-center gap-2 px-2 text-body font-medium">
             <BarChart3 aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            <span className="truncate">{t(($) => $.title)}</span>
+            <span className={cn("truncate", managedAvailable && "@max-sm:sr-only")}>{t(($) => $.title)}</span>
           </h1>
-          <TabsList variant="line" className="shrink-0 gap-0 p-0 group-data-horizontal/tabs:h-full">
+          <TabsList variant="line" className={cn(
+            "gap-0 p-0 group-data-horizontal/tabs:h-full",
+            managedAvailable ? "min-w-0 self-stretch" : "shrink-0",
+          )}>
             <TabsTrigger
               value="usage"
-              className="h-full rounded-none px-2.5"
+              className={cn("h-full rounded-none px-2.5", managedAvailable && "flex-none")}
             >
               {t(($) => $.tab_usage)}
             </TabsTrigger>
             <TabsTrigger
               value="errors"
-              className="h-full rounded-none px-2.5"
+              className={cn("h-full rounded-none px-2.5", managedAvailable && "flex-none")}
             >
               {t(($) => $.errors.title)}
             </TabsTrigger>
+            {managedAvailable ? (
+              <TabsTrigger value="managed" className="h-full min-w-0 flex-initial rounded-none px-2.5 text-center whitespace-normal wrap-anywhere @lg:whitespace-nowrap">
+                {t(($) => $.managed.labels.tab)}
+              </TabsTrigger>
+            ) : null}
           </TabsList>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {tzLabel ? (
-            <span className="mr-1 hidden text-caption text-muted-foreground lg:inline">
-              {updatedLabel
-                ? t(($) => $.header.timezone_and_updated, {
-                    tz: tzLabel,
-                    time: updatedLabel,
-                  })
-                : tzLabel}
-            </span>
-          ) : null}
-          <TimeRangeFilter
-            days={days}
-            onChange={setSelectedDays}
-            maxDays={history.maxDays}
-            planForDays={(range) => planForRange(range, planLimits)}
-            onViewPlans={billingEnabled ? viewPlans : null}
-            ranges={ranges}
-          />
-          <ProjectFilter
-            projects={projects}
-            projectValue={projectValue}
-            onProjectChange={setProjectValue}
-          />
-          {squads.length > 0 ? (
-            <SquadFilter
-              squads={squads}
-              squadValue={squadValue}
-              onSquadChange={setSquadValue}
+        <div className={cn(
+          "flex items-center gap-1",
+          managedAvailable ? "ml-auto min-w-0 flex-wrap justify-end @max-3xl:basis-full @max-3xl:pb-2" : "shrink-0",
+        )}>
+          {isManaged ? (
+            <TimeRangeFilter
+              days={managedDays}
+              ranges={MANAGED_RANGES}
+              onChange={(next) => {
+                if (next === 1 || next === 7 || next === 30) setManagedDays(next);
+              }}
             />
-          ) : null}
+          ) : (
+            <>
+              {tzLabel ? (
+                <span className="mr-1 hidden text-caption text-muted-foreground lg:inline">
+                  {updatedLabel
+                    ? t(($) => $.header.timezone_and_updated, { tz: tzLabel, time: updatedLabel })
+                    : tzLabel}
+                </span>
+              ) : null}
+              <TimeRangeFilter
+                days={days}
+                onChange={setSelectedDays}
+                maxDays={history.maxDays}
+                planForDays={(range) => planForRange(range, planLimits)}
+                onViewPlans={billingEnabled ? viewPlans : null}
+                ranges={ranges}
+              />
+              <ProjectFilter
+                projects={projects}
+                projectValue={projectValue}
+                onProjectChange={setProjectValue}
+              />
+              {squads.length > 0 ? (
+                <SquadFilter
+                  squads={squads}
+                  squadValue={squadValue}
+                  onSquadChange={setSquadValue}
+                />
+              ) : null}
+            </>
+          )}
           <IconButton
             label={t(($) => $.header.refresh)}
             tooltipSide="bottom"
@@ -843,6 +877,11 @@ export function DashboardPage() {
               />
             )}
           </TabsContent>
+          {isManaged ? (
+            <TabsContent value="managed" className="animate-inbox-enter-fade">
+              <ManagedUsageTab key={accountId} {...managed} />
+            </TabsContent>
+          ) : null}
         </div>
       </div>
     </Tabs>

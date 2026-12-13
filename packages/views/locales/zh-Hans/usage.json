@@ -1,6 +1,67 @@
 {
   "title": "统计",
   "tab_usage": "用量",
+  "managed": {
+    "labels": {
+      "tab": "托管用量",
+      "scope_note": "这里汇总你在所有工作区和个人场景中的托管用量，每天从 UTC 00:00 开始统计。",
+      "pending_note": "待确认的请求暂缺完整用量，可能同时计入其他状态。",
+      "total_tokens": "已确认 Token",
+      "input_tokens": "输入 Token",
+      "output_tokens": "输出 Token",
+      "successful_search_calls": "搜索次数",
+      "image_calls": "生图次数",
+      "requested_images": "申请张数",
+      "cache_read": "缓存读取",
+      "cache_write": "缓存写入",
+      "reasoning": "推理 Token",
+      "returned_images": "返回张数",
+      "results": "结果",
+      "unknown": "未知",
+      "unknown_time": "时间未知",
+      "recent_requests": "近期请求",
+      "operation_id": "请求编号",
+      "load_more": "加载更多"
+    },
+    "state": {
+      "loading_summary": "正在加载用量汇总...",
+      "summary_error": "无法加载用量汇总，请刷新重试。",
+      "empty_summary": "此时段没有托管用量。",
+      "loading_requests": "正在加载请求...",
+      "requests_error": "无法加载请求，请刷新重试。",
+      "empty_requests": "此时段没有请求。",
+      "archived_requests": "此时段内部分日期的请求详情不可用。"
+    },
+    "status": {
+      "completed": "已完成",
+      "failed": "失败",
+      "interrupted": "中断",
+      "in_progress": "进行中",
+      "pending": "待确认",
+      "unknown": "状态未知"
+    },
+    "service": {
+      "llm": "语言模型",
+      "embedding": "向量嵌入",
+      "search": "搜索",
+      "image": "图像",
+      "unknown": "服务未知"
+    },
+    "attribution": {
+      "personal": "个人",
+      "declared": "指定工作区 · {{name}}",
+      "verified": "工作区 · {{name}}",
+      "unavailable": "工作区不可见"
+    },
+    "scene": {
+      "chat": "对话",
+      "issue_run": "任务运行",
+      "automation": "自动化",
+      "star_chat": "星舵对话",
+      "settings_test": "设置测试",
+      "direct": "直接调用"
+    }
+  },
   "header": {
     "timezone_and_updated": "{{tz}} · 更新于 {{time}}",
     "refresh": "刷新"

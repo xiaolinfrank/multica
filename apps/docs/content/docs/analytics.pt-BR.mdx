@@ -10,7 +10,7 @@ A página **Análises** na barra lateral consolida o uso de agentes em todo o es
 
 ## Estrutura da página
 
-A página tem duas abas, **Uso** e **Erros**, que compartilham os filtros no canto superior direito:
+As abas **Uso** e **Erros** compartilham os filtros no canto superior direito:
 
 - **Período**: `1d`, `7d`, `30d` (padrão), `90d`, `180d`, `365d`. `1d` significa hoje, a partir da meia-noite no seu fuso horário, e não as últimas 24 horas.
 - **Projeto**: **Todos os projetos** por padrão. Com um projeto selecionado, apenas execuções das tarefas daquele projeto entram na contagem; execuções que não pertencem a nenhuma tarefa, como execuções de chat, ficam de fora.
@@ -19,6 +19,12 @@ A página tem duas abas, **Uso** e **Erros**, que compartilham os filtros no can
 Os dias são cortados no seu fuso horário: o definido em **Configurações → Preferências → Fuso horário**, ou o do navegador caso você não tenha definido um. O cabeçalho mostra esse fuso horário e quando os dados foram atualizados pela última vez. O servidor consolida os números a cada 5 minutos e uma página aberta atualiza no mesmo intervalo, então uma execução recém-concluída pode levar alguns minutos para aparecer; o botão de atualizar busca os números mais recentes imediatamente.
 
 Alternar para a aba Erros adiciona `?tab=errors` ao endereço, para que um link enviado a um colega abra diretamente nessa aba.
+
+## Aba Uso de serviços gerenciados
+
+Quando disponível, a aba **Uso de serviços gerenciados** mostra suas solicitações e seu uso pessoal de serviços gerenciados em todos os espaços de trabalho. Escolha 1, 7 ou 30 dias. O período padrão é de 30 dias. Cada dia começa às 00:00 UTC. Os filtros do espaço de trabalho se aplicam apenas às abas **Uso** e **Erros**.
+
+Cada solicitação mostra **Pessoal** ou o nome do espaço de trabalho, quando disponível. As execuções verificadas também indicam a origem, como chat, execução de tarefa ou automação. **Espaço de trabalho declarado** confirma apenas que você é membro do espaço. A cobrança é definida separadamente. Se você perder o acesso, o nome será substituído por **Espaço de trabalho indisponível**.
 
 ## Aba Uso
 

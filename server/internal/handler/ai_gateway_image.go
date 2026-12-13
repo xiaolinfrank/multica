@@ -9,6 +9,7 @@ import (
 	"maps"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/service/aigateway"
+	"github.com/multica-ai/multica/server/internal/service/aimeter"
 )
 
 const (
@@ -135,34 +137,6 @@ func (h *Handler) proxyAIGatewayImage(w http.ResponseWriter, r *http.Request, su
 		writeAIGatewayError(w, http.StatusForbidden, "user_disabled", "AI gateway access is disabled for this account")
 		return
 	}
-	var quota *imageUserQuota
-	if limit := cfg.Image.DailyLimit; limit > 0 {
-		var release func()
-		quota, release = acquireImageUserQuota(userID)
-		defer release()
-
-		quota.mu.Lock()
-		used, err := h.loadImageUsage(r.Context(), userID, aigateway.DayStart(svc.CurrentTime()))
-		available := err == nil && used+quota.pending < int64(limit)
-		if available {
-			quota.pending++
-		}
-		quota.mu.Unlock()
-		if err != nil {
-			writeAIGatewayError(w, http.StatusInternalServerError, "usage_lookup_failed", "failed to check daily image quota")
-			return
-		}
-		if !available {
-			writeAIGatewayError(w, http.StatusTooManyRequests, "quota_exceeded", "daily image quota exceeded")
-			return
-		}
-		defer func() {
-			quota.mu.Lock()
-			defer quota.mu.Unlock()
-			quota.pending--
-		}()
-	}
-
 	raw, ok := readBoundedBody(w, r, aiGatewayMaxImageBodyBytes)
 	if !ok {
 		return
@@ -177,12 +151,66 @@ func (h *Handler) proxyAIGatewayImage(w http.ResponseWriter, r *http.Request, su
 		writeAIGatewayError(w, http.StatusForbidden, "model_not_allowed", "requested image model is not in the allowed model list")
 		return
 	}
+	action := "image_generate"
+	if allowMultipart {
+		action = "image_edit"
+	}
+	meterRequest, ok := h.prepareMeter(w, r, svc, userID, "image", action, model.ID, raw, &request.spec)
+	if !ok {
+		return
+	}
+
+	var op *aimeter.Operation
+	if limit := cfg.Image.DailyLimit; limit > 0 {
+		quota, release := acquireImageUserQuota(userID)
+		defer release()
+
+		quota.mu.Lock()
+		used, err := h.loadImageUsage(r.Context(), userID, aigateway.DayStart(svc.CurrentTime()))
+		available := err == nil && used+quota.pending < int64(limit)
+		if available {
+			// Publish any receipt before releasing the lock to the next quota check.
+			op, ok = h.claimMeter(w, r, meterRequest)
+			if ok {
+				quota.pending++
+			}
+		}
+		quota.mu.Unlock()
+		if err != nil {
+			writeAIGatewayError(w, http.StatusInternalServerError, "usage_lookup_failed", "failed to check daily image quota")
+			return
+		}
+		if !available {
+			if !h.meterMayProceed(w, r, meterRequest) {
+				return
+			}
+			writeAIGatewayError(w, http.StatusTooManyRequests, "quota_exceeded", "daily image quota exceeded")
+			return
+		}
+		if !ok {
+			return
+		}
+		defer func() {
+			quota.mu.Lock()
+			defer quota.mu.Unlock()
+			quota.pending--
+		}()
+	} else {
+		op, ok = h.claimMeter(w, r, meterRequest)
+		if !ok {
+			return
+		}
+	}
+	r = r.WithContext(op.Context(r.Context()))
+	request.meterOutputs = op != nil
 
 	start := time.Now()
 	actualModel, route := model.ID, "primary"
+	request.routeNumber = 1
 	fallbackOnly := cfg.HasImageFallback() && actualModel == cfg.Image.FallbackModel && !cfg.IsPrimaryImageModel(actualModel)
 	if fallbackOnly {
 		route = "fallback"
+		request.routeNumber = 2
 	}
 	primaryTarget := cfg.ResolveImageTarget(actualModel, fallbackOnly)
 	fallbackTarget := cfg.ResolveImageTarget(cfg.Image.FallbackModel, true)
@@ -199,9 +227,12 @@ func (h *Handler) proxyAIGatewayImage(w http.ResponseWriter, r *http.Request, su
 	result := sendGatewayImage(primaryCtx, r, svc, request, primaryTarget, suffix)
 	if canFallback && result.retryable && r.Context().Err() == nil {
 		actualModel, route = cfg.Image.FallbackModel, "fallback"
+		request.routeNumber = 2
 		result = sendGatewayImage(r.Context(), r, svc, request, fallbackTarget, suffix)
 	}
-	h.recordAIGatewayUsage(userID, "image", actualModel, aigateway.Usage{}, 0, result.status, clampLatencyMs(time.Since(start)))
+	legacyID := h.recordAIGatewayUsage(userID, "image", actualModel, aigateway.Usage{}, 0, result.status, clampLatencyMs(time.Since(start)))
+	outcome := imageOperationOutcome(actualModel, request.spec.Count, result, legacyID, r.Context().Err())
+	defer func() { op.Finish(outcome.Outcome) }()
 	w.Header().Set("X-BayClaw-Image-Route", route)
 	if result.failure.Code != "" {
 		writeAIGatewayError(w, result.status, result.failure.Code, result.failure.Message)
@@ -216,7 +247,8 @@ func (h *Handler) proxyAIGatewayImage(w http.ResponseWriter, r *http.Request, su
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(result.status)
-	_, _ = w.Write(result.body)
+	written, writeErr := w.Write(result.body)
+	outcome.recordWrite(request.routeNumber, result, written, writeErr, r.Context().Err())
 }
 
 func primaryImageAttemptTimeout(timeoutSeconds int) time.Duration {
@@ -230,12 +262,15 @@ func primaryImageAttemptTimeout(timeoutSeconds int) time.Duration {
 }
 
 type gatewayImageRequest struct {
-	model       string
-	contentType string
-	object      map[string]json.RawMessage
-	boundary    string
-	raw         []byte
-	withModel   func(string) ([]byte, error)
+	model        string
+	contentType  string
+	object       map[string]json.RawMessage
+	boundary     string
+	raw          []byte
+	withModel    func(string) ([]byte, error)
+	spec         aimeter.ImageSpec
+	routeNumber  int
+	meterOutputs bool
 }
 
 func parseGatewayImageRequest(contentType string, raw []byte, allowMultipart bool) (gatewayImageRequest, error) {
@@ -249,8 +284,13 @@ func parseGatewayImageRequest(contentType string, raw []byte, allowMultipart boo
 	}
 	if mediaType == "multipart/form-data" && allowMultipart && params["boundary"] != "" {
 		boundary := params["boundary"]
-		model, err := processGatewayImageParts(raw, boundary, nil, "")
-		return gatewayImageRequest{model: model, contentType: contentType, boundary: boundary, raw: raw, withModel: func(target string) ([]byte, error) {
+		fields := make(map[string]string)
+		model, err := processGatewayImageParts(raw, boundary, nil, "", fields)
+		if err != nil {
+			return gatewayImageRequest{}, err
+		}
+		spec, err := parseImageSpec(fields)
+		return gatewayImageRequest{model: model, contentType: contentType, boundary: boundary, raw: raw, spec: spec, withModel: func(target string) ([]byte, error) {
 			if model == target {
 				return raw, nil
 			}
@@ -259,7 +299,7 @@ func parseGatewayImageRequest(contentType string, raw []byte, allowMultipart boo
 			if err := writer.SetBoundary(boundary); err != nil {
 				return nil, err
 			}
-			if _, err := processGatewayImageParts(raw, boundary, writer, target); err != nil {
+			if _, err := processGatewayImageParts(raw, boundary, writer, target, nil); err != nil {
 				return nil, err
 			}
 			if err := writer.Close(); err != nil {
@@ -286,7 +326,8 @@ func parseGatewayImageRequest(contentType string, raw []byte, allowMultipart boo
 			return gatewayImageRequest{}, err
 		}
 	}
-	return gatewayImageRequest{model: model, contentType: contentType, object: object, withModel: func(target string) ([]byte, error) {
+	spec, err := parseJSONImageSpec(object)
+	return gatewayImageRequest{model: model, contentType: contentType, object: object, spec: spec, withModel: func(target string) ([]byte, error) {
 		encoded, err := json.Marshal(target)
 		if err != nil {
 			return nil, err
@@ -294,10 +335,10 @@ func parseGatewayImageRequest(contentType string, raw []byte, allowMultipart boo
 		payload := maps.Clone(object)
 		payload["model"] = encoded
 		return json.Marshal(payload)
-	}}, nil
+	}}, err
 }
 
-func processGatewayImageParts(raw []byte, boundary string, writer *multipart.Writer, target string) (string, error) {
+func processGatewayImageParts(raw []byte, boundary string, writer *multipart.Writer, target string, fields map[string]string) (string, error) {
 	reader := multipart.NewReader(bytes.NewReader(raw), boundary)
 	var model string
 	foundModel := false
@@ -336,6 +377,16 @@ func processGatewayImageParts(raw []byte, boundary string, writer *multipart.Wri
 			if _, err := io.Copy(dst, part); err != nil {
 				return "", err
 			}
+		} else if fields != nil && part.FileName() == "" && isImageSpecField(part.FormName()) {
+			var contents io.Reader = part
+			if strings.EqualFold(part.Header.Get("Content-Transfer-Encoding"), "quoted-printable") {
+				contents = quotedprintable.NewReader(part)
+			}
+			value, err := io.ReadAll(io.LimitReader(contents, maxImageSpecFieldBytes+1))
+			if err != nil {
+				return "", err
+			}
+			fields[part.FormName()] = string(value)
 		}
 	}
 	if writer != nil && !foundModel {
@@ -345,11 +396,15 @@ func processGatewayImageParts(raw []byte, boundary string, writer *multipart.Wri
 }
 
 type gatewayImageResult struct {
-	status      int
-	contentType string
-	body        []byte
-	retryable   bool
-	failure     aiGatewayErrorBody
+	status       int
+	contentType  string
+	body         []byte
+	retryable    bool
+	failure      aiGatewayErrorBody
+	upstreamCode int
+	images       imageOutputEvidence
+	generated    imageOutputEvidence
+	usage        aigateway.UsageReport
 }
 
 func sendGatewayImage(ctx context.Context, r *http.Request, svc *aigateway.Service, request gatewayImageRequest, target aigateway.ImageTarget, suffix string) gatewayImageResult {
@@ -378,10 +433,10 @@ func sendGatewayImage(ctx context.Context, r *http.Request, svc *aigateway.Servi
 	}
 	applyUpstreamForwardHeaders(r.Header, upstream.Header, svc.Config, target.APIKey, false)
 	upstream.Header.Set("Content-Type", request.contentType)
-	return doGatewayImageRequest(svc, upstream)
+	return dispatchGatewayImage(svc, upstream, request, target, 0, request.spec, nil)
 }
 
-func doGatewayImageRequest(svc *aigateway.Service, upstream *http.Request) gatewayImageResult {
+func doGatewayImageRequest(svc *aigateway.Service, upstream *http.Request) (result gatewayImageResult) {
 	client := svc.ImageHTTPClient
 	if client == nil {
 		client = aigateway.NewService(svc.Config).ImageHTTPClient
@@ -391,6 +446,7 @@ func doGatewayImageRequest(svc *aigateway.Service, upstream *http.Request) gatew
 		return imageTransportFailure(err, true)
 	}
 	defer resp.Body.Close()
+	defer func() { result.upstreamCode = resp.StatusCode }()
 	switch resp.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return imageFailure(http.StatusBadGateway, "image_upstream_auth", "upstream image authentication failed", true)

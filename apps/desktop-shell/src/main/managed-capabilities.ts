@@ -7,7 +7,7 @@ import {
   unlink as nodeUnlink,
   writeFile as nodeWriteFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type {
   ManagedAiModelDescriptor,
   ManagedAiQuotaSummary,
@@ -253,6 +253,21 @@ function parseQuotaSummary(raw: unknown): ManagedAiQuotaSummary {
   };
 }
 
+function parseUsageMetering(raw: unknown): ManagedCapabilitiesServerConfig["usageMetering"] {
+  if (!isPlainObject(raw)) return undefined;
+  const { enabled, idempotency, retryWindowSeconds } = raw;
+  if (
+    typeof enabled !== "boolean" ||
+    typeof idempotency !== "boolean" ||
+    typeof retryWindowSeconds !== "number" ||
+    !Number.isSafeInteger(retryWindowSeconds) ||
+    retryWindowSeconds <= 0
+  ) {
+    return undefined;
+  }
+  return { enabled, idempotency, retryWindowSeconds };
+}
+
 function parseImageConfig(raw: unknown): ManagedCapabilitiesServerConfig["imageGen"] {
   const config = isPlainObject(raw) ? raw : {};
   const defaults = isPlainObject(config.defaults) ? config.defaults : {};
@@ -344,6 +359,7 @@ export function parseManagedCapabilitiesServerConfig(
   const userEnabled = raw.userEnabled !== false;
   const policyRevision =
     typeof raw.policyRevision === "string" ? raw.policyRevision.trim() : "";
+  const usageMetering = parseUsageMetering(raw.usageMetering);
 
   const rawEndpoints = isPlainObject(raw.endpoints) ? raw.endpoints : {};
   const rawLlm = isPlainObject(raw.llm) ? raw.llm : {};
@@ -363,6 +379,7 @@ export function parseManagedCapabilitiesServerConfig(
     enabled,
     userEnabled,
     policyRevision,
+    ...(usageMetering ? { usageMetering } : {}),
     endpoints: {
       llmBasePath: sanitizePath(rawEndpoints.llmBasePath, "/api/ai/v1"),
       embeddingBasePath: sanitizePath(
@@ -569,6 +586,59 @@ export function openClawConfigPath(starDataDir: string): string {
   return join(starDataDir, "openclaw", "openclaw.json");
 }
 
+async function supportsPluginUsageMetering(
+  io: ManagedCapabilitiesFs,
+  plugins: Record<string, unknown>,
+  pluginId: string,
+  capability: "webSearch" | "imageGen",
+): Promise<boolean> {
+  const paths = isPlainObject(plugins.load) ? plugins.load.paths : undefined;
+  if (!Array.isArray(paths)) return false;
+  const candidates = new Set(paths.filter((path): path is string =>
+    typeof path === "string" && basename(path) === pluginId,
+  ));
+  const [pluginDir] = candidates;
+  if (candidates.size !== 1 || !pluginDir || !isAbsolute(pluginDir)) return false;
+
+  // The runtime launcher updates these paths on startup. Check the active release
+  // as well, since a restart after rollback can still have the old paths in config.
+  const releaseDir = dirname(dirname(dirname(pluginDir)));
+  const releasesDir = dirname(releaseDir);
+  if (
+    basename(releasesDir) !== "releases" ||
+    resolve(pluginDir) !== join(releaseDir, "application", "native-plugins", pluginId)
+  ) return false;
+
+  try {
+    const current: unknown = JSON.parse(await io.readFile(join(dirname(releasesDir), "current.json"), "utf8"));
+    if (
+      !isPlainObject(current) ||
+      current.schemaVersion !== 1 ||
+      typeof current.runtimeDir !== "string" ||
+      !isAbsolute(current.runtimeDir) ||
+      resolve(current.runtimeDir) !== releaseDir
+    ) return false;
+
+    const manifestPath = join(pluginDir, "openclaw.plugin.json");
+    const stats = await io.lstat(manifestPath);
+    if (!stats.isFile() || stats.isSymbolicLink()) return false;
+    const manifest: unknown = JSON.parse(await io.readFile(manifestPath, "utf8"));
+    if (
+      !isPlainObject(manifest) ||
+      manifest.id !== pluginId ||
+      !isPlainObject(manifest.configSchema) ||
+      !isPlainObject(manifest.configSchema.properties)
+    ) return false;
+
+    const config = manifest.configSchema.properties[capability];
+    if (!isPlainObject(config) || !isPlainObject(config.properties)) return false;
+    const metering = config.properties.usageMetering;
+    return isPlainObject(metering) && metering.type === "boolean";
+  } catch {
+    return false;
+  }
+}
+
 export function managedCapabilitiesBackupPath(starDataDir: string): string {
   return join(starDataDir, "private", BACKUP_FILE_NAME);
 }
@@ -773,6 +843,8 @@ export async function applyManagedCapabilitiesToOpenClawConfig(
     options.server.enabled === true &&
     options.server.userEnabled === true &&
     hasLiveProxy;
+  const usageMetering = options.server?.usageMetering;
+  const advertisesIdempotency = usageMetering?.enabled === true && usageMetering.idempotency === true;
 
   // 1. models.providers["bayclaw-managed"]
   // OpenClaw resolves both chat models and `memory.search.provider = "bayclaw-managed"`
@@ -1006,17 +1078,21 @@ export async function applyManagedCapabilitiesToOpenClawConfig(
 
     const plugins = ensurePlainChild(nextConfig, "plugins");
     const entries = ensurePlainChild(plugins, "entries");
+    const metering = advertisesIdempotency &&
+      await supportsPluginUsageMetering(io, plugins, MANAGED_SEARCH_PLUGIN_ID, "webSearch");
     entries[MANAGED_SEARCH_PLUGIN_ID] = {
       enabled: true,
       config: {
         webSearch: {
           endpoint: `http://127.0.0.1:${options.aiProxyPort}/search`,
           apiKey: options.localAiToken,
+          ...(metering ? { usageMetering: true } : {}),
         },
       },
     };
-  } else if (options.modes.webSearch === "byok") {
-    if (existingWebSearch?.provider === MANAGED_PROVIDER_ID) {
+  } else {
+    const byok = options.modes.webSearch === "byok";
+    if (byok && existingWebSearch?.provider === MANAGED_PROVIDER_ID) {
       const tools = ensurePlainChild(nextConfig, "tools");
       const web = ensurePlainChild(tools, "web");
       if (nextBackup.hasPreviousWebSearch && nextBackup.previousWebSearch) {
@@ -1027,41 +1103,16 @@ export async function applyManagedCapabilitiesToOpenClawConfig(
         web.search = cleaned;
       }
     }
-    if (
-      isPlainObject(nextConfig.plugins) &&
-      isPlainObject(nextConfig.plugins.entries) &&
-      isPlainObject(nextConfig.plugins.entries[MANAGED_SEARCH_PLUGIN_ID])
-    ) {
-      nextConfig.plugins.entries[MANAGED_SEARCH_PLUGIN_ID] = {
-        ...nextConfig.plugins.entries[MANAGED_SEARCH_PLUGIN_ID],
-        enabled: false,
-      };
+    const searchPlugin = isPlainObject(nextConfig.plugins) && isPlainObject(nextConfig.plugins.entries)
+      ? nextConfig.plugins.entries[MANAGED_SEARCH_PLUGIN_ID]
+      : null;
+    if (isPlainObject(searchPlugin)) {
+      searchPlugin.enabled = false;
+      if (isPlainObject(searchPlugin.config) && isPlainObject(searchPlugin.config.webSearch)) {
+        if (!byok) searchPlugin.config.webSearch.apiKey = "";
+        delete searchPlugin.config.webSearch.usageMetering;
+      }
     }
-  } else if (
-    isPlainObject(nextConfig.plugins) &&
-    isPlainObject(nextConfig.plugins.entries) &&
-    isPlainObject(nextConfig.plugins.entries[MANAGED_SEARCH_PLUGIN_ID])
-  ) {
-    // Signed out or server webSearch disabled: disable managed search plugin
-    // and clear the ephemeral local token without touching BYOK plugins.
-    const existingPlugin = nextConfig.plugins.entries[MANAGED_SEARCH_PLUGIN_ID];
-    const nextPlugin: Record<string, unknown> = {
-      ...existingPlugin,
-      enabled: false,
-    };
-    if (
-      isPlainObject(nextPlugin.config) &&
-      isPlainObject(nextPlugin.config.webSearch)
-    ) {
-      nextPlugin.config = {
-        ...nextPlugin.config,
-        webSearch: {
-          ...nextPlugin.config.webSearch,
-          apiKey: "",
-        },
-      };
-    }
-    nextConfig.plugins.entries[MANAGED_SEARCH_PLUGIN_ID] = nextPlugin;
   }
 
   // 4b. Image generation (modes.imageGen)
@@ -1092,7 +1143,10 @@ export async function applyManagedCapabilitiesToOpenClawConfig(
         : {}),
       timeoutMs: DEFAULT_IMAGE_TIMEOUT_MS,
     };
-    const entries = ensurePlainChild(ensurePlainChild(nextConfig, "plugins"), "entries");
+    const plugins = ensurePlainChild(nextConfig, "plugins");
+    const entries = ensurePlainChild(plugins, "entries");
+    const metering = advertisesIdempotency &&
+      await supportsPluginUsageMetering(io, plugins, MANAGED_IMAGE_PLUGIN_ID, "imageGen");
     entries[MANAGED_IMAGE_PLUGIN_ID] = {
       enabled: true,
       config: {
@@ -1104,6 +1158,7 @@ export async function applyManagedCapabilitiesToOpenClawConfig(
           defaultSize: imageGen.defaults.size,
           defaultQuality: imageGen.defaults.quality,
           defaultOutputFormat: imageGen.defaults.outputFormat,
+          ...(metering ? { usageMetering: true } : {}),
           ...(fallbackModel ? { fallbackModel } : {}),
         },
       },
@@ -1123,6 +1178,7 @@ export async function applyManagedCapabilitiesToOpenClawConfig(
       imagePlugin.enabled = false;
       if (isPlainObject(imagePlugin.config) && isPlainObject(imagePlugin.config.imageGen)) {
         imagePlugin.config.imageGen.apiKey = "";
+        delete imagePlugin.config.imageGen.usageMetering;
       }
     }
   }

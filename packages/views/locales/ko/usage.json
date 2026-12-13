@@ -1,6 +1,67 @@
 {
   "title": "분석",
   "tab_usage": "사용량",
+  "managed": {
+    "labels": {
+      "tab": "관리형 서비스 사용량",
+      "scope_note": "로그인한 계정의 관리형 서비스 합계에는 개인 요청과 모든 워크스페이스의 요청이 포함됩니다. 하루는 00:00 UTC에 시작합니다.",
+      "pending_note": "사용량이 확인되기 전에는 같은 요청이 확인 대기와 다른 상태에 함께 집계될 수 있습니다.",
+      "total_tokens": "전체 토큰",
+      "input_tokens": "입력 토큰",
+      "output_tokens": "출력 토큰",
+      "successful_search_calls": "성공한 검색 호출",
+      "image_calls": "이미지 호출",
+      "requested_images": "요청 이미지 수",
+      "cache_read": "캐시 읽기",
+      "cache_write": "캐시 쓰기",
+      "reasoning": "추론 토큰",
+      "returned_images": "반환된 이미지",
+      "results": "결과",
+      "unknown": "알 수 없음",
+      "unknown_time": "시간을 알 수 없음",
+      "recent_requests": "최근 요청",
+      "operation_id": "작업 ID",
+      "load_more": "더 불러오기"
+    },
+    "state": {
+      "loading_summary": "사용량 요약을 불러오는 중...",
+      "summary_error": "사용량 요약을 불러올 수 없습니다. 새로고침하여 다시 시도하세요.",
+      "empty_summary": "이 기간에 관리형 서비스 사용 기록이 없습니다.",
+      "loading_requests": "요청을 불러오는 중...",
+      "requests_error": "요청을 불러올 수 없습니다. 새로고침하여 다시 시도하세요.",
+      "empty_requests": "이 기간에 요청이 없습니다.",
+      "archived_requests": "이 기간의 일부 날짜에는 요청 상세 정보를 볼 수 없습니다."
+    },
+    "status": {
+      "completed": "완료",
+      "failed": "실패",
+      "interrupted": "중단",
+      "in_progress": "진행 중",
+      "pending": "확인 대기",
+      "unknown": "상태를 알 수 없음"
+    },
+    "service": {
+      "llm": "언어 모델",
+      "embedding": "임베딩",
+      "search": "검색",
+      "image": "이미지",
+      "unknown": "서비스를 알 수 없음"
+    },
+    "attribution": {
+      "personal": "개인",
+      "declared": "지정 워크스페이스 · {{name}}",
+      "verified": "워크스페이스 · {{name}}",
+      "unavailable": "워크스페이스를 확인할 수 없음"
+    },
+    "scene": {
+      "chat": "채팅",
+      "issue_run": "태스크 실행",
+      "automation": "자동화",
+      "star_chat": "星舵 채팅",
+      "settings_test": "설정 테스트",
+      "direct": "직접 호출"
+    }
+  },
   "header": {
     "timezone_and_updated": "{{tz}} · {{time}} 업데이트",
     "refresh": "새로고침"

@@ -98,6 +98,21 @@ GROUP BY service_type, model
 ORDER BY total_tokens DESC, search_count DESC, service_type ASC, model ASC;
 
 -- name: ListAIGatewayAdminUsageSummarySince :many
+-- The legacy endpoint always requests whole UTC days. Only archived days
+-- switch to their legacy projection. Speech logs always stay online.
+WITH usage_source AS (
+    SELECT old.user_id, old.prompt_tokens, old.completion_tokens, old.total_tokens,
+           old.search_count::bigint AS search_count, 1::bigint AS request_count, old.created_at AS last_used_at
+    FROM ai_gateway_usage_log old
+    WHERE old.created_at >= $1
+    UNION ALL
+    SELECT r.user_id, r.input_tokens, r.output_tokens, r.total_tokens,
+           r.search_calls, r.request_count, r.last_used_at
+    FROM ai_gateway_usage_rollup r
+    JOIN ai_gateway_usage_day d ON d.utc_day = r.period_start
+    WHERE r.grain = 'day' AND r.scope = 'legacy' AND d.archived_at IS NOT NULL
+      AND r.period_start >= ($1::timestamptz AT TIME ZONE 'UTC')::date
+)
 SELECT
     l.user_id,
     COALESCE(u.email, '')::text AS user_email,
@@ -106,10 +121,9 @@ SELECT
     COALESCE(SUM(l.completion_tokens), 0)::bigint AS completion_tokens,
     COALESCE(SUM(l.total_tokens), 0)::bigint AS total_tokens,
     COALESCE(SUM(l.search_count), 0)::bigint AS search_count,
-    COUNT(*)::bigint AS request_count,
-    MAX(l.created_at)::timestamptz AS last_used_at
-FROM ai_gateway_usage_log l
+    COALESCE(SUM(l.request_count), 0)::bigint AS request_count,
+    MAX(l.last_used_at)::timestamptz AS last_used_at
+FROM usage_source l
 LEFT JOIN "user" u ON u.id = l.user_id
-WHERE l.created_at >= $1
 GROUP BY l.user_id, u.email, u.name
 ORDER BY total_tokens DESC, search_count DESC, l.user_id ASC;
