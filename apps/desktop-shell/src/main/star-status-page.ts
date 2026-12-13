@@ -6,6 +6,7 @@ import { XINGDUO_MARK_DARK, XINGDUO_MARK_LIGHT } from "./xingduo-logo-data";
 export type { StarStatusSnapshot };
 
 const FILE_NAME = "bayclaw-shell-star-status.html";
+const STARTUP_DETAIL = "正在连接本机个人助理，首次启动可能需要几分钟。";
 const STAR_STATUS_DARK_TOKENS = `
         --scheme: dark;
         --bg: #0e1015;
@@ -216,7 +217,7 @@ export function renderStarStatusPageHtml(): string {
 
       <div role="status">
         <h2 id="headline">正在启动星舵…</h2>
-        <p id="detail" class="detail">正在连接本机个人助理，通常需要几秒至数十秒，请稍候。</p>
+        <p id="detail" class="detail">${STARTUP_DETAIL}</p>
       </div>
       <div id="progress" class="progress indeterminate" role="progressbar" aria-labelledby="headline">
         <span id="progress-bar"></span>
@@ -335,7 +336,7 @@ export function renderStarStatusPageHtml(): string {
             let description = friendlyError(error);
             if (state === "starting") {
               title = "正在启动星舵…";
-              description = "正在连接本机个人助理，通常需要几秒至数十秒，请稍候。";
+              description = "${STARTUP_DETAIL}";
             } else if (state === "stopping") {
               title = "正在重启星舵…";
               description = "";

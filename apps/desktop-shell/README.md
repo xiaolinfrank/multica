@@ -84,6 +84,10 @@ segmented switcher provides access to both destinations in the same window.
 - The local Star status screen shows startup and install progress. If recovery
   requires input, it offers one primary action, such as retrying startup or
   switching an inactive attachment to the managed runtime.
+- A manual update reports success only after the requested local version starts.
+  If installation succeeds but startup fails, retry it from the Star status screen.
+  On Windows, the gateway has up to seven minutes to become ready. The
+  workbench has its own five-minute startup timeout.
 
 ### Star floating orb and chat
 
@@ -116,8 +120,27 @@ ends recording. The orb itself has no microphone access.
 The layout contains **no symbolic links**, so Windows works without
 Administrator or Developer Mode. Installs verify the SHA-256 (and an optional
 Ed25519 signature) of the archive, reject absolute paths, `..` traversal, and
-symlinks before switching `current.json`; the previous release stays on disk for
-rollback.
+symlinks before switching `current.json`. Declared Node and OpenClaw versions
+must agree across the feed and archive. The installer checks the actual host
+package and any channel SDK copy. An overlay can reuse only a matching base
+with the same components. A base change needs the full download.
+
+Before a managed OpenClaw schema upgrade the shell waits for the old gateway
+to stop. It copies the local state and agent SQLite stores, write-ahead logs,
+seals, configuration and available client credentials to a private directory
+under `star-data/openclaw-backups/`. The shell checks file digests and opens the
+copied stores read-only before starting the new gateway. On Windows, a failed
+SQLite read or open during inspection can be retried twice. If verification
+still fails, the new gateway stays stopped. Treat these files as
+credentials. Keep a separate, verified backup of the complete profile, including
+workspaces and any external stores.
+
+The previous runtime stays installed. Manual and automatic rollback recheck
+database compatibility before switching. Once a migration exceeds the older
+runtime's supported schema, keep the new data and use a compatible runtime.
+For recovery, stop both processes, preserve the current profile including any
+new messages, and verify a matching backup in an isolated profile first.
+The shell never overwrites a live profile with an older snapshot.
 
 ### Dual-track update feeds
 
@@ -128,6 +151,9 @@ rollback.
 
 Both feeds are fetched through the same `electron.net` transport, follow at most
 three same-origin redirects, and never trust a cross-origin URL.
+
+When an update reuses an installed base, the installer copies OpenClaw plugin
+directories independently so the new and rollback releases can both load them.
 
 ### Cross-origin IPC isolation
 
@@ -556,8 +582,9 @@ directory.
   `.exe`, `.lnk`, `.ps1`, and similar are revealed in the file manager instead.
 - **Same-origin IPC.** BayClaw path requests are restricted to the configured
   `serverUrl`. Star message links use a separate channel restricted to the local
-  Star workbench's main frame. It opens local folders and reveals files in the
-  file manager, including on already mounted volumes.
+  Star workbench's main frame and floating chat. It opens local folders and
+  reveals files in the file manager, including on already mounted volumes.
+  On Windows, Star also accepts UNC paths on the configured NAS host.
 - **Scoped session permissions.** `notifications`, `clipboard-read`,
   `clipboard-sanitized-write`, and `fullscreen` are granted only to the
   configured origin (including any embedding frame). Star also permits
