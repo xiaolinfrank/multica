@@ -4,7 +4,7 @@
   "managed": {
     "labels": {
       "tab": "Managed usage",
-      "scope_note": "Personal managed service records. Each day starts at 00:00 UTC.",
+      "scope_note": "Your managed service totals include personal requests and requests from all workspaces. Each day starts at 00:00 UTC.",
       "pending_note": "Pending can overlap other statuses while usage is being confirmed.",
       "total_tokens": "Total tokens",
       "input_tokens": "Input tokens",
@@ -46,6 +46,20 @@
       "search": "Search",
       "image": "Image",
       "unknown": "Unknown service"
+    },
+    "attribution": {
+      "personal": "Personal",
+      "declared": "Declared workspace · {{name}}",
+      "verified": "Workspace · {{name}}",
+      "unavailable": "Workspace unavailable"
+    },
+    "scene": {
+      "chat": "Chat",
+      "issue_run": "Task run",
+      "automation": "Automation",
+      "star_chat": "Star chat",
+      "settings_test": "Settings test",
+      "direct": "Direct call"
     }
   },
   "header": {

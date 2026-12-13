@@ -4,7 +4,7 @@
   "managed": {
     "labels": {
       "tab": "代管用量",
-      "scope_note": "個人代管服務用量紀錄。每天從 00:00 UTC 開始。",
+      "scope_note": "這裡彙整你在所有工作區和個人情境中的代管用量，每天從 UTC 00:00 開始統計。",
       "pending_note": "用量確認前，待確認數可能與其他狀態的計數重疊。",
       "total_tokens": "Token 總數",
       "input_tokens": "輸入 Token",
@@ -46,6 +46,20 @@
       "search": "搜尋",
       "image": "影像",
       "unknown": "服務未知"
+    },
+    "attribution": {
+      "personal": "個人",
+      "declared": "指定工作區 · {{name}}",
+      "verified": "工作區 · {{name}}",
+      "unavailable": "工作區無法檢視"
+    },
+    "scene": {
+      "chat": "對話",
+      "issue_run": "任務執行",
+      "automation": "自動化",
+      "star_chat": "星舵對話",
+      "settings_test": "設定測試",
+      "direct": "直接呼叫"
     }
   },
   "header": {

@@ -4,7 +4,7 @@
   "managed": {
     "labels": {
       "tab": "托管用量",
-      "scope_note": "个人托管用量按 UTC 自然日统计，每天 00:00 重置日额度。",
+      "scope_note": "这里汇总你在所有工作区和个人场景中的托管用量，每天从 UTC 00:00 开始统计。",
       "pending_note": "待确认的请求暂缺完整用量，可能同时计入其他状态。",
       "total_tokens": "已确认 Token",
       "input_tokens": "输入 Token",
@@ -46,6 +46,20 @@
       "search": "搜索",
       "image": "图像",
       "unknown": "服务未知"
+    },
+    "attribution": {
+      "personal": "个人",
+      "declared": "指定工作区 · {{name}}",
+      "verified": "工作区 · {{name}}",
+      "unavailable": "工作区不可见"
+    },
+    "scene": {
+      "chat": "对话",
+      "issue_run": "任务运行",
+      "automation": "自动化",
+      "star_chat": "星舵对话",
+      "settings_test": "设置测试",
+      "direct": "直接调用"
     }
   },
   "header": {

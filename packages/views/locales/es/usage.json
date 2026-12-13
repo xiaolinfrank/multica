@@ -4,7 +4,7 @@
   "managed": {
     "labels": {
       "tab": "Uso de servicios gestionados",
-      "scope_note": "Registros personales de los servicios gestionados. Cada día empieza a las 00:00 UTC.",
+      "scope_note": "Tus totales de servicios gestionados incluyen tus solicitudes personales y las de todos los espacios de trabajo. Cada día empieza a las 00:00 UTC.",
       "pending_note": "Una solicitud puede figurar en varios recuentos mientras se confirma el uso.",
       "total_tokens": "Total de tokens",
       "input_tokens": "Tokens de entrada",
@@ -46,6 +46,20 @@
       "search": "Búsqueda",
       "image": "Imagen",
       "unknown": "Servicio desconocido"
+    },
+    "attribution": {
+      "personal": "Personal",
+      "declared": "Espacio de trabajo declarado · {{name}}",
+      "verified": "Espacio de trabajo · {{name}}",
+      "unavailable": "Espacio de trabajo no disponible"
+    },
+    "scene": {
+      "chat": "Chat",
+      "issue_run": "Ejecución de tarea",
+      "automation": "Automatización",
+      "star_chat": "Chat de 星舵",
+      "settings_test": "Prueba desde la configuración",
+      "direct": "Llamada directa"
     }
   },
   "header": {

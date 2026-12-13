@@ -42,7 +42,10 @@ it("preserves explicit zero and degrades malformed or absent fields to unknown",
     }))
     .mockResolvedValueOnce(Response.json({
       version: 1,
-      items: [{ operation_id: operationId, user_id: userId, service_type: "future", status: "future", accepted_at: "invalid", usage: { quality: "future", returned_images: 0 } }],
+      items: [{
+        operation_id: operationId, user_id: userId, service_type: "future", status: "future", accepted_at: "invalid",
+        workspace_id: "invalid", attribution: "future", scene: "future", usage: { quality: "future", returned_images: 0 },
+      }],
       next_cursor: 12,
     })));
   const client = new ApiClient("https://example.test");
@@ -51,7 +54,10 @@ it("preserves explicit zero and degrades malformed or absent fields to unknown",
     serviceType: "llm", inputTokens: 0, outputTokens: null, totalTokens: null, failedCount: null, pendingCount: null,
   })]);
   expect(await client.getManagedUsageOperations(range, null)).toMatchObject({
-    items: [{ operationId, userId, serviceType: "unknown", status: "unknown", delivery: "unknown", model: null, acceptedAt: null, usage: { quality: "unknown", returnedImages: 0 } }],
+    items: [{
+      operationId, userId, serviceType: "unknown", status: "unknown", delivery: "unknown", model: null, acceptedAt: null,
+      workspaceId: null, attribution: "unknown", scene: "unknown", usage: { quality: "unknown", returnedImages: 0 },
+    }],
     nextCursor: null,
     archivedDays: [],
   });

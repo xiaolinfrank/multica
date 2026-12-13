@@ -12,6 +12,7 @@ import {
   type ManagedUsageOperation,
   type ManagedUsageSummaryRow,
 } from "@multica/core/dashboard";
+import { workspaceListOptions } from "@multica/core/workspace/queries";
 import { Button } from "@multica/ui/components/ui/button";
 import { NumberFlow } from "@multica/ui/components/ui/number-flow";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
@@ -123,7 +124,7 @@ function operationStatus(operation: ManagedUsageOperation) {
   return "unknown";
 }
 
-function RequestDetails({ operation }: { operation: ManagedUsageOperation }) {
+function RequestDetails({ operation, workspaceName }: { operation: ManagedUsageOperation; workspaceName?: string }) {
   const { t, i18n } = useT("usage");
   const locales = i18n.resolvedLanguage ?? i18n.language;
   const status = operationStatus(operation);
@@ -134,6 +135,13 @@ function RequestDetails({ operation }: { operation: ManagedUsageOperation }) {
     (usage?.quality === "reported" || usage?.quality === "derived" || countedImages) ? usage : null;
   const awaitingUsage = status === "completed" && (!usage || ["missing", "partial", "conflict"].includes(usage.quality));
   const service = t(($) => $.managed.service[operation.serviceType]);
+  const { attribution, scene } = operation;
+  const workspace = (attribution === "verified" || attribution === "declared") && workspaceName;
+  const scope = workspace
+    ? t(($) => $.managed.attribution[attribution], { name: workspace })
+    : attribution === "personal" && !operation.workspaceId
+      ? t(($) => $.managed.attribution.personal)
+      : attribution !== "unknown" ? t(($) => $.managed.attribution.unavailable) : null;
   const numbers = new Intl.NumberFormat(locales);
   const timestamp = new Intl.DateTimeFormat(locales, {
     year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
@@ -177,6 +185,12 @@ function RequestDetails({ operation }: { operation: ManagedUsageOperation }) {
         {awaitingUsage ? (
           <span className="text-caption text-warning">{t(($) => $.managed.status.pending)}</span>
         ) : null}
+        {scope ? (
+          <span className="min-w-0 text-caption text-muted-foreground wrap-anywhere">
+            {scope}
+            {workspace && attribution === "verified" && scene !== "unknown" ? ` · ${t(($) => $.managed.scene[scene])}` : null}
+          </span>
+        ) : null}
         {operation.acceptedAt ? (
           <time dateTime={operation.acceptedAt} className="text-caption tabular-nums text-muted-foreground @xl:ml-auto">
             {timestamp.format(new Date(operation.acceptedAt))}
@@ -202,6 +216,9 @@ function RequestDetails({ operation }: { operation: ManagedUsageOperation }) {
 export function ManagedUsageTab({ summary, operations }: ReturnType<typeof useManagedUsage>) {
   const { t } = useT("usage");
   const reducedMotion = useReducedMotion();
+  // The shell already loads memberships. Never resolve a hidden ID from the current route.
+  const { data: workspaces } = useQuery({ ...workspaceListOptions(), enabled: false });
+  const workspaceNames = new Map(workspaces?.map((ws) => [ws.id, ws.name]));
   const pages = operations.data?.pages ?? [];
   const itemsById = new Map(pages.flatMap((page) => page.items).map((item) => [item.operationId, item]));
   const items = [...itemsById.values()];
@@ -241,7 +258,10 @@ export function ManagedUsageTab({ summary, operations }: ReturnType<typeof useMa
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: reducedMotion ? 0 : UI_MOTION_DURATION.fast, ease: UI_EASE_OUT }}
                 >
-                  <RequestDetails operation={operation} />
+                  <RequestDetails
+                    operation={operation}
+                    workspaceName={operation.workspaceId ? workspaceNames.get(operation.workspaceId) : undefined}
+                  />
                 </motion.li>
               ))}
             </AnimatePresence>

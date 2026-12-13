@@ -21,6 +21,7 @@ const fetchNextPage = vi.hoisted(() => vi.fn());
 const managedAvailableRef = vi.hoisted(() => ({ current: false }));
 const accountIdRef = vi.hoisted(() => ({ current: "00000000-0000-4000-8000-000000000001" }));
 const managedFixtures = vi.hoisted(() => ({
+  workspaces: [] as { id: string; name: string }[],
   summary: [] as unknown[],
   operations: {} as Record<string, { items: unknown[]; next_cursor?: string }>,
 }));
@@ -99,6 +100,9 @@ vi.mock("@tanstack/react-query", async () => {
       return { data: { pages: [page] }, isSuccess: true, hasNextPage: !!page.nextCursor, fetchNextPage };
     },
     useQuery: (opts: { queryKey: unknown[]; enabled?: boolean }) => {
+      if (opts.queryKey[0] === "workspaces" && opts.queryKey[1] === "list") {
+        return { data: managedFixtures.workspaces };
+      }
       if (opts.queryKey[0] === "managed-usage") {
         if (!opts.enabled) return { isPending: true };
         managedKeys.push(opts.queryKey);
@@ -390,6 +394,7 @@ describe("DashboardPage — personal managed usage", () => {
     managedAvailableRef.current = true;
     accountIdRef.current = firstAccount;
     managedKeys.length = 0;
+    managedFixtures.workspaces = [];
     managedFixtures.summary = [];
     managedFixtures.operations = {};
     dashboardDataRef.current = false;
@@ -454,6 +459,39 @@ describe("DashboardPage — personal managed usage", () => {
     const request = within(screen.getByRole("list", { name: "Recent requests" })).getByRole("listitem");
     expect(within(request).getByText("Images requested").parentElement).toHaveTextContent(/Images requested\s*4/);
     expect(within(request).getByText("Images returned").parentElement).toHaveTextContent(/Images returned\s*2/);
+  });
+
+  it("shows only visible workspaces and verified scenes without guessing from the open tab", () => {
+    const ws = "00000000-0000-4000-8000-000000000010";
+    managedFixtures.workspaces = [{ id: ws, name: "Team A" }];
+    managedFixtures.operations[firstAccount] = {
+      items: [
+        { attribution: "verified", workspace_id: ws, scene: "issue_run" },
+        { attribution: "declared", workspace_id: ws, scene: "automation" },
+        { attribution: "personal", workspace_id: null, scene: "unknown" },
+        { attribution: "verified", workspace_id: null, scene: "chat" },
+        { attribution: "detached", workspace_id: null, scene: "automation" },
+        { attribution: "verified", workspace_id: secondAccount, scene: "chat" },
+      ].map((scope, index) => ({
+        ...scope, user_id: firstAccount, service_type: "search",
+        operation_id: `00000000-0000-4000-8000-00000000002${index}`,
+      })),
+    };
+    const view = renderDashboard("tab=managed");
+    const requests = () => within(screen.getByRole("list", { name: "Recent requests" })).getAllByRole("listitem");
+    const rows = requests();
+    expect(rows[0]).toHaveTextContent("Workspace · Team A · Task run");
+    expect(rows[1]).toHaveTextContent("Declared workspace · Team A");
+    expect(rows[1]).not.toHaveTextContent("Automation");
+    expect(rows[2]).toHaveTextContent("Personal");
+    for (const row of rows.slice(3)) {
+      expect(row).toHaveTextContent("Workspace unavailable");
+      expect(row).not.toHaveTextContent(/Team A|Chat|Automation/);
+    }
+    managedFixtures.workspaces = [];
+    view.rerender(<DashboardHarness initialSearch="tab=managed" />);
+    expect(requests()[0]).toHaveTextContent("Workspace unavailable");
+    expect(screen.queryByText(/Team A/)).not.toBeInTheDocument();
   });
 
   it("distinguishes unreported counts, interrupted image delivery, and accounts", async () => {

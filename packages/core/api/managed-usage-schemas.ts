@@ -60,6 +60,9 @@ const snapshot = z.object({
 const operation = z.object({
   operation_id: z.uuid(),
   user_id: z.uuid(),
+  workspace_id: z.uuid().nullable().catch(null),
+  attribution: z.enum(["personal", "declared", "verified", "detached", "unknown"]).catch("unknown"),
+  scene: z.enum(["chat", "issue_run", "automation", "star_chat", "settings_test", "direct", "unknown"]).catch("unknown"),
   service_type: serviceType,
   model: text,
   requested_model: text,
@@ -70,6 +73,9 @@ const operation = z.object({
 }).transform((row) => ({
   operationId: row.operation_id,
   userId: row.user_id,
+  workspaceId: row.workspace_id,
+  attribution: row.attribution,
+  scene: row.scene,
   serviceType: row.service_type,
   model: row.model ?? row.requested_model,
   acceptedAt: row.accepted_at,

@@ -4,7 +4,7 @@
   "managed": {
     "labels": {
       "tab": "マネージドサービスの使用量",
-      "scope_note": "マネージドサービスの個人別利用記録です。1 日は 00:00 UTC に始まります。",
+      "scope_note": "ログイン中のアカウントのマネージドサービス合計には、個人利用のリクエストとすべてのワークスペースのリクエストが含まれます。1 日は 00:00 UTC に始まります。",
       "pending_note": "使用量の確認が済むまで、同じリクエストが確認待ちと他のステータスの両方に含まれる場合があります。",
       "total_tokens": "合計トークン",
       "input_tokens": "入力トークン",
@@ -46,6 +46,20 @@
       "search": "検索",
       "image": "画像",
       "unknown": "サービス不明"
+    },
+    "attribution": {
+      "personal": "個人",
+      "declared": "指定ワークスペース · {{name}}",
+      "verified": "ワークスペース · {{name}}",
+      "unavailable": "ワークスペースを確認できません"
+    },
+    "scene": {
+      "chat": "チャット",
+      "issue_run": "タスクの実行",
+      "automation": "自動化",
+      "star_chat": "星舵チャット",
+      "settings_test": "設定からのテスト",
+      "direct": "直接呼び出し"
     }
   },
   "header": {
