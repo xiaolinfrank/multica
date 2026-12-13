@@ -198,6 +198,39 @@ describe("managed OpenClaw upgrades", () => {
     expect(JSON.parse(await readFile(join(dir, "manifest.json"), "utf8")).stores).toHaveLength(2);
   });
 
+  it("deduplicates registered agent paths that differ only by case on case-insensitive filesystems", async () => {
+    const { current, dataDir, state } = await fixture();
+    const shared = join(state, "state/openclaw.sqlite");
+    const canonical = join("agents", "main", "agent", "openclaw-agent.sqlite");
+    await database(shared, 22);
+    await database(join(state, canonical), 27);
+    const registry = new DatabaseSync(shared);
+    try {
+      registry.exec("CREATE TABLE agent_databases (path TEXT)");
+      registry.prepare("INSERT INTO agent_databases VALUES (?)").run(
+        join(state, "Agents", "Main", "agent", "openclaw-agent.sqlite"),
+      );
+    } finally {
+      registry.close();
+    }
+    const dir = await prepareOpenClawUpgrade(dataDir, current);
+    if (!dir) throw Error("Missing backup");
+    const receipt = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8"));
+    expect(receipt.stores).toHaveLength(2);
+    expect(receipt.stores.map((store: { path: string }) => store.path)).toContain(canonical);
+    expect(await readFile(join(dir, canonical))).toEqual(await readFile(join(state, canonical)));
+  });
+
+  it("refuses a symlinked bundled OpenClaw package.json", async () => {
+    const { current } = await fixture();
+    const pkgDir = join(current, "openclaw", "node_modules", "openclaw");
+    const realPkg = join(current, "real-package.json");
+    await put(realPkg, await readFile(join(pkgDir, "package.json"), "utf8"));
+    await rm(join(pkgDir, "package.json"));
+    await symlink(realPkg, join(pkgDir, "package.json"));
+    await expect(readOpenClawHost(current)).rejects.toThrow("regular file");
+  });
+
   it.each(["state/openclaw.sqlite", "agents/another/agent/openclaw-agent.sqlite"])(
     "rechecks %s at rollback, protects newer writes and leaves the pointer unchanged", async (relative) => {
       const { runtime, current, previous, dataDir, state } = await fixture();

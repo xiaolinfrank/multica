@@ -106,7 +106,7 @@ function parseTargetWithOverlay(overlay: unknown) {
 }
 
 describe("parseStarRuntimeManifest", () => {
-  it("carries version requirements into the install and drops contradictory targets", () => {
+  it("carries version requirements into the install and drops contradictory or malformed targets", () => {
     const common = { url: "/star.tar.gz", size: 1024, sha256: SHA_A };
     const parsed = parseStarRuntimeManifest(manifestRaw({
       openclawVersion: "2026.12.10", nodeVersion: "24.24.0",
@@ -119,6 +119,14 @@ describe("parseStarRuntimeManifest", () => {
     expect(parsed?.targets).toEqual({
       "darwin-arm64": { ...common, url: SERVER + common.url, openclawVersion: "2026.12.10", nodeVersion: "24.24.0" },
     });
+    const malformed = parseStarRuntimeManifest(manifestRaw({
+      openclawVersion: "2026.12.10", nodeVersion: "24.24.0",
+      targets: {
+        "darwin-arm64": { ...common, nodeVersion: "" },
+        "darwin-x64": { ...common, openclawVersion: 123 },
+      },
+    }), SERVER);
+    expect(malformed?.targets).toEqual({});
   });
 
   it("refuses invalid or inconsistent minimum shell versions", () => {
@@ -836,14 +844,18 @@ describe("installStarRuntime and rollback", () => {
     expect(await canRollbackStarRuntime(runtimeRoot)).toBe(true);
   });
 
-  it.each(["sample-plugin", "@example/sample-plugin"])("refuses rollback with a hard-linked manifest in %s", async (plugin) => {
+  it.each([
+    join("channels", "node_modules", "sample-plugin"),
+    join("channels", "node_modules", "@example", "sample-plugin"),
+    join("openclaw", "extensions", "sample-plugin"),
+    join("openclaw", "node_modules", "openclaw", "extensions", "sample-plugin"),
+  ])("refuses rollback with a hard-linked manifest in %s", async (pluginDir) => {
     const runtimeRoot = await makeTempDir();
     const options = { dataDir: join(runtimeRoot, "profile") };
     expect((await install(runtimeRoot, "1.0.0")).ok).toBe(true);
     expect((await install(runtimeRoot, "1.1.0")).ok).toBe(true);
     const previous = join(runtimeRoot, "releases", "1.0.0");
     const current = join(runtimeRoot, "releases", "1.1.0");
-    const pluginDir = join("channels", "node_modules", plugin);
     const manifest = join(previous, pluginDir, "openclaw.plugin.json");
     await mkdir(join(previous, pluginDir), { recursive: true });
     await mkdir(join(current, pluginDir), { recursive: true });

@@ -34,7 +34,9 @@ export async function readOpenClawHost(
 ): Promise<OpenClawHost | null> {
   for (const root of [join(release, "openclaw", "node_modules", "openclaw"), join(release, "openclaw")]) {
     if (!await regularFile(join(root, "openclaw.mjs"), io)) continue;
-    const pkg = JSON.parse(await io.readFile(join(root, "package.json"), "utf8"));
+    const pkgPath = join(root, "package.json");
+    if (!await regularFile(pkgPath, io)) throw new Error("Invalid bundled OpenClaw package");
+    const pkg = JSON.parse(await io.readFile(pkgPath, "utf8"));
     if (pkg?.name !== "openclaw" || typeof pkg.version !== "string" || !pkg.version) {
       throw new Error("Invalid bundled OpenClaw package");
     }
@@ -76,7 +78,9 @@ interface Store {
 
 async function inspectStores(root: string, registryRoot = root) {
   const stores: Store[] = [];
-  const agentPaths = new Set<string>();
+  const agentPaths = new Map<string, string>();
+  const caseInsensitive = process.platform === "win32" || process.platform === "darwin";
+  const agentKey = (path: string) => (caseInsensitive ? path.toLowerCase() : path);
   let hasExternalAgentStores = false;
   async function inspect(path: string, family: Store["family"]) {
     const file = join(root, path);
@@ -100,7 +104,8 @@ async function inspectStores(root: string, registryRoot = root) {
           if (isAbsolute(local) || local === ".." || local.startsWith(".." + sep)) {
             hasExternalAgentStores = true;
           } else if (local.split(sep).at(-1) === "openclaw-agent.sqlite") {
-            agentPaths.add(local);
+            const key = agentKey(local);
+            if (!agentPaths.has(key)) agentPaths.set(key, local);
           }
         }
       }
@@ -115,10 +120,14 @@ async function inspectStores(root: string, registryRoot = root) {
   if (await directoryExists(agents)) {
     for (const entry of await readdir(agents, { withFileTypes: true })) {
       if (entry.isSymbolicLink()) throw new Error("Refusing to follow an OpenClaw agent symlink");
-      if (entry.isDirectory()) agentPaths.add(join("agents", entry.name, "agent", "openclaw-agent.sqlite"));
+      if (entry.isDirectory()) {
+        const path = join("agents", entry.name, "agent", "openclaw-agent.sqlite");
+        // Prefer the on-disk directory casing when a registry entry differs only by case.
+        agentPaths.set(agentKey(path), path);
+      }
     }
   }
-  inspectAgent: for (const path of agentPaths) {
+  inspectAgent: for (const path of agentPaths.values()) {
     let dir = root;
     for (const component of path.split(sep).slice(0, -1)) {
       dir = join(dir, component);
