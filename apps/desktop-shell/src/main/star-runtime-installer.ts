@@ -373,8 +373,12 @@ export function parseStarRuntimeManifest(
       kind = entry.kind;
     }
 
-    const targetNode = optionalString(entry, "nodeVersion") ?? nodeVersion;
-    const targetHost = optionalString(entry, "openclawVersion") ?? openclawVersion;
+    const entryNode = optionalString(entry, "nodeVersion");
+    const entryHost = optionalString(entry, "openclawVersion");
+    if ((entry.nodeVersion !== undefined && !entryNode) ||
+        (entry.openclawVersion !== undefined && !entryHost)) continue;
+    const targetNode = entryNode ?? nodeVersion;
+    const targetHost = entryHost ?? openclawVersion;
     if ((entry.minShellVersion !== undefined && entry.minShellVersion !== minShellVersion) ||
         (nodeVersion && nodeVersion !== targetNode) || (openclawVersion && openclawVersion !== targetHost)) continue;
     const target: StarRuntimeTarget = { url, sha256, size: entry.size };
@@ -1487,43 +1491,50 @@ async function releaseDirIsValid(
   }
 }
 
-async function assertChannelPluginManifestsSafe(io: StarInstallerFs, releaseDir: string): Promise<void> {
-  async function channelEntry(path: string) {
+async function assertBundledPluginManifestsSafe(io: StarInstallerFs, releaseDir: string): Promise<void> {
+  async function pluginEntry(path: string) {
     const stats = await io.lstat(path).catch((error: unknown) => {
       if (errorCode(error) === "ENOENT") return null;
       throw error;
     });
-    if (stats?.isSymbolicLink()) throw new Error("The previous Star runtime has a symlink in its channel plugin paths.");
+    if (stats?.isSymbolicLink()) throw new Error("The previous Star runtime has a symlink in its plugin paths.");
     return stats;
   }
 
   async function inspectPackage(path: string) {
-    if (!(await channelEntry(path))?.isDirectory()) return;
-    const manifest = await channelEntry(join(path, "openclaw.plugin.json"));
+    if (!(await pluginEntry(path))?.isDirectory()) return;
+    const manifest = await pluginEntry(join(path, "openclaw.plugin.json"));
     if (manifest?.isFile() && (manifest.nlink ?? 1) > 1) {
-      throw new Error("The previous Star runtime has a hard-linked OpenClaw channel plugin manifest and cannot be restored.");
+      throw new Error("The previous Star runtime has a hard-linked OpenClaw plugin manifest and cannot be restored.");
     }
   }
 
-  const channels = join(releaseDir, "channels");
-  if (!(await channelEntry(channels))?.isDirectory()) return;
-  const modules = join(channels, "node_modules");
-  if (!(await channelEntry(modules))?.isDirectory()) return;
-  // Check only direct packages and scoped packages, without walking dependencies.
-  for (const name of await io.readdir(modules)) {
-    const path = join(modules, name);
-    if (!name.startsWith("@")) {
-      await inspectPackage(path);
-    } else if ((await channelEntry(path))?.isDirectory()) {
-      for (const member of await io.readdir(path)) await inspectPackage(join(path, member));
+  async function inspectPackageRoot(segments: readonly string[]) {
+    let current = releaseDir;
+    for (const segment of segments) {
+      current = join(current, segment);
+      if (!(await pluginEntry(current))?.isDirectory()) return;
+    }
+    // Check only direct packages and scoped packages, without walking dependencies.
+    for (const name of await io.readdir(current)) {
+      const path = join(current, name);
+      if (!name.startsWith("@")) {
+        await inspectPackage(path);
+      } else if ((await pluginEntry(path))?.isDirectory()) {
+        for (const member of await io.readdir(path)) await inspectPackage(join(path, member));
+      }
     }
   }
+
+  await inspectPackageRoot(["channels", "node_modules"]);
+  await inspectPackageRoot(["openclaw", "extensions"]);
+  await inspectPackageRoot(["openclaw", "node_modules", "openclaw", "extensions"]);
 }
 
 async function assertStarRuntimeRollbackSafe(
   io: StarInstallerFs, dataDir: string, currentDir: string, previousDir: string,
 ): Promise<void> {
-  await assertChannelPluginManifestsSafe(io, previousDir);
+  await assertBundledPluginManifestsSafe(io, previousDir);
   await assertOpenClawRollbackSafe(dataDir, currentDir, previousDir, io);
 }
 
