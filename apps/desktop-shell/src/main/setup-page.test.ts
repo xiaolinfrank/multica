@@ -46,6 +46,63 @@ describe("renderSetupPageHtml", () => {
     ]);
   });
 
+  it("keeps the linked account visible and enables another Star retry after each attempt", async () => {
+    const control = () => ({
+      textContent: "", hidden: false, disabled: false, setAttribute: vi.fn(), addEventListener: vi.fn(),
+    });
+    const controls = {
+      unifiedName: control(), unifiedCli: control(), unifiedStar: control(),
+      unifiedSync: control(), unifiedSignIn: control(), unifiedUnlink: control(),
+    };
+    const linked = {
+      status: "signed_in", user: { name: "Alex" }, profileLinked: true, profileName: "desk",
+    };
+    const synced = { ...linked, starHandshake: "ok" };
+    const onUnifiedAuthChanged = vi.fn();
+    const syncUnifiedAuth = vi.fn()
+      .mockResolvedValueOnce({ ...linked, starHandshake: "fallback", starHandshakeReason: "gateway" })
+      .mockRejectedValueOnce(new Error("IPC unavailable"))
+      .mockResolvedValueOnce(synced);
+    const api = { onUnifiedAuthChanged, syncUnifiedAuth, getUnifiedAuthStatus: async () => synced };
+    const start = html.indexOf("function setAccountStatus(");
+    const end = html.indexOf("function formatQuotaNumber(", start);
+    const load = new Script(html.slice(start, end) + "\nloadUnifiedAuth").runInNewContext({
+      ...controls, unifiedBusy: false, showError: vi.fn(), window: { shellSetupAPI: api },
+    });
+    const render = onUnifiedAuthChanged.mock.calls[0]?.[0];
+    const { unifiedStar, unifiedName, unifiedCli, unifiedSync, unifiedUnlink } = controls;
+    for (const starHandshake of ["pending", "skipped"]) {
+      render({ ...linked, starHandshake });
+      expect(unifiedStar.setAttribute).toHaveBeenLastCalledWith("data-tone", "idle");
+    }
+    render({ ...linked, starHandshake: "fallback", starHandshakeReason: "private detail" });
+    expect(unifiedStar.textContent).not.toContain("private detail");
+    const click = unifiedSync.addEventListener.mock.calls[0]?.[1];
+    click();
+    click();
+    expect(syncUnifiedAuth).toHaveBeenCalledOnce();
+    expect(unifiedSync.disabled).toBe(true);
+    expect(unifiedUnlink.disabled).toBe(true);
+    expect(unifiedName.textContent).toBe("Alex");
+    expect(unifiedCli.textContent).toContain("desk");
+    await vi.waitFor(() => expect(unifiedSync.disabled).toBe(false));
+    expect(unifiedStar.textContent).toMatch(/网关.*立即同步/);
+    expect(unifiedStar.setAttribute).toHaveBeenLastCalledWith("data-tone", "warn");
+    expect(unifiedUnlink.disabled).toBe(false);
+    click();
+    await vi.waitFor(() => expect(unifiedSync.disabled).toBe(false));
+    click();
+    await vi.waitFor(() => expect(unifiedSync.disabled).toBe(false));
+    expect(syncUnifiedAuth).toHaveBeenCalledTimes(3);
+    expect(unifiedStar.textContent).toBe("已同步 · Synced");
+    expect(unifiedStar.setAttribute).toHaveBeenLastCalledWith("data-tone", "ok");
+    const staleRead = load();
+    render({ status: "signed_out" });
+    await staleRead;
+    expect(unifiedStar.textContent).toBe("未同步");
+    expect(unifiedUnlink.disabled).toBe(true);
+  });
+
   it("renders image quota and per-capability readiness and sends image mode changes", async () => {
     const account = panel("account");
     expect(account.indexOf("今日生图用量")).toBeGreaterThan(account.indexOf("今日联网搜索用量"));

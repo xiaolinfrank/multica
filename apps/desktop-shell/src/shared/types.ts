@@ -497,6 +497,23 @@ export interface UnifiedAuthWorkspace {
 /** How the managed Star runtime accepted the mirrored identity. */
 export type UnifiedAuthStarHandshake = "pending" | "ok" | "fallback" | "skipped";
 
+/** Safe categories only. Never forward host errors or session details to Settings. */
+export type UnifiedAuthStarHandshakeReason =
+  | "unavailable"
+  | "missing_token"
+  | "unauthorized"
+  | "unsupported"
+  | "invalid_identity"
+  | "busy"
+  | "gateway"
+  | "timeout"
+  | "network"
+  | "invalid_response"
+  | "identity"
+  | "cookies"
+  | "session"
+  | "unknown";
+
 /**
  * Everything the shell renders for unified auth. Deliberately metadata-only:
  * raw PATs and browser cookies never cross this boundary.
@@ -510,6 +527,7 @@ export interface UnifiedAuthSnapshot {
   profileLinked: boolean;
   globalSeeded: boolean;
   starHandshake: UnifiedAuthStarHandshake;
+  starHandshakeReason?: UnifiedAuthStarHandshakeReason;
   tokenExpiresAt: string | null;
   lastSyncedAt: string | null;
   serverUrl: string | null;

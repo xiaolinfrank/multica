@@ -14,11 +14,12 @@ import type {
   StarOwnerIdentity,
   StarRuntimeStatus,
   UnifiedAuthSnapshot,
-  UnifiedAuthStarHandshake,
+  UnifiedAuthStarHandshakeReason,
   UnifiedAuthStatus,
   UnifiedAuthUser,
   UnifiedAuthWorkspace,
 } from "../shared/types";
+import type { HostHandshakeResult } from "./star-supervisor";
 
 /**
  * Unified Login (Scheme B).
@@ -1109,7 +1110,23 @@ export async function writeUnifiedAuthState(
 
 export interface UnifiedAuthOwnerIdentityResult {
   ok: boolean;
-  setCookies?: string[];
+  reason?: UnifiedAuthStarHandshakeReason;
+}
+
+export interface StarStartupHandshake {
+  userId: string;
+  result: UnifiedAuthOwnerIdentityResult;
+}
+
+/** Both startup and later syncs must confirm the same local session. */
+export function starOwnerIdentityResult(
+  handshake: HostHandshakeResult,
+  cookiesApplied: boolean,
+): UnifiedAuthOwnerIdentityResult {
+  if (!handshake.ok) return { ok: false, reason: handshake.reason };
+  if (handshake.ownerIdentitySynced === false) return { ok: false, reason: "identity" };
+  if (!cookiesApplied) return { ok: false, reason: "cookies" };
+  return { ok: true };
 }
 
 export interface UnifiedAuthIntegrationEvent {
@@ -1160,7 +1177,7 @@ export interface UnifiedAuthManagerOptions {
   requestJson: UnifiedAuthRequestJson;
   /** Reads the `persist:bayclaw` session cookies from Electron. */
   getCookies: () => Promise<SessionCookie[]>;
-  /** Pushes the identity into managed Star; setCookies are applied by index.ts. */
+  /** Pushes the identity into managed Star and applies cookies in the main process. */
   applyOwnerIdentity?: (
     identity: StarOwnerIdentity,
   ) => Promise<UnifiedAuthOwnerIdentityResult>;
@@ -1220,6 +1237,7 @@ export class UnifiedAuthManager {
   private readonly io: UnifiedAuthFs;
   private readonly now: () => Date;
   private snapshot: UnifiedAuthSnapshot;
+  private starRuntime?: Pick<StarRuntimeStatus, "mode" | "state">;
   private activePat: string | null = null;
   private expectedIntegrationSha256: string | null = null;
   private lastLinkedUserId: string | null = null;
@@ -1292,6 +1310,7 @@ export class UnifiedAuthManager {
         lastSyncedAt: state.lastSyncedAt,
         serverUrl: state.serverUrl,
       });
+      if (token && this.options.applyOwnerIdentity) this.deferStarHandshake();
     } else {
       this.updateActivePat(null);
     }
@@ -1325,7 +1344,12 @@ export class UnifiedAuthManager {
     options: { force?: boolean } = {},
   ): Promise<UnifiedAuthSnapshot> {
     if (!options.force && this.inFlightSync) return this.inFlightSync;
-    return this.enqueueSync(options.force === true);
+    // A Star-only retry should verify the live account without rotating a
+    // working device token. A changed account still goes through session-link.
+    const { status, profileLinked, starHandshake } = this.snapshot;
+    const retryStar = status === "signed_in" && profileLinked &&
+      (starHandshake === "fallback" || starHandshake === "pending");
+    return this.enqueueSync(options.force === true && !retryStar);
   }
 
   private enqueueSync(force: boolean): Promise<UnifiedAuthSnapshot> {
@@ -1424,6 +1448,7 @@ export class UnifiedAuthManager {
         await this.refreshCachedIntegration(state, state.user.id);
         this.updateActivePat(token, { userId: state.user.id });
         this.set({ status: "signed_in", profileLinked: true });
+        if (this.snapshot.starHandshake === "fallback") await this.pushOwnerIdentity();
         return this.getSnapshot();
       }
       const cookies = await this.readCookies();
@@ -1431,6 +1456,7 @@ export class UnifiedAuthManager {
       const renewed = await this.renewStoredToken(token, state);
       if (renewed === "ok") {
         await this.refreshCachedIntegration(state, state.user.id);
+        if (this.snapshot.starHandshake === "fallback") await this.pushOwnerIdentity();
         return this.getSnapshot();
       }
       if (renewed === "unauthorized" && session) {
@@ -1458,6 +1484,7 @@ export class UnifiedAuthManager {
   private set(patch: Partial<UnifiedAuthSnapshot>): UnifiedAuthSnapshot {
     const next: UnifiedAuthSnapshot = { ...this.snapshot, ...patch };
     if (next.error === undefined) delete next.error;
+    if (next.starHandshake !== "fallback") delete next.starHandshakeReason;
     this.snapshot = next;
     try {
       this.options.onChanged?.(copySnapshot(next));
@@ -1620,21 +1647,67 @@ export class UnifiedAuthManager {
     return "error";
   }
 
-  private async pushOwnerIdentity(
-    user: UnifiedAuthUser,
-  ): Promise<UnifiedAuthStarHandshake> {
-    if (!this.options.applyOwnerIdentity) return "skipped";
+  /**
+   * Startup can finish on either side of account linking. Reuse its handshake
+   * only for the same owner, or send the newly linked owner once Star is ready.
+   */
+  async onStarRuntimeChanged(
+    { mode, state }: Pick<StarRuntimeStatus, "mode" | "state">,
+    startup?: StarStartupHandshake,
+  ): Promise<void> {
+    if (this.disposed || !this.options.applyOwnerIdentity) return;
+    const runtime = { mode, state };
+    this.starRuntime = runtime;
+    const { status, user, profileLinked } = this.snapshot;
+    if (status !== "signed_in" || !user || !profileLinked) return;
+    if (this.deferStarHandshake()) return;
+    if (startup?.userId === user.id) {
+      this.recordStarHandshake(startup.result);
+      return;
+    }
+    await this.runExclusive(async () => {
+      if (this.starRuntime !== runtime || this.snapshot.user?.id !== user.id) return;
+      await this.pushOwnerIdentity();
+    });
+  }
+
+  private deferStarHandshake(): boolean {
+    const runtime = this.starRuntime;
+    if (runtime && runtime.mode !== "local") {
+      if (this.snapshot.starHandshake !== "skipped") this.set({ starHandshake: "skipped" });
+    } else if (!runtime || runtime.state === "running") {
+      return false;
+    } else if (runtime.state === "starting" || runtime.state === "installing" || runtime.state === "stopping") {
+      if (this.snapshot.starHandshake !== "pending") this.set({ starHandshake: "pending" });
+    } else {
+      this.recordStarHandshake({ ok: false, reason: "unavailable" });
+    }
+    return true;
+  }
+
+  private recordStarHandshake(result: UnifiedAuthOwnerIdentityResult): void {
+    this.set(result.ok
+      ? { starHandshake: "ok" }
+      : { starHandshake: "fallback", starHandshakeReason: result.reason ?? "unknown" });
+  }
+
+  private async pushOwnerIdentity(): Promise<void> {
+    const { status, user, profileLinked } = this.snapshot;
+    if (this.disposed || status !== "signed_in" || !user || !profileLinked) return;
+    if (!this.options.applyOwnerIdentity || this.deferStarHandshake()) return;
+    const runtime = this.starRuntime;
     if (this.snapshot.starHandshake !== "pending") this.set({ starHandshake: "pending" });
+    let result: UnifiedAuthOwnerIdentityResult;
     try {
-      const result = await this.options.applyOwnerIdentity({
+      result = await this.options.applyOwnerIdentity({
         userId: user.id,
         email: user.email,
         displayName: user.name,
       });
-      return result.ok ? "ok" : "fallback";
     } catch {
-      return "fallback";
+      result = { ok: false, reason: "unknown" };
     }
+    if (!this.disposed && this.starRuntime === runtime) this.recordStarHandshake(result);
   }
 
   private async performSync(force: boolean): Promise<UnifiedAuthSnapshot> {
@@ -1666,6 +1739,8 @@ export class UnifiedAuthManager {
           lastSyncedAt: state.lastSyncedAt,
           serverUrl: state.serverUrl,
         });
+        const valid = !state.tokenExpiresAt || Date.parse(state.tokenExpiresAt) > this.now().getTime();
+        if (token && valid && this.snapshot.starHandshake !== "ok") await this.pushOwnerIdentity();
         return this.getSnapshot();
       }
       if (state?.user) return this.performClear("signed_out");
@@ -1703,6 +1778,7 @@ export class UnifiedAuthManager {
           tokenExpiresAt: state.tokenExpiresAt,
           lastSyncedAt: state.lastSyncedAt,
           serverUrl: state.serverUrl,
+          ...(this.snapshot.starHandshake === "fallback" ? { starHandshakeReason: "session" } : {}),
         });
         return this.getSnapshot();
       }
@@ -1712,24 +1788,24 @@ export class UnifiedAuthManager {
         if (token && !this.tokenNeedsRenewal(state.tokenExpiresAt)) {
           await this.refreshCachedIntegration(state, state.user.id);
           this.updateActivePat(token, { userId: state.user.id });
-          const starHandshake = await this.pushOwnerIdentity(state.user);
           this.set({
             status: "signed_in",
-            user: state.user,
+            user: sessionUser.user,
             workspaces: state.workspaces,
             activeWorkspaceId: state.activeWorkspaceId,
             profileLinked: true,
-            starHandshake,
             tokenExpiresAt: state.tokenExpiresAt,
             lastSyncedAt: state.lastSyncedAt,
             serverUrl: state.serverUrl,
           });
+          await this.pushOwnerIdentity();
           return this.getSnapshot();
         }
         if (token) {
           const renewed = await this.renewStoredToken(token, state);
           if (renewed === "ok") {
             await this.refreshCachedIntegration(state, state.user.id);
+            await this.pushOwnerIdentity();
             return this.getSnapshot();
           }
           if (renewed === "error") {
@@ -1824,8 +1900,7 @@ export class UnifiedAuthManager {
       userId: link.user.id,
       accountSwitched,
     });
-    const starHandshake = await this.pushOwnerIdentity(link.user);
-    if (!this.disposed && starHandshake !== this.snapshot.starHandshake) this.set({ starHandshake });
+    await this.pushOwnerIdentity();
     return this.getSnapshot();
   }
 

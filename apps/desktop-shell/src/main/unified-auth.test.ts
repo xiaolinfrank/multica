@@ -13,6 +13,7 @@ import {
   linkDesktopSessionWithServer,
   readUnifiedAuthState,
   renewDesktopPat,
+  starOwnerIdentityResult,
   unlinkDesktopSessionOnServer,
   unifiedAuthStatePath,
   writeUnifiedAuthState,
@@ -652,9 +653,7 @@ describe("UnifiedAuthManager", () => {
     userDataDir: string;
     cookies: () => Promise<SessionCookie[]>;
     route: (url: string, options: UnifiedAuthHttpRequestOptions) => UnifiedAuthHttpResponse;
-    applyOwnerIdentity?: (
-      identity: { userId: string; email: string; displayName: string },
-    ) => Promise<{ ok: boolean; setCookies: string[] }>;
+    applyOwnerIdentity?: UnifiedAuthManagerOptions["applyOwnerIdentity"];
     onChanged?: (snapshot: unknown) => void;
     onAuthTokenChanged?: UnifiedAuthManagerOptions["onAuthTokenChanged"];
     onMulticaIntegrationChanged?: UnifiedAuthManagerOptions["onMulticaIntegrationChanged"];
@@ -690,6 +689,156 @@ describe("UnifiedAuthManager", () => {
     });
     return { manager, requestJsonMock, integrationPath: join(starDataDir, "private", "multica-integration.json") };
   }
+
+  const running = { mode: "local", state: "running" } as const;
+  const starting = { mode: "local", state: "starting" } as const;
+
+  async function createStarManager(applyOwnerIdentity: NonNullable<UnifiedAuthManagerOptions["applyOwnerIdentity"]>) {
+    return createManager({
+      homeDir: await makeTempDir(),
+      userDataDir: await makeTempDir(),
+      cookies: async () => sessionCookies,
+      route: (url) => ({
+        status: 200,
+        body: jsonBody(url.endsWith("/api/me") ? linkPayload.user : linkPayload),
+      }),
+      now: () => new Date("2026-12-05T00:00:00Z"),
+      applyOwnerIdentity,
+    });
+  }
+
+  it("uses the startup handshake when login completes before managed Star is ready", async () => {
+    const apply = vi.fn(async () => ({ ok: false }));
+    const { manager, requestJsonMock } = await createStarManager(apply);
+    await manager.onStarRuntimeChanged(starting);
+    expect(await manager.syncFromSession()).toMatchObject({
+      status: "signed_in", profileLinked: true, starHandshake: "pending",
+    });
+    await manager.onStarRuntimeChanged(running, {
+      userId: linkPayload.user.id, result: { ok: true },
+    });
+    expect(manager.getSnapshot().starHandshake).toBe("ok");
+    expect(apply).not.toHaveBeenCalled();
+    expect(requestJsonMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("pushes the current owner after an anonymous or stale startup handshake", async () => {
+    const apply = vi.fn(async () => ({ ok: true }));
+    const { manager } = await createStarManager(apply);
+    await manager.onStarRuntimeChanged(starting);
+    await manager.syncFromSession();
+    await manager.onStarRuntimeChanged(running);
+    expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: "user-1" }));
+    await manager.onStarRuntimeChanged(starting);
+    await manager.onStarRuntimeChanged(running, {
+      userId: "old-user", result: { ok: false, reason: "unauthorized" },
+    });
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(manager.getSnapshot().starHandshake).toBe("ok");
+  });
+
+  it("recovers from a failed runtime start without needing another account login", async () => {
+    const apply = vi.fn(async () => ({ ok: true }));
+    const { manager } = await createStarManager(apply);
+    await manager.onStarRuntimeChanged(starting);
+    await manager.syncFromSession();
+    await manager.onStarRuntimeChanged({ mode: "local", state: "error" });
+    expect(manager.getSnapshot()).toMatchObject({
+      status: "signed_in", profileLinked: true, starHandshake: "fallback", starHandshakeReason: "unavailable",
+    });
+    await manager.onStarRuntimeChanged(starting);
+    expect(manager.getSnapshot()).not.toHaveProperty("starHandshakeReason");
+    await manager.onStarRuntimeChanged(running);
+    expect(manager.getSnapshot().starHandshake).toBe("ok");
+    expect(apply).toHaveBeenCalledOnce();
+  });
+
+  it("can retry Star without rotating the CLI token or exposing response data", async () => {
+    const apply = vi.fn().mockRejectedValueOnce(new Error("private host detail"))
+      .mockResolvedValueOnce({ ok: true, setCookies: ["private-cookie"] });
+    const { manager, requestJsonMock } = await createStarManager(apply);
+    await manager.onStarRuntimeChanged(starting);
+    await manager.syncFromSession();
+    await manager.onStarRuntimeChanged(running, {
+      userId: "user-1", result: { ok: false, reason: "gateway" },
+    });
+    expect(manager.getSnapshot()).toMatchObject({
+      status: "signed_in", profileLinked: true, starHandshake: "fallback", starHandshakeReason: "gateway",
+    });
+    const failed = await manager.syncFromSession({ force: true });
+    expect(failed).toMatchObject({ starHandshake: "fallback", starHandshakeReason: "unknown" });
+    const retried = await manager.syncFromSession({ force: true });
+    expect(retried).toMatchObject({ status: "signed_in", profileLinked: true, starHandshake: "ok" });
+    expect(retried).not.toHaveProperty("starHandshakeReason");
+    expect(JSON.stringify([failed, retried])).not.toMatch(/private|mul_secret_token_value/);
+    expect(requestJsonMock.mock.calls.map(([url]) => url)).toEqual([
+      SERVER + "/api/desktop/session-link", SERVER + "/api/me", SERVER + "/api/me",
+    ]);
+  });
+
+  it("relinks on an account switch during a manual Star retry", async () => {
+    const apply = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValueOnce({ ok: true });
+    const { manager, requestJsonMock } = await createStarManager(apply);
+    await manager.syncFromSession();
+    const switched = linkPayloadFor("user-2", "grace@example.com", "Grace");
+    requestJsonMock
+      .mockResolvedValueOnce({ status: 200, body: jsonBody(switched.user) })
+      .mockResolvedValueOnce({ status: 200, body: jsonBody(switched) });
+    expect(await manager.syncFromSession({ force: true })).toMatchObject({
+      status: "signed_in", user: switched.user, starHandshake: "ok",
+    });
+    expect(requestJsonMock).toHaveBeenLastCalledWith(SERVER + "/api/desktop/session-link", expect.any(Object));
+    expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ userId: "user-2" }));
+  });
+
+  it("reports a failed team session check without pushing the cached owner or clearing the CLI", async () => {
+    const apply = vi.fn(async () => ({ ok: false }));
+    const { manager, requestJsonMock } = await createStarManager(apply);
+    await manager.syncFromSession();
+    requestJsonMock.mockResolvedValueOnce({ status: 503, body: "private server error" });
+    const snapshot = await manager.syncFromSession({ force: true });
+    expect(snapshot).toMatchObject({
+      status: "signed_in", profileLinked: true, starHandshake: "fallback", starHandshakeReason: "session",
+    });
+    expect(JSON.stringify(snapshot)).not.toContain("private server error");
+    expect(apply).toHaveBeenCalledOnce();
+  });
+
+  it("ignores a late result from a previous runtime and clears the reason on unlink", async () => {
+    let finish!: (result: { ok: boolean }) => void;
+    const apply = vi.fn(() => new Promise<{ ok: boolean }>((resolve) => { finish = resolve; }));
+    const { manager } = await createStarManager(apply);
+    const sync = manager.syncFromSession();
+    await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
+    await manager.onStarRuntimeChanged(starting);
+    await manager.onStarRuntimeChanged(running, {
+      userId: "user-1", result: { ok: false, reason: "cookies" },
+    });
+    finish({ ok: true });
+    expect(await sync).toMatchObject({ starHandshake: "fallback", starHandshakeReason: "cookies" });
+    await manager.unlinkDevice();
+    await manager.onStarRuntimeChanged(running, { userId: "user-1", result: { ok: true } });
+    expect(manager.getSnapshot()).toMatchObject({ status: "unlinked", starHandshake: "skipped" });
+    expect(manager.getSnapshot()).not.toHaveProperty("starHandshakeReason");
+  });
+
+  it.each(["attached", "remote"] as const)("does not request owner login for %s Star", async (mode) => {
+    const apply = vi.fn(async () => ({ ok: false }));
+    const { manager } = await createStarManager(apply);
+    await manager.onStarRuntimeChanged({ mode, state: "running" });
+    expect(await manager.syncFromSession()).toMatchObject({
+      status: "signed_in", profileLinked: true, starHandshake: "skipped",
+    });
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it("requires both identity acceptance and local session application", () => {
+    const handshake = { ok: true as const, browserUrl: "http://localhost/", setCookies: ["private-cookie"] };
+    expect(starOwnerIdentityResult({ ...handshake, ownerIdentitySynced: false }, true))
+      .toEqual({ ok: false, reason: "identity" });
+    expect(starOwnerIdentityResult(handshake, false)).toEqual({ ok: false, reason: "cookies" });
+    expect(starOwnerIdentityResult(handshake, true)).toEqual({ ok: true });
+  });
 
   it("links, writes credentials, and pushes the Star identity", async () => {
     const homeDir = await makeTempDir();
@@ -925,12 +1074,15 @@ describe("UnifiedAuthManager", () => {
       throw new Error(`unexpected ${url}`);
     };
     const onMulticaIntegrationChanged = vi.fn();
+    const applyOwnerIdentity = vi.fn().mockResolvedValueOnce({ ok: false, reason: "timeout" })
+      .mockResolvedValueOnce({ ok: true });
     const { manager, integrationPath, requestJsonMock } = createManager({
       homeDir,
       userDataDir,
       cookies: async () => sessionCookies,
       route,
       onMulticaIntegrationChanged,
+      applyOwnerIdentity,
       now: () => new Date("2026-12-05T00:00:00Z"),
     });
 
@@ -946,6 +1098,8 @@ describe("UnifiedAuthManager", () => {
     const snapshot = await manager[method]();
     expect(renewed).toBe(1);
     expect(snapshot.status).toBe("signed_in");
+    expect(snapshot.starHandshake).toBe("ok");
+    expect(applyOwnerIdentity).toHaveBeenCalledTimes(2);
     expect(snapshot.tokenExpiresAt).toBe("2027-04-01T00:00:00Z");
     expect(requestJsonMock.mock.calls.filter(([url]) => url.endsWith("/api/desktop/session-link"))).toHaveLength(1);
     expect(onMulticaIntegrationChanged).toHaveBeenLastCalledWith(expect.objectContaining({
